@@ -1,4 +1,4 @@
-# ⚡ Agentik Code (`agentik-code`)
+# ⚡ Agentik Code (`agentikcode`)
 
 [![Website](https://img.shields.io/badge/Gateway-agentik.my.id-0070f3?style=flat-square&logo=cloudflare&logoColor=white)](https://agentik.my.id)
 [![Models](https://img.shields.io/badge/Models-Gemini%204%20%7C%20DeepSeek%20V4.1%20%7C%20GLM%205.3-00A67E?style=flat-square)](https://agentik.my.id/models)
@@ -29,28 +29,27 @@ Dirancang untuk **pemula sampai profesional** (*Progressive Disclosure* — rama
 
 ## 🚀 Instalasi & Quickstart
 
-### 1. Clone & Pasang Perintah Global
+### 1. Install Global via npm (Paling Cepat)
 ```bash
-git clone https://github.com/agentikmyid/agentik-code.git
-cd agentik-code
-npm link
+npm install -g agentikcode
 ```
-
-Setelah `npm link`, perintah `agentik-code` (dan shortcut `acode`) bisa dipanggil dari folder project mana saja.
-
-### 2. Login dengan API Key Agentik (QRIS)
-Buat API Key di **[Client Portal Agentik.my.id](https://agentik.my.id/dashboard)** (disarankan pakai **[Virtual Child Key + Spend Limit](https://agentik.my.id/artikel/kontrol-api-key-mandiri-roll-key-spend-limit)**), lalu jalankan:
-
+Atau langsung coba tanpa install:
 ```bash
-agentik-code login
+npx agentikcode
 ```
-*(API Key tersimpan lokal di `~/.agentik-code/config.json`, atau bisa juga lewat environment variable `AGENTIK_API_KEY`.)*
+Setelah terpasang, perintah **`agentikcode`**, **`acode`**, dan **`agentik-code`** bisa dipanggil dari folder project mana saja.
 
-### 3. Mulai Coding di Folder Project Anda
+*(Untuk kontributor / development dari source: `git clone https://github.com/agentikmyid/agentik-code.git && cd agentik-code && npm link`.)*
+
+### 2. Mulai Coding (Auto Onboarding Wizard)
+Cukup jalankan di folder project kamu:
 ```bash
 cd /path/ke/project-kamu
-agentik-code
+agentikcode
 ```
+Jika belum punya API Key, **Agentik Code** otomatis membuka **Setup Wizard 30 detik** (buat API Key prabayar QRIS mulai Rp 10.000 di **[Client Portal Agentik.my.id](https://agentik.my.id/dashboard)** — disarankan pakai **[Virtual Child Key + Spend Limit](https://agentik.my.id/artikel/kontrol-api-key-mandiri-roll-key-spend-limit)**).
+
+Kamu juga bisa login manual kapan saja lewat `agentikcode login` (tersimpan di `~/.agentik-code/config.json`, atau via env `AGENTIK_API_KEY`).
 
 ---
 
