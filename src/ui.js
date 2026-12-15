@@ -27,6 +27,44 @@ export function renderBanner({ version, model, cwd, autoApprove }) {
   ].join("\n");
 }
 
+export function createSpinner(initialLabel = "Memproses...", stream = process.stderr) {
+  const isTty = Boolean(stream && stream.isTTY && !process.env.NO_COLOR);
+  const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  let label = initialLabel;
+  let frameIdx = 0;
+  let timer = null;
+  let startedAt = 0;
+
+  const render = () => {
+    const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const frame = style.cyan(frames[frameIdx % frames.length]);
+    frameIdx++;
+    stream.write(`\r\x1b[2K${frame} ${style.dim(`${label} (${secs}s)`)}`);
+  };
+
+  return {
+    start(nextLabel) {
+      if (nextLabel) label = nextLabel;
+      if (!isTty || timer) return;
+      startedAt = Date.now();
+      frameIdx = 0;
+      render();
+      timer = setInterval(render, 90);
+      timer.unref?.();
+    },
+    update(nextLabel) {
+      label = nextLabel;
+      if (timer) render();
+    },
+    stop() {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = null;
+      stream.write("\r\x1b[2K");
+    },
+  };
+}
+
 export function renderSimpleDiff(oldText, newText) {
   const oldLines = String(oldText).split(/\r?\n/);
   const newLines = String(newText).split(/\r?\n/);

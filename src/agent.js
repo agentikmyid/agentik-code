@@ -1,8 +1,63 @@
+import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { createChatCompletion } from "./client.js";
-import { executeTool, listDirTool, MUTATING_TOOLS, TOOL_SCHEMAS } from "./tools.js";
-import { renderSimpleDiff, style } from "./ui.js";
+import { executeTool, listDirTool, MUTATING_TOOLS, resolveInsideWorkspace, TOOL_SCHEMAS } from "./tools.js";
+import { createSpinner, renderSimpleDiff, style } from "./ui.js";
+
+export function readGitBranch(workspaceRoot) {
+  try {
+    return execSync("git rev-parse --abbrev-ref HEAD", {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function readGitChangedFiles(workspaceRoot, maxItems = 10) {
+  try {
+    const raw = execSync("git status --short", {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (!raw.trim()) return [];
+    return raw
+      .split(/\r?\n/)
+      .filter((line) => line.length >= 4)
+      .slice(0, maxItems)
+      .map((line) => ({
+        code: line.slice(0, 2).trim() || "M",
+        file: line.slice(3).trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function readGitContext(workspaceRoot) {
+  try {
+    const branch = readGitBranch(workspaceRoot);
+    if (!branch) return "";
+    const statusRaw = execSync("git status --short", {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const statusLines = statusRaw ? statusRaw.split(/\r?\n/).slice(0, 15) : [];
+    const statusSummary = statusLines.length ? statusLines.join("\n") : "(clean working tree)";
+    return `\nGit Branch: ${branch}\nGit Status:\n${statusSummary}`;
+  } catch {
+    return "";
+  }
+}
 
 export function buildSystemPrompt(workspaceRoot) {
   let tree = "";
@@ -21,6 +76,12 @@ export function buildSystemPrompt(workspaceRoot) {
     }
   }
 
+  const isWin = process.platform === "win32";
+  const shellInfo = isWin
+    ? `Windows (${process.env.ComSpec || "cmd.exe"}) — JANGAN pakai utilitas POSIX/bash seperti ls, cat, grep, rm -rf; gunakan tools bawaan (list_dir, search_files, read_file) atau perintah cross-platform/Windows (node, npm, git, dir).`
+    : `POSIX (${process.env.SHELL || "/bin/sh"})`;
+  const gitContext = readGitContext(workspaceRoot);
+
   return [
     "Kamu adalah Agentik Code, autonomous AI coding agent berbasis terminal yang dijalankan melalui API Gateway Agentik.my.id.",
     "Aturan kerja:",
@@ -30,11 +91,15 @@ export function buildSystemPrompt(workspaceRoot) {
     "",
     `Workspace Root: ${workspaceRoot}`,
     `Platform: ${process.platform}`,
+    `Shell run_command: ${shellInfo}`,
+    gitContext,
     "",
     "Struktur file awal:",
     tree.slice(0, 3000),
     projectRules,
-  ].join("\n");
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
 }
 
 function summarizeToolCall(name, args) {
@@ -56,6 +121,20 @@ function summarizeToolCall(name, args) {
   }
 }
 
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.name === "AbortError");
+}
+
+function fillCancelledToolCalls(messages, toolCalls, startIdx) {
+  for (let i = startIdx; i < toolCalls.length; i++) {
+    messages.push({
+      role: "tool",
+      tool_call_id: toolCalls[i].id,
+      content: "Action cancelled by user (Ctrl+C).",
+    });
+  }
+}
+
 export async function runAgentTurn({
   workspaceRoot,
   messages,
@@ -63,31 +142,102 @@ export async function runAgentTurn({
   usageTotals,
   confirmAction,
   io,
+  signal = undefined,
+  onEvent = null,
+  undoManager = null,
 }) {
-  for (let step = 1; step <= config.maxSteps; step++) {
-    let streamedAny = false;
-    const { message, usage } = await createChatCompletion({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      model: config.model,
-      messages,
-      tools: TOOL_SCHEMAS,
-      stream: config.stream,
-      onTextDelta: (chunk) => {
-        if (!streamedAny) {
-          streamedAny = true;
-          io.write("\n");
-        }
-        io.write(chunk);
-      },
-    });
+  const showThinking = config.showThinking !== false;
+  const emit = (ev) => {
+    if (onEvent) onEvent(ev);
+  };
+  const quiet = Boolean(onEvent);
 
-    if (streamedAny) io.write("\n");
+  for (let step = 1; step <= config.maxSteps; step++) {
+    if (signal?.aborted) {
+      emit({ type: "turn_aborted", steps: step - 1 });
+      if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+      return { finished: false, aborted: true, steps: step - 1, finalText: "" };
+    }
+
+    emit({ type: "step_start", step, model: config.model });
+
+    let streamedAny = false;
+    let streamedReasoning = false;
+    const spinner = quiet ? null : createSpinner(`Menunggu ${config.model}...`);
+    spinner?.start();
+    const stepT0 = performance.now();
+
+    let completion;
+    try {
+      completion = await createChatCompletion({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: config.model,
+        messages,
+        tools: TOOL_SCHEMAS,
+        stream: config.stream,
+        signal,
+        onRetry: (info) => {
+          emit({ type: "retry", ...info });
+          if (!quiet) {
+            spinner?.update(`Koneksi/rate limit (${info.reason}), coba ulang ${info.attempt}/${info.maxRetries}...`);
+          }
+        },
+        onReasoningDelta: (chunk) => {
+          emit({ type: "reasoning_delta", chunk });
+          if (quiet) return;
+          if (showThinking) {
+            spinner?.stop();
+            if (!streamedReasoning) {
+              streamedReasoning = true;
+              io.write(`\n${style.dim("💭 thinking:")}\n`);
+            }
+            io.write(style.dim(chunk));
+          } else {
+            spinner?.update(`${config.model} sedang berpikir...`);
+          }
+        },
+        onTextDelta: (chunk) => {
+          emit({ type: "text_delta", chunk });
+          if (quiet) return;
+          spinner?.stop();
+          if (!streamedAny) {
+            streamedAny = true;
+            io.write(streamedReasoning ? "\n\n" : "\n");
+          }
+          io.write(chunk);
+        },
+      });
+    } catch (err) {
+      spinner?.stop();
+      if (isAbortError(err, signal)) {
+        emit({ type: "turn_aborted", steps: step });
+        if (!quiet) {
+          if (streamedAny || streamedReasoning) io.write("\n");
+          io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+        }
+        return { finished: false, aborted: true, steps: step, finalText: "" };
+      }
+      throw err;
+    } finally {
+      spinner?.stop();
+    }
+
+    const stepDurationMs = Math.round(performance.now() - stepT0);
+    const { message, usage } = completion;
+    if (!quiet && (streamedAny || streamedReasoning)) io.write("\n");
 
     if (usage) {
       usageTotals.prompt += usage.prompt_tokens || 0;
       usageTotals.completion += usage.completion_tokens || 0;
       usageTotals.total += usage.total_tokens || 0;
+    }
+
+    if (!quiet && config.verbose) {
+      const tokPart = usage
+        ? ` · in=${usage.prompt_tokens || 0} out=${usage.completion_tokens || 0} tot=${usage.total_tokens || 0}`
+        : "";
+      io.log(style.dim(`  [verbose] step ${step} · ${config.model} · ${stepDurationMs} ms${tokPart}`));
     }
 
     const assistantMsg = {
@@ -99,11 +249,29 @@ export async function runAgentTurn({
     }
     messages.push(assistantMsg);
 
+    emit({
+      type: "assistant_done",
+      step,
+      model: config.model,
+      durationMs: stepDurationMs,
+      content: message.content || "",
+      toolCalls: message.tool_calls || [],
+      usage,
+    });
+
     if (!message.tool_calls || message.tool_calls.length === 0) {
-      return { finished: true, steps: step, finalText: message.content || "" };
+      return { finished: true, aborted: false, steps: step, finalText: message.content || "" };
     }
 
-    for (const tc of message.tool_calls) {
+    for (let i = 0; i < message.tool_calls.length; i++) {
+      const tc = message.tool_calls[i];
+      if (signal?.aborted) {
+        fillCancelledToolCalls(messages, message.tool_calls, i);
+        emit({ type: "turn_aborted", steps: step });
+        if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+        return { finished: false, aborted: true, steps: step, finalText: "" };
+      }
+
       const toolName = tc.function?.name || "";
       let parsedArgs = {};
       try {
@@ -117,19 +285,57 @@ export async function runAgentTurn({
         continue;
       }
 
-      io.log(`\n${style.cyan("▶")} ${style.bold(summarizeToolCall(toolName, parsedArgs))}`);
+      const summary = summarizeToolCall(toolName, parsedArgs);
+      let previousContent = null;
+      if (toolName === "write_file" && parsedArgs.path) {
+        try {
+          const full = resolveInsideWorkspace(workspaceRoot, parsedArgs.path);
+          if (existsSync(full)) {
+            previousContent = readFileSync(full, "utf8").slice(0, 4000);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      emit({ type: "tool_start", id: tc.id, name: toolName, args: parsedArgs, summary, previousContent });
 
-      if (toolName === "edit_file" && parsedArgs.target && parsedArgs.replacement !== undefined) {
-        io.log(renderSimpleDiff(parsedArgs.target, parsedArgs.replacement));
+      if (!quiet) {
+        io.log(`\n${style.cyan("▶")} ${style.bold(summary)}`);
+        if (config.verbose) {
+          io.log(style.dim(`  args: ${JSON.stringify(parsedArgs).slice(0, 600)}`));
+        }
+        if (toolName === "edit_file" && parsedArgs.target && parsedArgs.replacement !== undefined) {
+          io.log(renderSimpleDiff(parsedArgs.target, parsedArgs.replacement));
+        } else if (toolName === "write_file" && previousContent !== null && parsedArgs.content !== undefined) {
+          io.log(renderSimpleDiff(previousContent, parsedArgs.content));
+        }
       }
 
       let approved = true;
       if (MUTATING_TOOLS.has(toolName) && !config.autoApprove) {
-        approved = await confirmAction(toolName, parsedArgs);
+        try {
+          const decision = await confirmAction(toolName, parsedArgs, { signal, id: tc.id, summary });
+          if (decision === "always") {
+            config.autoApprove = true;
+            approved = true;
+          } else {
+            approved = Boolean(decision);
+          }
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            fillCancelledToolCalls(messages, message.tool_calls, i);
+            emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, aborted: true });
+            emit({ type: "turn_aborted", steps: step });
+            if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+            return { finished: false, aborted: true, steps: step, finalText: "" };
+          }
+          throw err;
+        }
       }
 
       if (!approved) {
-        io.log(style.yellow("  ⏭ Dibatalkan oleh user."));
+        emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, declined: true });
+        if (!quiet) io.log(style.yellow("  ⏭ Dibatalkan oleh user."));
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -138,17 +344,47 @@ export async function runAgentTurn({
         continue;
       }
 
+      const cmdSpinner =
+        !quiet && toolName === "run_command"
+          ? createSpinner(`Menjalankan: ${String(parsedArgs.command || "").slice(0, 60)}`)
+          : null;
+      cmdSpinner?.start();
+
+      const toolT0 = performance.now();
       try {
-        const result = executeTool(workspaceRoot, toolName, parsedArgs);
-        const preview = result.split(/\r?\n/).slice(0, 4).join("\n");
-        io.log(style.gray(`  ✓ ${preview.slice(0, 240)}`));
+        if (undoManager && (toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
+          undoManager.recordBeforeMutate(parsedArgs.path, toolName);
+        }
+        const result = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+        const toolDurationMs = Math.round(performance.now() - toolT0);
+        cmdSpinner?.stop();
+        emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
+        if (!quiet) {
+          if (config.verbose) {
+            const expanded = result.split(/\r?\n/).slice(0, 30).join("\n").slice(0, 3000);
+            io.log(style.gray(`  ✓ (${toolDurationMs} ms)\n${expanded}`));
+          } else {
+            const preview = result.split(/\r?\n/).slice(0, 4).join("\n");
+            io.log(style.gray(`  ✓ ${preview.slice(0, 240)}`));
+          }
+        }
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
           content: result,
         });
       } catch (err) {
-        io.log(style.red(`  ✗ ${err.message}`));
+        const toolDurationMs = Math.round(performance.now() - toolT0);
+        cmdSpinner?.stop();
+        if (isAbortError(err, signal)) {
+          fillCancelledToolCalls(messages, message.tool_calls, i);
+          emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, aborted: true, durationMs: toolDurationMs });
+          emit({ type: "turn_aborted", steps: step });
+          if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+          return { finished: false, aborted: true, steps: step, finalText: "" };
+        }
+        emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, error: err.message, durationMs: toolDurationMs });
+        if (!quiet) io.log(style.red(`  ✗ (${toolDurationMs} ms) ${err.message}`));
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -158,6 +394,7 @@ export async function runAgentTurn({
     }
   }
 
-  io.log(style.yellow(`\n[!] Mencapai batas maksimum ${config.maxSteps} langkah pada giliran ini.`));
-  return { finished: false, steps: config.maxSteps, finalText: "" };
+  emit({ type: "max_steps", maxSteps: config.maxSteps });
+  if (!quiet) io.log(style.yellow(`\n[!] Mencapai batas maksimum ${config.maxSteps} langkah pada giliran ini.`));
+  return { finished: false, aborted: false, steps: config.maxSteps, finalText: "" };
 }

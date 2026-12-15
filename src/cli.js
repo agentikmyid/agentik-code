@@ -11,6 +11,16 @@ import {
   VERIFIED_MODELS,
   VERSION,
 } from "./config.js";
+import {
+  compactConversation,
+  createUndoManager,
+  expandFileMentions,
+  getLatestSession,
+  loadSession,
+  recordRecentWorkspace,
+  resolveWorkspaceTarget,
+} from "./session.js";
+import { runTuiApp } from "./tui/app.js";
 import { renderBanner, style } from "./ui.js";
 
 export function parseCliArgs(argv) {
@@ -29,6 +39,14 @@ export function parseCliArgs(argv) {
       flags.help = true;
     } else if (token === "-v" || token === "--version") {
       flags.version = true;
+    } else if (token === "-C" || token === "--cwd" || token === "--dir") {
+      flags.cwd = argv[++i] || "";
+    } else if (token === "-r" || token === "--resume") {
+      if (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
+        flags.resume = argv[++i];
+      } else {
+        flags.resume = true;
+      }
     } else if (token.startsWith("--")) {
       const [key, inlineVal] = token.slice(2).split("=");
       if (inlineVal !== undefined) {
@@ -49,31 +67,48 @@ export function parseCliArgs(argv) {
 export function formatHelp() {
   return `
 Agentik Code v${VERSION} — Autonomous AI Coding Agent CLI (Agentik.my.id)
+Dirancang untuk pemula sampai profesional (QRIS mulai Rp 10.000, tanpa kartu kredit).
 
 Penggunaan:
-  agentik-code [options]                 Mulai sesi coding agent interaktif di folder saat ini
-  agentik-code -p "<tugas>" [options]    Mode one-shot (non-interaktif)
-  agentik-code login                     Simpan API Key Agentik secara lokal (~/.agentik-code/config.json)
+  agentik-code [options]                 Mulai sesi coding agent TUI interaktif di folder saat ini
+  agentik-code --resume [id]             Lanjutkan sesi percakapan terakhir (atau ID tertentu)
+  agentik-code -p "<tugas>" [options]    Mode one-shot (mendukung pipe stdin, cth: git diff | acode -p "review")
+  agentik-code login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
   agentik-code models                    Lihat katalog 8 model AI terverifikasi & alias cepat
   agentik-code doctor                    Cek konektivitas gateway & validitas API Key
 
 Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
-  -p, --prompt <teks>       Jalankan 1 tugas langsung lalu keluar
-  -y, --auto                Auto-approve edit file & eksekusi perintah shell tanpa konfirmasi [y/N]
+  -C, --cwd <folder>        Langsung buka workspace di folder tertentu
+  -p, --prompt <teks>       Jalankan 1 tugas langsung lalu keluar (mendukung @file dan stdin pipe)
+  -r, --resume [id]         Lanjutkan sesi sebelumnya
+  -y, --auto                Auto-approve edit file & eksekusi perintah shell tanpa konfirmasi
   --key <agtk_live_...>     API Key Agentik (default: env AGENTIK_API_KEY atau config tersimpan)
   --base-url <url>          Custom OpenAI-compatible Base URL (default: ${ENDPOINTS.openaiBaseUrl})
   --max-steps <n>           Batas langkah tool-calling per giliran (default: 15)
   --no-stream               Matikan streaming SSE
+  --no-thinking             Sembunyikan output reasoning/thinking model
+  --verbose                 Mode detail (latency ms, token per step, argumen & output tool lengkap)
+  --plain                   Gunakan mode REPL teks klasik (tanpa full-screen TUI)
 
 Slash Commands di Dalam Sesi:
-  /model <id|alias>   Ganti model on-the-fly (cth: /model neon atau /model deepseek)
-  /models             Tampilkan daftar 8 model & alias
-  /auto               Toggle auto-approve edit & command
+  /model <id|alias>   Ganti model on-the-fly (atau buka Model Picker)
+  /models             Buka interactive Model Picker (Ctrl+P)
+  /workspace [path]   Pindah folder workspace (interactive picker Ctrl+O atau langsung ke path)
+  /cd <path>          Alias cepat pindah folder workspace (mendukung .., ~, path relatif/absolut)
+  /sessions           Buka daftar sesi tersimpan untuk lanjutkan kerja
+  /undo               Batalkan perubahan file terakhir oleh agent (aman tanpa perlu paham git)
+  /compact            Ringkas riwayat percakapan panjang agar hemat token
+  /verbose            Toggle mode detail (latency, token per step, argumen & output tool)
+  /auto               Toggle mode SAFE vs AUTO-APPROVE
+  /thinking           Toggle tampilan reasoning/thinking model
   /tokens             Lihat total token sesi
   /diff               Lihat git diff di workspace
   /clear              Reset percakapan
   /exit               Keluar
+
+Tips Cepat:
+  Ketik @namafile di prompt (cth: "Jelaskan @src/cli.js") untuk langsung melampirkan isi file.
 
 Buat API Key QRIS (mulai Rp 10.000): ${ENDPOINTS.dashboard}
 `.trim();
@@ -86,6 +121,35 @@ function printModels(io) {
   for (const m of VERIFIED_MODELS) {
     io.log(m.alias.padEnd(13) + m.id.padEnd(30) + m.context.padEnd(10) + m.role);
   }
+}
+
+async function readPipedStdin(maxBytes = 48 * 1024) {
+  if (process.stdin.isTTY) return "";
+  return new Promise((resolve) => {
+    let data = "";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(data);
+    };
+    const timer = setTimeout(finish, 1500);
+    timer.unref?.();
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      if (data.length < maxBytes) {
+        data += chunk.slice(0, maxBytes - data.length);
+      }
+    });
+    process.stdin.on("end", () => {
+      clearTimeout(timer);
+      finish();
+    });
+    process.stdin.on("error", () => {
+      clearTimeout(timer);
+      finish();
+    });
+  });
 }
 
 async function runDoctor(config, io) {
@@ -112,27 +176,80 @@ async function runDoctor(config, io) {
   }
 }
 
+async function verifyApiKey(baseUrl, apiKey) {
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, status: 0, error: err.message };
+  }
+}
+
+async function runOnboardingWizard(config, io) {
+  io.log("");
+  io.log(style.yellow("┌─ ■ SELAMAT DATANG DI AGENTIK CODE ─────────────────────────────────────────────┐"));
+  io.log(style.yellow("│") + " Setup cepat 30 detik (cukup sekali, untuk pemula maupun profesional):          " + style.yellow("│"));
+  io.log(style.yellow("│") + " 1. Buka dashboard QRIS (mulai Rp 10.000): " + style.cyan(ENDPOINTS.dashboard) + "       " + style.yellow("│"));
+  io.log(style.yellow("│") + " 2. Salin API Key Anda (format agtk_live_...) lalu tempel di bawah ini.         " + style.yellow("│"));
+  io.log(style.yellow("│") + " 3. Mode default adalah SAFE — agent selalu minta izin sebelum ubah file.       " + style.yellow("│"));
+  io.log(style.yellow("└────────────────────────────────────────────────────────────────────────────────┘"));
+  io.log("");
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const key = (await rl.question("Tempel Agentik API Key (agtk_live_...): ")).trim();
+    if (!key) {
+      io.error(style.red("Setup dibatalkan — API Key belum diisi."));
+      return false;
+    }
+
+    io.log(style.dim("Memeriksa API Key ke api.agentik.my.id..."));
+    const check = await verifyApiKey(config.baseUrl, key);
+    if (check.ok) {
+      io.log(style.green("[OK] API Key terverifikasi dan siap dipakai!"));
+    } else if (check.status === 401) {
+      io.log(style.yellow("[!] API Key ditolak gateway (HTTP 401). Cek ulang key Anda di dashboard."));
+      const cont = (await rl.question("Tetap simpan key ini? [y/N]: ")).trim().toLowerCase();
+      if (cont !== "y" && cont !== "yes") return false;
+    } else {
+      io.log(style.yellow(`[!] Belum bisa verifikasi online (${check.error || `HTTP ${check.status}`}), key tetap bisa disimpan.`));
+    }
+
+    io.log("\nPilih profil model awal (bisa diganti kapan saja lewat Ctrl+P):");
+    io.log(`  ${style.bold("[1]")} Hemat & Cepat Harian  — ${style.cyan("gemini-4-hydrogen")} (Rekomendasi pemula & harian)`);
+    io.log(`  ${style.bold("[2]")} Pro & Multi-File      — ${style.cyan("gemini-4-neon")}`);
+    io.log(`  ${style.bold("[3]")} Deep Thinking         — ${style.cyan("gemini-4-neon-thinking")}`);
+    io.log(`  ${style.bold("[4]")} Coding Backend Cepat  — ${style.cyan("deepseek-v4.1-flash")}`);
+
+    const pick = (await rl.question("\nPilihan [1-4, default 1]: ")).trim();
+    const presetMap = {
+      "1": "gemini-4-hydrogen",
+      "2": "gemini-4-neon",
+      "3": "gemini-4-neon-thinking",
+      "4": "deepseek-v4.1-flash",
+    };
+    const model = presetMap[pick] || (pick ? resolveModelAlias(pick) : DEFAULT_MODEL);
+
+    const { filePath } = saveConfig({ apiKey: key, model });
+    config.apiKey = key;
+    config.model = model;
+    io.log(style.green(`\n[OK] Tersimpan di ${filePath}. Membuka Agentik Code...\n`));
+    return true;
+  } finally {
+    rl.close();
+  }
+}
+
 async function runLogin(flags, io) {
   let key = typeof flags.key === "string" ? flags.key.trim() : "";
   let model = flags.model ? resolveModelAlias(flags.model) : undefined;
 
   if (!key) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      io.log(`Dapatkan API Key QRIS Anda di: ${ENDPOINTS.dashboard}`);
-      key = (await rl.question("Masukkan Agentik API Key (agtk_live_...): ")).trim();
-      if (!model) {
-        const chosen = (await rl.question(`Model default [${DEFAULT_MODEL}]: `)).trim();
-        model = chosen ? resolveModelAlias(chosen) : DEFAULT_MODEL;
-      }
-    } finally {
-      rl.close();
-    }
-  }
-
-  if (!key) {
-    io.error("API Key tidak boleh kosong.");
-    return 1;
+    const config = resolveRuntimeConfig(flags);
+    const ok = await runOnboardingWizard(config, io);
+    return ok ? 0 : 1;
   }
 
   const patch = { apiKey: key };
@@ -178,47 +295,128 @@ export async function runCli(
   }
 
   if (!config.apiKey) {
-    io.error(
-      style.red("API Key Agentik belum dikonfigurasi.") +
-        `\nJalankan "${style.bold("agentik-code login")}" atau set env ${style.bold("AGENTIK_API_KEY=agtk_live_...")}` +
-        `\nDaftar & top-up QRIS mulai Rp 10.000 di: ${ENDPOINTS.dashboard}`
-    );
-    return 1;
+    // Beginner-friendly automatic onboarding wizard in interactive terminal
+    if (!flags.prompt && process.stdin.isTTY && process.stdout.isTTY) {
+      const ok = await runOnboardingWizard(config, io);
+      if (!ok) return 1;
+    } else {
+      io.error(
+        style.red("API Key Agentik belum dikonfigurasi.") +
+          `\nJalankan "${style.bold("acode login")}" atau set env ${style.bold("AGENTIK_API_KEY=agtk_live_...")}` +
+          `\nDaftar & top-up QRIS mulai Rp 10.000 di: ${ENDPOINTS.dashboard}`
+      );
+      return 1;
+    }
   }
 
-  const workspaceRoot = process.cwd();
-  const usageTotals = { prompt: 0, completion: 0, total: 0 };
-  const messages = [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
-
-  // One-shot headless mode (-p "...")
-  if (flags.prompt) {
-    messages.push({ role: "user", content: flags.prompt });
+  let workspaceRoot = process.cwd();
+  if (flags.cwd) {
     try {
-      await runAgentTurn({
+      workspaceRoot = resolveWorkspaceTarget(workspaceRoot, flags.cwd);
+    } catch (err) {
+      io.error(style.red(`Error: ${err.message}`));
+      return 1;
+    }
+  }
+  try {
+    recordRecentWorkspace(workspaceRoot);
+  } catch {
+    // ignore disk errors
+  }
+  const usageTotals = { prompt: 0, completion: 0, total: 0 };
+
+  let initialSession = null;
+  if (flags.resume) {
+    initialSession =
+      typeof flags.resume === "string"
+        ? loadSession(flags.resume)
+        : getLatestSession(workspaceRoot);
+    if (!initialSession && typeof flags.resume === "string") {
+      io.error(style.yellow(`[!] Sesi "${flags.resume}" tidak ditemukan. Memulai sesi baru.`));
+    }
+  }
+
+  // One-shot headless mode (-p "...") with stdin pipe & @file mention support
+  if (flags.prompt) {
+    const messages = [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
+    const piped = await readPipedStdin();
+    const expanded = expandFileMentions(flags.prompt, workspaceRoot);
+    const fullPrompt = piped
+      ? `${expanded.content}\n\n--- Input dari stdin ---\n${piped}`
+      : expanded.content;
+    messages.push({ role: "user", content: fullPrompt });
+
+    const controller = new AbortController();
+    const onSigint = () => controller.abort();
+    process.on("SIGINT", onSigint);
+    try {
+      const res = await runAgentTurn({
         workspaceRoot,
         messages,
         config,
         usageTotals,
+        signal: controller.signal,
         confirmAction: async () => {
           io.log(style.yellow("  [!] Mode non-interaktif menolak aksi mutasi tanpa --auto."));
           return false;
         },
         io,
       });
-      return 0;
+      return res?.aborted ? 130 : 0;
     } catch (err) {
       io.error(style.red(`Error: ${err.message}`));
       return 1;
+    } finally {
+      process.off("SIGINT", onSigint);
     }
   }
 
-  // Interactive coding REPL
+  // Full-screen OpenCode-style TUI when running interactively in a TTY (unless --plain)
+  if (!flags.plain && process.stdin.isTTY && process.stdout.isTTY) {
+    return runTuiApp({ workspaceRoot, config, usageTotals, initialSession });
+  }
+
+  // Fallback classic interactive REPL (--plain or non-TTY)
+  const messages = initialSession?.messages?.length
+    ? initialSession.messages
+    : [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
+  let undoManager = createUndoManager(workspaceRoot);
+
   io.log(renderBanner({ version: VERSION, model: config.model, cwd: workspaceRoot, autoApprove: config.autoApprove }));
   const rl = createInterface({ input: process.stdin, output: process.stdout });
 
-  const confirmAction = async (toolName, args) => {
+  let activeController = null;
+  let lastIdleSigintAt = 0;
+
+  const handleSigint = () => {
+    if (activeController && !activeController.signal.aborted) {
+      activeController.abort();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastIdleSigintAt < 2000) {
+      io.log(style.dim("\nSampai jumpa! Happy coding dengan Agentik.my.id."));
+      rl.close();
+      return;
+    }
+    lastIdleSigintAt = now;
+    io.log(style.dim("\n(Tekan Ctrl+C lagi dalam 2 detik atau ketik /exit untuk keluar)"));
+    rl.prompt(true);
+  };
+
+  rl.on("SIGINT", handleSigint);
+  process.on("SIGINT", handleSigint);
+
+  const confirmAction = async (toolName, args, opts = {}) => {
     const detail = toolName === "run_command" ? args.command : args.path;
-    const ans = (await rl.question(style.yellow(`  Izinkan ${toolName} (${detail})? [y/N]: `))).trim().toLowerCase();
+    const ans = (
+      await rl.question(style.yellow(`  Izinkan ${toolName} (${detail})? [y/N/a=always]: `), {
+        signal: opts.signal,
+      })
+    )
+      .trim()
+      .toLowerCase();
+    if (ans === "a" || ans === "always") return "always";
     return ans === "y" || ans === "yes";
   };
 
@@ -243,8 +441,27 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /auto, /tokens, /diff, /clear, /exit"
+              "Slash commands: /model <id|alias>, /models, /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
             );
+            continue;
+          case "/cd":
+          case "/workspace":
+          case "/ws":
+            if (!arg) {
+              io.log(`Workspace aktif: ${style.bold(workspaceRoot)} (ketik /cd <folder> untuk pindah)`);
+            } else {
+              try {
+                const nextRoot = resolveWorkspaceTarget(workspaceRoot, arg);
+                workspaceRoot = nextRoot;
+                recordRecentWorkspace(workspaceRoot);
+                undoManager = createUndoManager(workspaceRoot);
+                messages.length = 0;
+                messages.push({ role: "system", content: buildSystemPrompt(workspaceRoot) });
+                io.log(style.green(`Workspace dipindah ke: ${workspaceRoot}`));
+              } catch (err) {
+                io.log(style.red(err.message));
+              }
+            }
             continue;
           case "/models":
             printModels(io);
@@ -257,12 +474,42 @@ export async function runCli(
               io.log(style.green(`Model diganti ke: ${config.model}`));
             }
             continue;
+          case "/undo": {
+            const undone = undoManager.undoLast();
+            io.log(undone.ok ? style.green(undone.message) : style.yellow(undone.message));
+            continue;
+          }
+          case "/compact": {
+            const res = compactConversation(messages);
+            io.log(
+              res.compacted
+                ? style.green(`Riwayat diringkas (${res.removedCount} pesan lama di-compact, hemat ~${res.savedChars} karakter).`)
+                : style.dim("Riwayat percakapan masih singkat, belum perlu di-compact.")
+            );
+            continue;
+          }
+          case "/verbose":
+            config.verbose = !config.verbose;
+            io.log(
+              config.verbose
+                ? style.cyan("Mode VERBOSE aktif (tampilkan latency, token per step, argumen & output tool lengkap).")
+                : style.dim("Mode VERBOSE dimatikan (tampilan ringkas).")
+            );
+            continue;
           case "/auto":
             config.autoApprove = !config.autoApprove;
             io.log(
               config.autoApprove
                 ? style.yellow("Mode AUTO-APPROVE aktif (edit & command jalan otomatis).")
                 : style.green("Mode SAFE aktif (konfirmasi [y/N] sebelum edit & command).")
+            );
+            continue;
+          case "/thinking":
+            config.showThinking = !config.showThinking;
+            io.log(
+              config.showThinking
+                ? style.green("Tampilan thinking/reasoning model AKTIF.")
+                : style.dim("Tampilan thinking/reasoning model DISEMBUNYIKAN.")
             );
             continue;
           case "/tokens":
@@ -288,7 +535,12 @@ export async function runCli(
         }
       }
 
-      messages.push({ role: "user", content: input });
+      const expanded = expandFileMentions(input, workspaceRoot);
+      if (expanded.attached.length > 0) {
+        io.log(style.dim(`  📎 Melampirkan: ${expanded.attached.join(", ")}`));
+      }
+      messages.push({ role: "user", content: expanded.content });
+      activeController = new AbortController();
       try {
         await runAgentTurn({
           workspaceRoot,
@@ -296,13 +548,18 @@ export async function runCli(
           config,
           usageTotals,
           confirmAction,
+          undoManager,
+          signal: activeController.signal,
           io,
         });
       } catch (err) {
         io.error(style.red(`\nError: ${err.message}\n`));
+      } finally {
+        activeController = null;
       }
     }
   } finally {
+    process.off("SIGINT", handleSigint);
     rl.close();
   }
 

@@ -14,11 +14,16 @@
 
 ## ✨ Kenapa Pakai Agentik Code?
 
-- **Agentic Tool-Calling Nyata:** Bisa membaca codebase (`list_dir`, `search_files`, `read_file`), mengedit kode dengan preview diff (`edit_file`, `write_file`), hingga menjalankan test/build (`run_command`).
-- **Aman Secara Default (Safe Mode):** Setiap edit file dan eksekusi perintah shell meminta konfirmasi `[y/N]` lengkap dengan proteksi *path traversal* agar agent tidak bisa keluar dari folder workspace. Aktifkan `--auto` atau `/auto` jika ingin mode autopilot.
-- **Ganti Model di Tengah Sesi (`/model`):** Mulai hemat pakai `gemini-4-hydrogen` (`fast`), lalu pindah seketika ke `gemini-4-neon` (`neon`), `gemini-4-neon-thinking` (`deep`), `deepseek-v4.1-flash` (`deepseek`), atau `glm-5.3` (`glm`) saat menghadapi bug berat.
-- **Zero Dependencies & Project-Aware:** Cukup Node.js 18+ tanpa install ratusan paket; otomatis membaca `AGENTS.md` / `CLAUDE.md` jika ada di root project.
-- **Mode Interaktif & One-Shot (`-p`):** Bisa dipakai ngobrol interaktif di terminal maupun dijalankan satu kali untuk otomasi/skrip CI.
+Dirancang untuk **pemula sampai profesional** (*Progressive Disclosure* — ramah di permukaan, dalam & cepat untuk workflow serius):
+
+- **Full-Screen TUI Bergaya OpenCode + Sidebar Kanan:** Begitu menjalankan `acode`, terminal berubah menjadi aplikasi coding agent khusus bernuansa **Obsidian + Champagne Gold** lengkap dengan sidebar real-time (model, token, context bar, file termodifikasi `git status`, dan status `/undo`), Markdown rendering, dan mouse-wheel / `PgUp`/`PgDn` scroll.
+- **Ramah Pemula Sejak Detik Pertama:** Belum punya config? Jalankan `acode` langsung masuk **Onboarding Wizard 30 detik**, pesan error berbahasa Indonesia dengan solusi jelas, mode `SAFE` dengan pilihan navigasi panah (`↑/↓` + `Enter` atau shortcut `Y/N/A/Esc`), serta **`/undo`** untuk membatalkan edit file terakhir tanpa harus paham Git.
+- **Workflow Profesional Cepat:**
+  - **`@file` Mention + Autocomplete:** Ketik `@src/...` untuk langsung melampirkan konteks file ke prompt.
+  - **Pindah Workspace On-the-Fly (`Ctrl+O` / `/cd` / `-C`):** Jelajahi folder atau lompat ke recent workspace tanpa keluar sesi.
+  - **Model Picker Interaktif (`Ctrl+P` / `/model`):** Ganti seketika antara 8 model AI (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) lengkap dengan dukungan streaming `reasoning_content`.
+  - **Sesi Persistent & Hemat Token:** Auto-save sesi (`/sessions`, `--resume`), riwayat panah `↑/↓` tersimpan, `/compact`, `/verbose`, auto-retry 429/5xx, dan **pipe stdin** di one-shot mode (`git diff | acode -p "review diff ini"`).
+- **Zero Dependencies & Windows-First Reliability:** Cukup Node.js 18+ tanpa install ratusan paket; CRLF-safe `edit_file`, proteksi symlink & path traversal, non-blocking `run_command` dengan `Ctrl+C` turn-abort, dan otomatis membaca `AGENTS.md` / `CLAUDE.md`.
 
 ---
 
@@ -51,47 +56,75 @@ agentik-code
 
 ## 💻 Contoh Penggunaan
 
-### Sesi Interaktif (Default)
+### Sesi Interaktif Full-Screen TUI (Default)
 ```bash
-# Default hemat pakai gemini-4-hydrogen (konteks 1M)
-agentik-code
+# Default hemat pakai gemini-4-hydrogen (konteks 1M) — otomatis wizard jika belum login
+acode
 
-# Langsung mulai dengan Gemini 4 Neon atau DeepSeek V4.1
-agentik-code -m neon
-agentik-code -m deepseek
+# Langsung mulai di folder project tertentu atau lanjutkan sesi terakhir
+acode -C ./project-lain
+acode --resume
 
-# Mode autopilot tanpa prompt konfirmasi [y/N]
-agentik-code --auto
+# Langsung pakai Gemini 4 Neon, DeepSeek V4.1, atau mode detail (--verbose)
+acode -m neon
+acode -m deepseek --verbose
+
+# Mode autopilot tanpa konfirmasi atau mode teks klasik (--plain)
+acode --auto
+acode --plain
 ```
 
-### Mode One-Shot (`-p`)
+### Mode One-Shot (`-p`) & Pipe Stdin
 ```bash
-# Audit struktur repo (read-only)
-agentik-code -p "Jelaskan arsitektur project ini dan sebutkan potensi bug terbesar"
+# Audit struktur repo atau lampirkan file spesifik via @file
+acode -p "Jelaskan arsitektur @src/cli.js dan sebutkan potensi bug terbesar"
+
+# Review git diff langsung lewat pipe stdin
+git diff | acode -p "Review diff ini dan soroti potensi bug"
 
 # Fix bug & jalankan test otomatis
-agentik-code --auto -m neon -p "Jalankan npm test, perbaiki test yang gagal, lalu verifikasi lagi"
+acode --auto -m neon -p "Jalankan npm test, perbaiki test yang gagal, lalu verifikasi lagi"
 ```
 
 ### Utilitas Bawaan
 ```bash
-agentik-code models   # Tampilkan 8 model terverifikasi & alias cepat
-agentik-code doctor   # Cek konektivitas ke api.agentik.my.id
-agentik-code help     # Bantuan lengkap
+acode login    # Setup / ubah API Key Agentik & model default
+acode models   # Tampilkan 8 model terverifikasi & alias cepat
+acode doctor   # Cek konektivitas ke api.agentik.my.id
+acode help     # Bantuan lengkap
 ```
 
 ---
 
-## ⌨️ Slash Commands di Dalam Sesi
+## ⌨️ Shortcut & Slash Commands di Dalam Sesi
 
+### Shortcut Keyboard TUI
+| Shortcut | Fungsi |
+| :--- | :--- |
+| `Ctrl+P` | Buka **Model Picker** interaktif (8 model AI Agentik) |
+| `Ctrl+O` | Buka **Workspace Picker** (jelajah folder & recent workspaces) |
+| `Ctrl+B` | Tampilkan / sembunyikan **Sidebar kanan** |
+| `Ctrl+J` / `Shift+Enter` | Baris baru (input multiline; paste panjang otomatis aman) |
+| `PgUp` / `PgDn` / Mouse Wheel | Scroll riwayat percakapan |
+| `Ctrl+C` | Batalkan giliran aktif (tanpa keluar sesi) · 2x di prompt kosong untuk keluar |
+| `↑/↓` / `←/→` + `Enter` | Pilih opsi konfirmasi `SAFE MODE` (`Y` / `N` / `Always` / `Esc`) |
+
+### Slash Commands
 | Perintah | Fungsi |
 | :--- | :--- |
-| `/model <id\|alias>` | Ganti model on-the-fly (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) |
-| `/models` | Tampilkan katalog 8 model AI Agentik |
-| `/auto` | Toggle mode konfirmasi `[y/N]` vs autopilot |
+| `/model [id\|alias]` | Buka Model Picker atau ganti model langsung (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) |
+| `/models` | Buka interactive Model Picker (`Ctrl+P`) |
+| `/workspace [path]` / `/cd <path>` | Buka Workspace Picker atau pindah langsung ke folder lain (`..`, `~`, path relatif/absolut) |
+| `/sessions` | Pilih & lanjutkan sesi percakapan tersimpan |
+| `/undo` | Batalkan perubahan file terakhir yang dilakukan agent (rollback aman tanpa perlu paham Git) |
+| `/compact` | Ringkas riwayat percakapan panjang agar hemat token |
+| `/verbose` | Toggle mode detail (latency ms, token per step, argumen & output tool lengkap) |
+| `/sidebar` | Toggle sidebar kanan (`Ctrl+B`) |
+| `/thinking` | Toggle tampilan reasoning/thinking model |
+| `/auto` | Toggle mode `SAFE` vs `AUTO-APPROVE` |
 | `/tokens` | Cek total pemakaian token sesi |
 | `/diff` | Lihat ringkasan `git diff --stat` hasil edit agent |
-| `/clear` | Reset riwayat percakapan |
+| `/clear` | Reset riwayat percakapan (mulai sesi baru) |
 | `/exit` | Keluar dari sesi |
 
 ---
@@ -119,7 +152,7 @@ Lihat katalog lengkap & status real-time di **[agentik.my.id/models](https://age
 npm test
 ```
 
-Suite test mencakup proteksi path traversal, eksekusi workspace tools, SSE streaming tool-calling loop end-to-end, dan uji penolakan konfirmasi safety.
+Suite test (18 test) mencakup proteksi path traversal & symlink, CRLF-safe `edit_file`, async `run_command` + `AbortSignal`, SSE streaming + `reasoning_content`, retry HTTP 429, `/undo`, `@file` mention, session save/resume, `/compact`, `/verbose`, workspace switcher, dan renderer TUI full-screen + sidebar.
 
 ---
 

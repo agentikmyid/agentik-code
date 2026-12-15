@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 export const ENDPOINTS = Object.freeze({
   website: "https://agentik.my.id",
@@ -69,6 +69,8 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
   const autoApprove = Boolean(flags.auto || flags.yes);
   const maxSteps = Number(flags["max-steps"]) > 0 ? Number(flags["max-steps"]) : 15;
   const stream = flags["no-stream"] ? false : true;
+  const showThinking = flags["no-thinking"] ? false : saved.showThinking !== false;
+  const verbose = Boolean(flags.verbose || saved.verbose);
 
   return {
     apiKey,
@@ -77,5 +79,7 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     autoApprove,
     maxSteps,
     stream,
+    showThinking,
+    verbose,
   };
 }
