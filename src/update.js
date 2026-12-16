@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +71,31 @@ export function writeUpdateCache(data, home = homedir()) {
 export function formatUpdateNotice(info) {
   if (!info || !info.latestVersion) return "";
   return `Update tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}) · Jalankan: ${info.command || UPDATE_COMMAND}`;
+}
+
+/**
+ * Runs global npm update for agentikcode@latest.
+ * Returns { ok, status, command, error }.
+ */
+export function installLatestUpdate(options = {}) {
+  const {
+    spawnImpl = spawnSync,
+    stdio = "inherit",
+    platform = process.platform,
+  } = options;
+  const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
+  const args = ["install", "-g", `${PACKAGE_NAME}@latest`];
+  const result = spawnImpl(npmCmd, args, {
+    stdio,
+    shell: platform === "win32",
+  });
+  const status = typeof result?.status === "number" ? result.status : 1;
+  return {
+    ok: status === 0 && !result?.error,
+    status,
+    command: UPDATE_COMMAND,
+    error: result?.error ? result.error.message : "",
+  };
 }
 
 /**

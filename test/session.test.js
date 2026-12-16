@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { parseCliArgs } from "../src/cli.js";
+import { resolveRuntimeConfig } from "../src/config.js";
+import {
+  appendPromptHistory,
+  compactConversation,
+  createUndoManager,
+  expandFileMentions,
+  getLatestSession,
+  listSessions,
+  listWorkspaceBrowserEntries,
+  loadPromptHistory,
+  loadRecentWorkspaces,
+  recordRecentWorkspace,
+  resolveWorkspaceTarget,
+  saveSession,
+} from "../src/session.js";
+import { getAtMentionContext, renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
+import { stripAnsi } from "../src/tui/text.js";
+import { editFileTool, writeFileTool } from "../src/tools.js";
+
+test("undoManager reverts edited files and deletes newly created files", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-undo-"));
+  try {
+    writeFileTool(ws, { path: "app.js", content: "const v = 1;\n" });
+    const undo = createUndoManager(ws);
+
+    undo.recordBeforeMutate("app.js", "edit_file");
+    editFileTool(ws, { path: "app.js", target: "v = 1", replacement: "v = 2" });
+    assert.equal(readFileSync(join(ws, "app.js"), "utf8"), "const v = 2;\n");
+
+    undo.recordBeforeMutate("new.txt", "write_file");
+    writeFileTool(ws, { path: "new.txt", content: "halo baru" });
+    assert.equal(existsSync(join(ws, "new.txt")), true);
+
+    const r1 = undo.undoLast();
+    assert.equal(r1.ok, true);
+    assert.equal(existsSync(join(ws, "new.txt")), false);
+
+    const r2 = undo.undoLast();
+    assert.equal(r2.ok, true);
+    assert.equal(readFileSync(join(ws, "app.js"), "utf8"), "const v = 1;\n");
+
+    const r3 = undo.undoLast();
+    assert.equal(r3.ok, false);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("session persistence, prompt history, @file expansion, and /compact work cleanly", () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-sess-home-"));
+  const ws = mkdtempSync(join(tmpdir(), "acode-sess-ws-"));
+  try {
+    // Persistent prompt history
+    appendPromptHistory("jelaskan repo ini", fakeHome);
+    appendPromptHistory("cari bug", fakeHome);
+    appendPromptHistory("cari bug", fakeHome); // duplicate consecutive ignored
+    assert.deepEqual(loadPromptHistory(fakeHome), ["jelaskan repo ini", "cari bug"]);
+
+    // Session save / list / resume
+    const saved = saveSession(
+      {
+        workspaceRoot: ws,
+        model: "gemini-4-neon",
+        title: "Refactor login",
+        usageTotals: { prompt: 100, completion: 50, total: 150 },
+        messages: [
+          { role: "system", content: "sys" },
+          { role: "user", content: "Refactor login" },
+          { role: "assistant", content: "Siap!" },
+        ],
+        timeline: [{ kind: "user", text: "Refactor login" }],
+      },
+      fakeHome
+    );
+    const sessions = listSessions(fakeHome);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].id, saved.id);
+    const latest = getLatestSession(ws, fakeHome);
+    assert.equal(latest.title, "Refactor login");
+
+    // @file mentions (attaches workspace file, ignores emails)
+    writeFileTool(ws, { path: "src/index.js", content: "export const ok = true;\n" });
+    const exp = expandFileMentions("Review @src/index.js dan kirim ke dev@agentik.my.id", ws);
+    assert.deepEqual(exp.attached, ["src/index.js"]);
+    assert.match(exp.content, /export const ok = true;/);
+
+    // @file context & TUI popup
+    const ctx = getAtMentionContext("tolong cek @src/in", 18);
+    assert.equal(ctx.query, "src/in");
+    const popupFrame = renderTuiFrame(
+      {
+        workspaceName: "demo",
+        gitBranch: "main",
+        workspaceFiles: ["src/index.js", "README.md"],
+        config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        timeline: [],
+        input: "cek @src",
+        cursor: 8,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        sessionList: [],
+        slashIdx: 0,
+        fileIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      96,
+      24
+    );
+    assert.match(stripAnsi(popupFrame.frame), /LAMPIRKAN FILE/);
+    assert.match(stripAnsi(popupFrame.frame), /@src\/index\.js/);
+
+    // /compact
+    const msgs = [{ role: "system", content: "sys" }];
+    for (let i = 1; i <= 6; i++) {
+      msgs.push({ role: "user", content: `pertanyaan ${i}` });
+      msgs.push({ role: "assistant", content: `jawaban panjang ${i} `.repeat(30) });
+    }
+    const comp = compactConversation(msgs, 4);
+    assert.equal(comp.compacted, true);
+    assert.ok(comp.removedCount > 0);
+    assert.equal(msgs[0].role, "system");
+    assert.match(msgs[1].content, /Ringkasan percakapan sebelumnya/);
+
+    // --resume CLI flag parsing
+    const rFlag = parseCliArgs(["--resume", "abc-123", "-m", "neon"]);
+    assert.equal(rFlag.flags.resume, "abc-123");
+    assert.equal(rFlag.flags.model, "neon");
+    const rBool = parseCliArgs(["--resume"]);
+    assert.equal(rBool.flags.resume, true);
+
+    // Slash autocomplete Enter resolves /m, /, /model cleanly
+    assert.equal(resolveSlashEnter("/", 0), "/model");
+    assert.equal(resolveSlashEnter("/m", 0), "/model");
+    assert.equal(resolveSlashEnter("/models", 0), "/models");
+    assert.equal(resolveSlashEnter("/c", 0), "/cd");
+    assert.equal(resolveSlashEnter("/c", 1), "/compact");
+    assert.equal(resolveSlashEnter("/model", 0), "/model");
+    assert.equal(resolveSlashEnter("/model neon", 0), "/model neon");
+    assert.equal(resolveSlashEnter("/v", 0), "/verbose");
+
+    // --verbose flag & TUI verbose expansion
+    const vCfg = resolveRuntimeConfig({ verbose: true }, {}, fakeHome);
+    assert.equal(vCfg.verbose, true);
+
+    const verboseTimeline = [
+      {
+        kind: "assistant",
+        reasoning: "",
+        text: "Selesai.",
+        telemetry: { step: 1, model: "gemini-4-hydrogen", durationMs: 412, usage: { prompt_tokens: 120, completion_tokens: 45 } },
+      },
+      {
+        kind: "tool",
+        id: "t-v",
+        name: "read_file",
+        args: { path: "src/index.js", start_line: 1, end_line: 20 },
+        summary: "read_file(src/index.js:1-20)",
+        status: "ok",
+        durationMs: 18,
+        preview: "line 1\nline 2",
+        fullPreview: "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8",
+      },
+    ];
+
+    const compactView = stripAnsi(
+      renderTuiFrame(
+        {
+          workspaceName: "demo",
+          gitBranch: "main",
+          workspaceFiles: [],
+          config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+          usageTotals: { prompt: 120, completion: 45, total: 165 },
+          timeline: verboseTimeline,
+          input: "",
+          cursor: 0,
+          scrollOffset: 0,
+          busy: false,
+          busyStartedAt: 0,
+          statusText: "",
+          spinnerFrame: 0,
+          modal: null,
+          modalIdx: 0,
+          sessionList: [],
+          slashIdx: 0,
+          fileIdx: 0,
+          pendingConfirm: null,
+          toast: "",
+        },
+        104,
+        28
+      ).frame
+    );
+    assert.doesNotMatch(compactView, /VERBOSE/);
+    assert.doesNotMatch(compactView, /args:/);
+
+    const verboseView = stripAnsi(
+      renderTuiFrame(
+        {
+          workspaceName: "demo",
+          gitBranch: "main",
+          workspaceFiles: [],
+          config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: true },
+          usageTotals: { prompt: 120, completion: 45, total: 165 },
+          timeline: verboseTimeline,
+          input: "",
+          cursor: 0,
+          scrollOffset: 0,
+          busy: false,
+          busyStartedAt: 0,
+          statusText: "",
+          spinnerFrame: 0,
+          modal: null,
+          modalIdx: 0,
+          sessionList: [],
+          slashIdx: 0,
+          fileIdx: 0,
+          pendingConfirm: null,
+          toast: "",
+        },
+        104,
+        28
+      ).frame
+    );
+    assert.match(verboseView, /VERBOSE/);
+    assert.match(verboseView, /step 1 · gemini-4-hydrogen · 412 ms/);
+    assert.match(verboseView, /\(18 ms\)/);
+    assert.match(verboseView, /args:/);
+    assert.match(verboseView, /line 8/);
+
+    // Workspace switching, recent list, browser entries, -C flag, and modal render
+    const ws2 = mkdtempSync(join(tmpdir(), "acode-ws2-"));
+    try {
+      recordRecentWorkspace(ws, fakeHome);
+      recordRecentWorkspace(ws2, fakeHome);
+      const recent = loadRecentWorkspaces(fakeHome);
+      assert.equal(recent[0], ws2);
+      assert.equal(recent[1], ws);
+
+      const resolved = resolveWorkspaceTarget(ws, ws2, fakeHome);
+      assert.equal(resolved, ws2);
+      assert.throws(() => resolveWorkspaceTarget(ws, "non-existent-folder-xyz", fakeHome), /tidak ditemukan/);
+
+      const browserEntries = listWorkspaceBrowserEntries(ws, ws, recent);
+      assert.ok(browserEntries.some((e) => e.kind === "parent"));
+      assert.ok(browserEntries.some((e) => e.kind === "recent" && e.path === ws2));
+
+      const cwdFlag = parseCliArgs(["-C", ws2, "-m", "fast"]);
+      assert.equal(cwdFlag.flags.cwd, ws2);
+      assert.equal(resolveSlashEnter("/cd", 0), "/cd");
+      assert.equal(resolveSlashEnter("/w", 0), "/workspace");
+
+      const wsModal = stripAnsi(
+        renderTuiFrame(
+          {
+            workspaceName: "demo",
+            gitBranch: "main",
+            workspaceRoot: ws,
+            browseDir: ws,
+            workspaceBrowser: browserEntries,
+            workspaceFiles: [],
+            config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+            usageTotals: { prompt: 0, completion: 0, total: 0 },
+            timeline: [],
+            input: "",
+            cursor: 0,
+            scrollOffset: 0,
+            busy: false,
+            busyStartedAt: 0,
+            statusText: "",
+            spinnerFrame: 0,
+            modal: "workspace",
+            modalIdx: 0,
+            sessionList: [],
+            slashIdx: 0,
+            fileIdx: 0,
+            pendingConfirm: null,
+            toast: "",
+          },
+          104,
+          26
+        ).frame
+      );
+      assert.match(wsModal, /PINDAH WORKSPACE/);
+      assert.match(wsModal, /TERAKHIR/);
+
+      // OpenCode-style right sidebar (visible on >=104 cols, toggleable via sidebarOpen)
+      assert.equal(resolveSlashEnter("/si", 0), "/sidebar");
+      const sidebarState = {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceRoot: ws,
+        workspaceFiles: ["src/cli.js", "src/tui/app.js"],
+        gitChangedFiles: [{ code: "M", file: "src/tui/app.js" }],
+        undoCount: 2,
+        sidebarOpen: true,
+        config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+        usageTotals: { prompt: 900, completion: 300, total: 1200 },
+        timeline: [],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        sessionList: [],
+        slashIdx: 0,
+        fileIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      };
+      const withSidebar = stripAnsi(renderTuiFrame(sidebarState, 120, 26).frame);
+      assert.match(withSidebar, /■ SESSION/);
+      assert.match(withSidebar, /■ WORKSPACE/);
+      assert.match(withSidebar, /■ MODIFIED \(1\)/);
+      assert.match(withSidebar, /Undo siap: 2/);
+
+      const hiddenSidebar = stripAnsi(renderTuiFrame({ ...sidebarState, sidebarOpen: false }, 120, 26).frame);
+      assert.doesNotMatch(hiddenSidebar, /■ MODIFIED \(1\)/);
+
+      const narrowAutoHide = stripAnsi(renderTuiFrame(sidebarState, 90, 26).frame);
+      assert.doesNotMatch(narrowAutoHide, /■ MODIFIED \(1\)/);
+    } finally {
+      rmSync(ws2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

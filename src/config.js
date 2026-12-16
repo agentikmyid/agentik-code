@@ -2,7 +2,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VERSION = "1.2.0";
+const PKG_VERSION = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8")
+).version;
+
+export const VERSION = String(PKG_VERSION || "0.0.0");
 
 export const ENDPOINTS = Object.freeze({
   website: "https://agentik.my.id",

@@ -1,0 +1,452 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { buildSystemPrompt, runAgentTurn } from "../src/agent.js";
+import { createChatCompletion, formatApiError } from "../src/client.js";
+import { writeFileTool } from "../src/tools.js";
+
+test("end-to-end SSE streaming agentic loop executes read_file and edit_file", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-e2e-"));
+  writeFileTool(ws, { path: "hello.txt", content: "Hello World\n" });
+
+  let turnCount = 0;
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      turnCount++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+
+      if (turnCount === 1) {
+        // Turn 1: stream a tool call for edit_file split across chunks
+        const c1 = {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: "call_1", type: "function", function: { name: "edit_file", arguments: '{"path":"hello.txt",' } },
+                ],
+              },
+            },
+          ],
+        };
+        const c2 = {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, function: { arguments: '"target":"World","replacement":"Agentik"}' } },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125 },
+        };
+        res.write(`data: ${JSON.stringify(c1)}\n\n`);
+        res.write(`data: ${JSON.stringify(c2)}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+
+      // Turn 2: confirm edit completed
+      const c3 = {
+        choices: [{ delta: { content: "Selesai mengganti " } }],
+      };
+      const c4 = {
+        choices: [{ delta: { content: "World menjadi Agentik!" } }],
+        usage: { prompt_tokens: 150, completion_tokens: 15, total_tokens: 165 },
+      };
+      res.write(`data: ${JSON.stringify(c3)}\n\n`);
+      res.write(`data: ${JSON.stringify(c4)}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const usageTotals = { prompt: 0, completion: 0, total: 0 };
+    const messages = [
+      { role: "system", content: buildSystemPrompt(ws) },
+      { role: "user", content: "Ubah World jadi Agentik di hello.txt" },
+    ];
+    const output = [];
+    const result = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 5,
+        stream: true,
+      },
+      usageTotals,
+      confirmAction: async () => true,
+      io: {
+        log: (m) => output.push(m),
+        error: (m) => output.push(m),
+        write: (m) => output.push(m),
+      },
+    });
+
+    assert.equal(result.finished, true);
+    assert.equal(result.steps, 2);
+    assert.equal(readFileSync(join(ws, "hello.txt"), "utf8"), "Hello Agentik\n");
+    assert.equal(usageTotals.total, 290);
+    assert.match(result.finalText, /World menjadi Agentik/);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("safety confirmation declines mutating edit_file when autoApprove is false", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-safe-"));
+  writeFileTool(ws, { path: "keep.txt", content: "original\n" });
+
+  let turnCount = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      turnCount++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (turnCount === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "call_deny",
+                      type: "function",
+                      function: {
+                        name: "edit_file",
+                        arguments: JSON.stringify({ path: "keep.txt", target: "original", replacement: "hacked" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: "Baik, edit dibatalkan." } }],
+          })
+        );
+      }
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const messages = [
+      { role: "system", content: "Test agent" },
+      { role: "user", content: "Edit keep.txt" },
+    ];
+    await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: false,
+        maxSteps: 4,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => false,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+    });
+
+    assert.equal(readFileSync(join(ws, "keep.txt"), "utf8"), "original\n");
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("SSE streaming renders reasoning_content and respects showThinking toggle", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-think-"));
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "Langkah 1: cek file." } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Jawaban akhir." } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const outShown = [];
+    await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [{ role: "user", content: "tes" }],
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 3,
+        stream: true,
+        showThinking: true,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: (m) => outShown.push(m), error: () => {}, write: (m) => outShown.push(m) },
+    });
+    const combinedShown = outShown.join("");
+    assert.match(combinedShown, /Langkah 1: cek file\./);
+    assert.match(combinedShown, /Jawaban akhir\./);
+
+    const outHidden = [];
+    await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [{ role: "user", content: "tes" }],
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 3,
+        stream: true,
+        showThinking: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: (m) => outHidden.push(m), error: () => {}, write: (m) => outHidden.push(m) },
+    });
+    const combinedHidden = outHidden.join("");
+    assert.doesNotMatch(combinedHidden, /Langkah 1: cek file\./);
+    assert.match(combinedHidden, /Jawaban akhir\./);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("runAgentTurn abort fills cancelled tool results to keep message history valid", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-abort-turn-"));
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "",
+                tool_calls: [
+                  {
+                    id: "call_slow",
+                    type: "function",
+                    function: {
+                      name: "run_command",
+                      arguments: JSON.stringify({ command: "node -e \"setTimeout(() => {}, 5000)\"" }),
+                    },
+                  },
+                  {
+                    id: "call_second",
+                    type: "function",
+                    function: {
+                      name: "list_dir",
+                      arguments: "{}",
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+      );
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const controller = new AbortController();
+    const messages = [{ role: "user", content: "jalankan perintah lambat" }];
+    setTimeout(() => controller.abort(), 150);
+
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 3,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      signal: controller.signal,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+    });
+
+    assert.equal(res.aborted, true);
+    const toolMsgs = messages.filter((m) => m.role === "tool");
+    assert.equal(toolMsgs.length, 2);
+    assert.equal(toolMsgs[0].tool_call_id, "call_slow");
+    assert.equal(toolMsgs[1].tool_call_id, "call_second");
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("buildSystemPrompt includes shell guidance and git branch when inside a repo", () => {
+  const prompt = buildSystemPrompt(process.cwd());
+  assert.match(prompt, /Shell run_command:/);
+  assert.match(prompt, /Git Branch:/);
+});
+
+test("runAgentTurn emits structured onEvent callbacks and supports 'always' approval", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-events-"));
+  writeFileTool(ws, { path: "note.txt", content: "v1\n" });
+
+  let turnCount = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      turnCount++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (turnCount === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "call_always",
+                      type: "function",
+                      function: {
+                        name: "edit_file",
+                        arguments: JSON.stringify({ path: "note.txt", target: "v1", replacement: "v2" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: "Updated!" } }],
+          })
+        );
+      }
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const config = {
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-hydrogen",
+      autoApprove: false,
+      maxSteps: 4,
+      stream: false,
+    };
+    const events = [];
+    const ioWrites = [];
+    await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [{ role: "user", content: "update note.txt" }],
+      config,
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => "always",
+      io: { log: (m) => ioWrites.push(m), error: (m) => ioWrites.push(m), write: (m) => ioWrites.push(m) },
+      onEvent: (ev) => events.push(ev.type),
+    });
+
+    assert.equal(config.autoApprove, true);
+    assert.equal(readFileSync(join(ws, "note.txt"), "utf8"), "v2\n");
+    assert.equal(ioWrites.length, 0);
+    assert.ok(events.includes("step_start"));
+    assert.ok(events.includes("tool_start"));
+    assert.ok(events.includes("tool_end"));
+    assert.ok(events.includes("text_delta"));
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("formatApiError provides friendly Indonesian guidance and client retries HTTP 429", async () => {
+  assert.match(formatApiError(401), /acode login/);
+  assert.match(formatApiError(402), /QRIS/);
+  assert.match(formatApiError(429), /Batas permintaan/);
+
+  let attempts = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      attempts++;
+      if (attempts === 1) {
+        res.writeHead(429, { "Content-Type": "text/plain" });
+        res.end("rate limited");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Berhasil setelah retry" } }] }));
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+
+  try {
+    const retries = [];
+    const out = await createChatCompletion({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-hydrogen",
+      messages: [{ role: "user", content: "halo" }],
+      stream: false,
+      retryBaseMs: 25,
+      onRetry: (info) => retries.push(info),
+    });
+    assert.equal(attempts, 2);
+    assert.equal(retries.length, 1);
+    assert.equal(out.message.content, "Berhasil setelah retry");
+  } finally {
+    server.close();
+  }
+});

@@ -22,7 +22,7 @@ import {
 } from "./session.js";
 import { runTuiApp } from "./tui/app.js";
 import { renderBanner, style } from "./ui.js";
-import { checkForUpdates, formatUpdateNotice } from "./update.js";
+import { checkForUpdates, formatUpdateNotice, installLatestUpdate } from "./update.js";
 
 export function parseCliArgs(argv) {
   const positionals = [];
@@ -40,6 +40,8 @@ export function parseCliArgs(argv) {
       flags.help = true;
     } else if (token === "-v" || token === "--version") {
       flags.version = true;
+    } else if (token === "--check") {
+      flags.check = true;
     } else if (token === "-C" || token === "--cwd" || token === "--dir") {
       flags.cwd = argv[++i] || "";
     } else if (token === "-r" || token === "--resume") {
@@ -77,7 +79,7 @@ Penggunaan:
   agentik-code login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
   agentik-code models                    Lihat katalog 8 model AI terverifikasi & alias cepat
   agentik-code doctor                    Cek konektivitas gateway & validitas API Key
-  agentik-code update                    Cek apakah versi terbaru Agentik Code tersedia di npm
+  agentik-code update [--check|-y]       Cek & install versi terbaru Agentik Code dari npm
 
 Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
@@ -289,12 +291,37 @@ export async function runCli(
   if (command === "update") {
     io.log(style.dim(`Mengecek versi terbaru di npm (saat ini v${VERSION})...`));
     const info = await checkForUpdates({ force: true });
-    if (info) {
-      io.log(style.yellow(formatUpdateNotice(info)));
-    } else {
+    if (!info) {
       io.log(style.green(`Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`));
+      return 0;
     }
-    return 0;
+    io.log(style.yellow(formatUpdateNotice(info)));
+    if (flags.check) {
+      return 0;
+    }
+    let shouldInstall = Boolean(flags.auto);
+    if (!shouldInstall && process.stdin.isTTY && process.stdout.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const ans = (await rl.question(`Install v${info.latestVersion} sekarang via "${info.command}"? [Y/n]: `))
+          .trim()
+          .toLowerCase();
+        shouldInstall = ans === "" || ans === "y" || ans === "yes";
+      } finally {
+        rl.close();
+      }
+    }
+    if (!shouldInstall) {
+      return 0;
+    }
+    io.log(style.cyan(`Menjalankan ${info.command}...`));
+    const res = installLatestUpdate();
+    if (res.ok) {
+      io.log(style.green(`[OK] Berhasil update ke Agentik Code v${info.latestVersion}!`));
+      return 0;
+    }
+    io.error(style.red(`[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}.`));
+    return 1;
   }
 
   if (command === "login") {
