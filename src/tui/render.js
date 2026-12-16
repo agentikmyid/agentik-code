@@ -1,12 +1,14 @@
 import { VERIFIED_MODELS, VERSION } from "../config.js";
 import {
-  CONFIRM_OPTIONS,
   CREST_BOT,
   CREST_TOP,
   SLASH_COMMANDS,
   SPINNER_FRAMES,
+  buildTrajectoryItems,
   formatTokens,
+  getConfirmOptions,
   getFileSuggestions,
+  getModelContextLimit,
   getSlashSuggestions,
 } from "./constants.js";
 import {
@@ -133,19 +135,19 @@ function renderWelcomeLines(state, width, height) {
     const rows = [
       [
         `${theme.bold}${theme.goldBright}[Ctrl+P]${theme.reset} ${theme.platinum}Model Picker${theme.reset} ${theme.muted}· 8 Model AI${theme.reset}`,
-        `${theme.bold}${theme.cyan}[/undo]${theme.reset}      ${theme.platinum}Batalkan edit${theme.reset} ${theme.muted}terakhir${theme.reset}`,
+        `${theme.bold}${theme.cyan}[Ctrl+Y]${theme.reset}  ${theme.platinum}Salin (/copy)${theme.reset} ${theme.muted}· Shift+Drag${theme.reset}`,
       ],
       [
         `${theme.bold}${theme.goldBright}[Ctrl+O]${theme.reset} ${theme.platinum}Workspace${theme.reset}    ${theme.muted}· /cd <path>${theme.reset}`,
-        `${theme.bold}${theme.cyan}[/sessions]${theme.reset}  ${theme.platinum}Lanjut sesi${theme.reset}   ${theme.muted}· /compact${theme.reset}`,
+        `${theme.bold}${theme.cyan}[/undo]${theme.reset}   ${theme.platinum}Batal edit${theme.reset} ${theme.muted}· /sessions${theme.reset}`,
       ],
       [
-        `${theme.bold}${theme.goldBright}[@file]${theme.reset}  ${theme.platinum}Lampirkan${theme.reset}    ${theme.muted}· Ctrl+J newline${theme.reset}`,
-        `${theme.bold}${theme.cyan}[/verbose]${theme.reset}   ${theme.platinum}Mode detail${theme.reset}   ${theme.muted}· /auto${theme.reset}`,
+        `${theme.bold}${theme.goldBright}[Ctrl+B]${theme.reset} ${theme.platinum}Sidebar${theme.reset}      ${theme.muted}· End ke bawah${theme.reset}`,
+        `${theme.bold}${theme.cyan}[@file]${theme.reset}   ${theme.platinum}Lampirkan${theme.reset} ${theme.muted}· Ctrl+J newline${theme.reset}`,
       ],
       [
         `${theme.bold}${theme.goldBright}[Ctrl+C]${theme.reset} ${theme.platinum}Batalkan${theme.reset}     ${theme.muted}· 2x Keluar${theme.reset}`,
-        `${theme.bold}${theme.violet}[/help]${theme.reset}      ${theme.platinum}Panduan${theme.reset}       ${theme.muted}· /clear${theme.reset}`,
+        `${theme.bold}${theme.violet}[/help]${theme.reset}   ${theme.platinum}Panduan${theme.reset} ${theme.muted}· /compact · /auto${theme.reset}`,
       ],
     ];
     for (const [l, r] of rows) {
@@ -163,7 +165,14 @@ function renderWelcomeLines(state, width, height) {
   } else {
     lines.push(
       `${leftPad}${makeBoxRow(
-        `${theme.bold}${theme.goldBright}[Ctrl+P]${theme.reset} ${theme.muted}Models · ${theme.bold}${theme.cyan}[@file]${theme.reset} ${theme.muted}Lampirkan · ${theme.bold}${theme.emerald}[/undo]${theme.reset} ${theme.muted}Batal edit · ${theme.bold}${theme.violet}[/help]${theme.reset}`,
+        `${theme.bold}${theme.goldBright}[Ctrl+P]${theme.reset} ${theme.muted}Model · ${theme.bold}${theme.goldBright}[Ctrl+O]${theme.reset} ${theme.muted}Dir · ${theme.bold}${theme.goldBright}[Ctrl+B]${theme.reset} ${theme.muted}Sidebar · ${theme.bold}${theme.cyan}[@file]${theme.reset} · ${theme.bold}${theme.cyan}[Ctrl+Y]${theme.reset} ${theme.muted}Salin${theme.reset}`,
+        boxWidth,
+        theme.border
+      )}`
+    );
+    lines.push(
+      `${leftPad}${makeBoxRow(
+        `${theme.muted}Tips: Shift+Drag seleksi teks · Shift+Enter/Ctrl+J baris baru · [/help] panduan${theme.reset}`,
         boxWidth,
         theme.border
       )}`
@@ -178,9 +187,13 @@ function renderWelcomeLines(state, width, height) {
 
 function renderTimelineLines(state, width) {
   const lines = [""];
+  const entryLineOffsets = new Map();
   const contentWidth = Math.max(width - 4, 20);
+  const collapsed = Boolean(state.collapsedBlocks);
 
-  for (const entry of state.timeline) {
+  for (let entryIdx = 0; entryIdx < state.timeline.length; entryIdx++) {
+    const entry = state.timeline[entryIdx];
+    entryLineOffsets.set(entryIdx, lines.length);
     if (entry.kind === "user") {
       const wrapped = wrapPlainText(entry.text, Math.max(contentWidth - 4, 12));
       const attachTag =
@@ -217,11 +230,23 @@ function renderTimelineLines(state, width) {
     }
 
     if (entry.kind === "assistant") {
+      if (entry.reasoning || entry.text) {
+        const modelLabel = entry.model || entry.telemetry?.model || state.config.model || "assistant";
+        const asstHeader = `${theme.bold}${theme.cyan}■ ASSISTANT${theme.reset} ${theme.muted}· ${modelLabel}${theme.reset} `;
+        const ruleLen = Math.max(contentWidth - visibleWidth(asstHeader), 2);
+        lines.push(`  ${asstHeader}${theme.border}${"─".repeat(ruleLen)}${theme.reset}`);
+      }
       if (entry.reasoning && state.config.showThinking !== false) {
-        lines.push(`  ${theme.bold}${theme.violet}■ THINKING${theme.reset}`);
         const thinkLines = wrapPlainText(entry.reasoning, Math.max(contentWidth - 4, 12));
-        for (const tl of thinkLines) {
-          lines.push(`  ${theme.border}│${theme.reset} ${theme.muted}${theme.italic}${tl}${theme.reset}`);
+        if (collapsed) {
+          lines.push(
+            `  ${theme.bold}${theme.violet}▸ THINKING${theme.reset} ${theme.muted}(${thinkLines.length} baris diringkas · /collapse untuk buka)${theme.reset}`
+          );
+        } else {
+          lines.push(`  ${theme.bold}${theme.violet}■ THINKING${theme.reset}`);
+          for (const tl of thinkLines) {
+            lines.push(`  ${theme.border}│${theme.reset} ${theme.muted}${theme.italic}${tl}${theme.reset}`);
+          }
         }
         lines.push("");
       }
@@ -261,15 +286,22 @@ function renderTimelineLines(state, width) {
       } else if (entry.status === "ok") {
         badge = `${theme.emerald}✓${theme.reset}`;
       } else if (entry.status === "declined" || entry.status === "aborted") {
-        badge = `${theme.gold}⏭${theme.reset}`;
+        badge = `${theme.gold}⊘${theme.reset}`;
       } else {
         badge = `${theme.rose}✗${theme.reset}`;
       }
 
       const durTag =
-        verbose && typeof entry.durationMs === "number"
+        (verbose || collapsed) && typeof entry.durationMs === "number"
           ? ` ${theme.muted}(${entry.durationMs} ms)${theme.reset}`
           : "";
+      if (collapsed && entry.status !== "confirm" && entry.status !== "running") {
+        lines.push(
+          `  ${badge} ${theme.bold}${theme.platinum}${truncateVisible(entry.summary, Math.max(contentWidth - 18, 12))}${theme.reset}${durTag} ${theme.muted}· ringkas${theme.reset}`
+        );
+        lines.push("");
+        continue;
+      }
       const headerLabel = ` ${badge} ${theme.bold}${theme.platinum}${entry.summary}${theme.reset}${durTag} `;
       const topBarLen = Math.max(contentWidth - visibleWidth(headerLabel) - 2, 2);
       lines.push(
@@ -294,14 +326,18 @@ function renderTimelineLines(state, width) {
       if (showEditDiff || showWriteDiff) {
         const oldLines = String(showEditDiff ? entry.args.target : entry.previousContent).split(/\r?\n/);
         const newLines = String(showEditDiff ? entry.args.replacement : entry.args.content).split(/\r?\n/);
-        const maxDiff = verbose ? 40 : showEditDiff ? 12 : 6;
+        const expandDiff = Boolean(
+          entry.showFullDiff || (state.pendingConfirm?.toolId === entry.id && state.pendingConfirm?.showFullDiff)
+        );
+        const maxDiff = expandDiff ? Number.POSITIVE_INFINITY : verbose ? 40 : showEditDiff ? 12 : 6;
         for (const l of oldLines.slice(0, maxDiff)) {
           lines.push(
             `  ${frameBorder}│${theme.reset} ${theme.rose}- ${truncateVisible(l, Math.max(contentWidth - 6, 10))}${theme.reset}`
           );
         }
         if (oldLines.length > maxDiff) {
-          lines.push(`  ${frameBorder}│${theme.reset} ${theme.muted}  … (${oldLines.length - maxDiff} baris lama lainnya)${theme.reset}`);
+          const hint = entry.status === "confirm" ? " · tekan [D] untuk diff penuh" : "";
+          lines.push(`  ${frameBorder}│${theme.reset} ${theme.muted}  … (${oldLines.length - maxDiff} baris lama lainnya${hint})${theme.reset}`);
         }
         for (const l of newLines.slice(0, maxDiff)) {
           lines.push(
@@ -309,7 +345,8 @@ function renderTimelineLines(state, width) {
           );
         }
         if (newLines.length > maxDiff) {
-          lines.push(`  ${frameBorder}│${theme.reset} ${theme.muted}  … (${newLines.length - maxDiff} baris baru lainnya)${theme.reset}`);
+          const hint = entry.status === "confirm" ? " · tekan [D] untuk diff penuh" : "";
+          lines.push(`  ${frameBorder}│${theme.reset} ${theme.muted}  … (${newLines.length - maxDiff} baris baru lainnya${hint})${theme.reset}`);
         }
       }
 
@@ -329,7 +366,8 @@ function renderTimelineLines(state, width) {
           );
         }
       } else if (entry.status === "confirm") {
-        lines.push(`  ${frameBorder}│${theme.reset} ${theme.goldBright}Menunggu konfirmasi [Y] Izinkan · [N] Tolak · [A] Always…${theme.reset}`);
+        const diffHint = showEditDiff || showWriteDiff ? " · [D] Diff Penuh" : "";
+        lines.push(`  ${frameBorder}│${theme.reset} ${theme.goldBright}Menunggu konfirmasi [Y] Izinkan · [N] Tolak · [A] Always${diffHint}…${theme.reset}`);
       } else if (entry.status === "declined") {
         lines.push(`  ${frameBorder}│${theme.reset} ${theme.gold}Ditolak oleh user.${theme.reset}`);
       } else if (entry.status === "aborted") {
@@ -352,7 +390,7 @@ function renderTimelineLines(state, width) {
     lines.push("");
   }
 
-  return lines;
+  return { lines, entryLineOffsets };
 }
 
 function buildComposerVisual(input, cursorIndex, innerWidth, maxVisibleRows = 5) {
@@ -459,16 +497,31 @@ function renderSidebarLines(state, sidebarWidth, bodyHeight) {
   const vTxt = state.config.verbose ? ` ${theme.gold}· VERBOSE${theme.reset}` : "";
   pushRow(`${theme.muted}Mode   ${theme.reset}${bg}${modeTxt}${bg}${vTxt}`);
   pushRow(
-    `${theme.muted}Tokens ${theme.reset}${bg}${theme.platinum}${formatTokens(state.usageTotals.total)}${theme.reset}${bg}${theme.muted} (${formatTokens(state.usageTotals.prompt)}/${formatTokens(state.usageTotals.completion)})${theme.reset}`
+    `${theme.muted}Tokens ${theme.reset}${bg}${theme.platinum}${formatTokens(state.usageTotals.total)}${theme.reset}${bg}${theme.muted} (↑${formatTokens(state.usageTotals.prompt)} ↓${formatTokens(state.usageTotals.completion)})${theme.reset}`
   );
 
-  // Context usage meter (1M context window rough gauge + message count)
-  const usedPct = Math.min(Math.round(((state.usageTotals.total || 0) / 200000) * 100), 100);
+  // Active context usage meter (uses latest request prompt_tokens / active model context limit)
+  let activePromptTokens = Number(state.lastPromptTokens) || 0;
+  if (activePromptTokens <= 0 && Array.isArray(state.timeline)) {
+    for (let i = state.timeline.length - 1; i >= 0; i--) {
+      const pt = state.timeline[i]?.telemetry?.usage?.prompt_tokens;
+      if (typeof pt === "number" && pt > 0) {
+        activePromptTokens = pt;
+        break;
+      }
+    }
+  }
+  const ctxLimit = getModelContextLimit(state.config.model);
+  const usedPct = activePromptTokens > 0 ? Math.min(Math.round((activePromptTokens / ctxLimit) * 100), 100) : 0;
+  const pctLabel = activePromptTokens > 0 && usedPct === 0 ? "<1%" : `${usedPct}%`;
   const barTotal = 10;
-  const filled = Math.min(Math.max(Math.round((usedPct / 100) * barTotal), state.timeline.length > 0 ? 1 : 0), barTotal);
-  const barColor = usedPct >= 75 ? theme.rose : usedPct >= 45 ? theme.gold : theme.emerald;
+  const filled = Math.min(
+    Math.max(Math.round((usedPct / 100) * barTotal), activePromptTokens > 0 ? 1 : 0),
+    barTotal
+  );
+  const barColor = usedPct >= 80 ? theme.rose : usedPct >= 50 ? theme.gold : theme.emerald;
   const bar = `${barColor}${"█".repeat(filled)}${theme.muted}${"░".repeat(barTotal - filled)}${theme.reset}`;
-  pushRow(`${theme.muted}Ctx    ${theme.reset}${bg}${bar}${bg} ${theme.muted}${usedPct}%${theme.reset}`);
+  pushRow(`${theme.muted}Ctx    ${theme.reset}${bg}${bar}${bg} ${theme.muted}${pctLabel}${theme.reset}`);
 
   pushSep();
 
@@ -511,14 +564,48 @@ function renderSidebarLines(state, sidebarWidth, bodyHeight) {
     pushRow(`${theme.emerald}↺ Undo siap: ${state.undoCount} (/undo)${theme.reset}`);
   }
 
-  // Section 4: Quick Keys (only if vertical room remains)
+  // Section 4: Live Mini-Trajectory (5-7 latest steps)
+  const trajItems = buildTrajectoryItems(state.timeline);
+  if (trajItems.length > 0 && rows.length + 3 <= bodyHeight) {
+    pushSep();
+    pushRow(
+      `${theme.bold}${theme.gold}■ TRAJECTORY${theme.reset}${bg}${theme.muted} (${trajItems.length} · Ctrl+T)${theme.reset}`
+    );
+    const availTraj = Math.min(Math.max(bodyHeight - rows.length - 1, 1), 6);
+    const recent = trajItems.slice(-availTraj);
+    for (const item of recent) {
+      const iconColor =
+        item.status === "error"
+          ? theme.rose
+          : item.status === "running" || item.status === "confirm"
+            ? theme.goldBright
+            : item.kind === "turn"
+              ? theme.gold
+              : item.kind === "thinking"
+                ? theme.violet
+                : item.kind === "assistant"
+                  ? theme.cyan
+                  : theme.emerald;
+      const dur = typeof item.durationMs === "number" ? ` ${item.durationMs}ms` : "";
+      const maxLabel = Math.max(inner - 3 - dur.length, 6);
+      pushRow(
+        `${iconColor}${item.icon}${theme.reset}${bg} ${theme.silver}${truncateVisible(item.label, maxLabel)}${theme.reset}${bg}${theme.muted}${dur}${theme.reset}`
+      );
+    }
+  }
+
+  // Section 5: Quick Keys (only if vertical room remains)
   if (rows.length + 6 <= bodyHeight) {
     pushSep();
     pushRow(`${theme.bold}${theme.gold}■ SHORTCUTS${theme.reset}`);
     pushRow(`${theme.goldBright}Ctrl+P${theme.reset}${bg} ${theme.muted}Model Picker${theme.reset}`);
     pushRow(`${theme.goldBright}Ctrl+O${theme.reset}${bg} ${theme.muted}Workspace${theme.reset}`);
     pushRow(`${theme.goldBright}Ctrl+B${theme.reset}${bg} ${theme.muted}Toggle Sidebar${theme.reset}`);
-    pushRow(`${theme.cyan}/undo ${theme.reset}${bg} ${theme.muted}Batal edit${theme.reset}`);
+    pushRow(`${theme.goldBright}Ctrl+T${theme.reset}${bg} ${theme.muted}Trajectory${theme.reset}`);
+    pushRow(`${theme.goldBright}Ctrl+Y${theme.reset}${bg} ${theme.muted}Salin jawaban${theme.reset}`);
+    if (rows.length + 1 <= bodyHeight) {
+      pushRow(`${theme.cyan}/undo ${theme.reset}${bg} ${theme.muted}Batal edit${theme.reset}`);
+    }
   }
 
   while (rows.length < bodyHeight) {
@@ -536,7 +623,8 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   const width = Math.max(cols, 40);
   const height = Math.max(rows, 14);
   const showSidebar = state.sidebarOpen !== false && width >= 104;
-  const sidebarWidth = showSidebar ? 30 : 0;
+  const sidebarAutoHidden = state.sidebarOpen !== false && width < 104;
+  const sidebarWidth = showSidebar ? 32 : 0;
   const mainWidth = showSidebar ? width - sidebarWidth - 1 : width;
 
   // 1. Top Executive Header Bar with Command Center Pill Badges
@@ -573,11 +661,15 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   if (state.toast) {
     footerText = ` ${theme.goldBright}■ ${state.toast}${theme.reset}`;
   } else if (state.pendingConfirm) {
-    footerText = ` ${theme.goldBright}■ KONFIRMASI:${theme.reset} ${theme.silver}↑/↓ atau ←/→ pilih · Enter konfirmasi · Shortcut Y/N/A/Esc · PgUp/Dn scroll${theme.reset}`;
+    const hasDiffOpt =
+      state.pendingConfirm.toolName === "edit_file" || state.pendingConfirm.toolName === "write_file";
+    footerText = ` ${theme.goldBright}■ KONFIRMASI:${theme.reset} ${theme.silver}↑/↓ pilih · Enter konfirmasi · Shortcut Y/N/A${hasDiffOpt ? "/D" : ""}/Esc · PgUp/Dn/End scroll${theme.reset}`;
   } else if (state.busy) {
-    footerText = ` ${theme.gold}■ AGENT BEKERJA...${theme.reset} ${theme.muted}· Ketik & Enter untuk antrikan pesan · Ctrl+C batalkan · PgUp/Dn scroll${theme.reset}`;
+    footerText = ` ${theme.gold}■ AGENT BEKERJA...${theme.reset} ${theme.muted}· Ketik & Enter antrikan pesan · Ctrl+C batalkan · PgUp/Dn/End scroll${theme.reset}`;
+  } else if (sidebarAutoHidden) {
+    footerText = ` ${theme.muted}Enter kirim · Ctrl+Y salin · Ctrl+P model · End bawah · /help ${theme.gold}· Sidebar auto-hide (<104 kol)${theme.reset}`;
   } else {
-    footerText = ` ${theme.muted}Enter kirim · Ctrl+P model · Ctrl+O workspace · Ctrl+B sidebar · PgUp/Dn scroll · /help${theme.reset}`;
+    footerText = ` ${theme.muted}Enter kirim · Shift+Enter/Ctrl+J baris baru · Ctrl+Y salin · Ctrl+P model · Ctrl+B sidebar · /help${theme.reset}`;
   }
   const footerLine = padVisible(footerText, width, theme.bgBar);
 
@@ -587,16 +679,17 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
 
   if (state.pendingConfirm) {
     const { toolName, summary, args } = state.pendingConfirm;
+    const confirmOptions = getConfirmOptions(state.pendingConfirm);
     const selectedIdx =
-      ((state.pendingConfirm.selectedIdx ?? 0) % CONFIRM_OPTIONS.length + CONFIRM_OPTIONS.length) %
-      CONFIRM_OPTIONS.length;
+      ((state.pendingConfirm.selectedIdx ?? 0) % confirmOptions.length + confirmOptions.length) %
+      confirmOptions.length;
     const detail = toolName === "run_command" ? args.command : args.path || summary;
     bottomBlock.push(
       makeBoxTop(`KONFIRMASI: ${toolName.toUpperCase()}`, "↑↓/←→ PILIH · ENTER", mainWidth, theme.borderGold)
     );
     bottomBlock.push(makeBoxRow(`${theme.platinum}${detail}`, mainWidth, theme.borderGold));
     bottomBlock.push(makeBoxSep(mainWidth, theme.borderGold));
-    CONFIRM_OPTIONS.forEach((opt, idx) => {
+    confirmOptions.forEach((opt, idx) => {
       const active = idx === selectedIdx;
       const bgColor = active ? theme.bgSelected : "";
       const pointer = active ? `${theme.bold}${theme.goldBright}»${theme.reset}${bgColor}` : " ";
@@ -641,8 +734,13 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
     if (queued.length > 0) {
       const firstPreview = truncateVisible(queued[0].replace(/\s+/g, " ").trim(), Math.max(mainWidth - 28, 12));
       const extra = queued.length > 1 ? ` ${theme.muted}(+${queued.length - 1} lagi)${theme.reset}` : "";
-      const qLine = ` ${theme.goldBright}⏳ ANTRIAN (${queued.length}):${theme.reset} ${theme.silver}${firstPreview}${theme.reset}${extra}`;
+      const qLine = ` ${theme.goldBright}■ ANTRIAN (${queued.length}):${theme.reset} ${theme.silver}${firstPreview}${theme.reset}${extra}`;
       bottomBlock.push(padVisible(qLine, mainWidth));
+    }
+
+    if (state.scrollOffset > 0 && state.hasUnreadBelow) {
+      const unreadBar = ` ${theme.pillGold} ↓ Ada pesan baru · tekan End / Ctrl+↓ ${theme.reset}`;
+      bottomBlock.push(padVisible(unreadBar, mainWidth));
     }
 
     const composerInner = Math.max(mainWidth - 6, 12);
@@ -656,10 +754,10 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
           : "PROMPT";
     const rightTag =
       state.scrollOffset > 0
-        ? `↑ SCROLLED +${state.scrollOffset}`
-        : state.config.autoApprove
-          ? "AUTO MODE"
-          : "SAFE MODE";
+        ? `↑ SCROLLED +${state.scrollOffset} · End ke bawah`
+        : mainWidth >= 74
+          ? "Enter kirim · Shift+Enter / Ctrl+J baris baru"
+          : "Enter kirim · Ctrl+J baris baru";
 
     bottomBlock.push(makeBoxTop(leftTitle, rightTag, mainWidth, borderColor));
 
@@ -693,10 +791,15 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   // 4. Middle Scrollable Viewport (sized to mainWidth)
   const bodyHeight = Math.max(height - 2, 6);
   const viewportHeight = Math.max(bodyHeight - bottomBlock.length, 3);
-  const contentLines =
-    state.timeline.length === 0
-      ? renderWelcomeLines(state, mainWidth, viewportHeight)
-      : renderTimelineLines(state, mainWidth);
+  let contentLines;
+  let entryLineOffsets = new Map();
+  if (state.timeline.length === 0) {
+    contentLines = renderWelcomeLines(state, mainWidth, viewportHeight);
+  } else {
+    const built = renderTimelineLines(state, mainWidth);
+    contentLines = built.lines;
+    entryLineOffsets = built.entryLineOffsets;
+  }
 
   const maxScroll = Math.max(contentLines.length - viewportHeight, 0);
   const clampedScroll = Math.min(Math.max(state.scrollOffset, 0), maxScroll);
@@ -812,15 +915,70 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
       body,
       "↑/↓ pilih · Enter buka sesi · Esc tutup"
     );
+  } else if (state.modal === "trajectory") {
+    const items = buildTrajectoryItems(state.timeline);
+    const sel = Math.min(Math.max(state.modalIdx, 0), Math.max(items.length - 1, 0));
+    const peekOpen = Boolean(state.trajectoryPeek && items[sel]);
+    const maxList = peekOpen ? 6 : 12;
+    const winStart = Math.max(0, Math.min(sel - Math.floor(maxList / 2), Math.max(items.length - maxList, 0)));
+    const visible = items.slice(winStart, winStart + maxList);
+    const body = items.length
+      ? visible.map((item, i) => {
+          const realIdx = winStart + i;
+          const selected = realIdx === sel;
+          const bgColor = selected ? theme.bgSelected : theme.bgCard;
+          const pointer = selected ? `${theme.goldBright}»${theme.reset}${bgColor}` : " ";
+          const indent = item.kind === "turn" ? "" : "  ";
+          const iconColor =
+            item.status === "error"
+              ? theme.rose
+              : item.status === "running" || item.status === "confirm"
+                ? theme.goldBright
+                : item.kind === "turn"
+                  ? theme.goldBright
+                  : item.kind === "thinking"
+                    ? theme.violet
+                    : item.kind === "assistant"
+                      ? theme.cyan
+                      : theme.emerald;
+          const durTag = typeof item.durationMs === "number" ? ` ${theme.muted}(${item.durationMs} ms)${theme.reset}` : "";
+          const labelColor = selected ? `${theme.bold}${theme.platinum}` : item.kind === "turn" ? theme.platinum : theme.silver;
+          return `${pointer} ${indent}${iconColor}${item.icon}${theme.reset}${bgColor} ${labelColor}${truncateVisible(item.label, 58)}${theme.reset}${bgColor}${durTag}`;
+        })
+      : [`${theme.muted}Belum ada langkah eksekusi pada sesi ini.${theme.reset}`];
+
+    if (peekOpen) {
+      const picked = items[sel];
+      body.push(`${theme.border}${"─".repeat(64)}${theme.reset}`);
+      body.push(`${theme.bold}${theme.gold}■ DETAIL:${theme.reset} ${theme.platinum}${truncateVisible(picked.label, 60)}${theme.reset}`);
+      const detailLines = wrapPlainText(picked.detail || "", 76).slice(0, 5);
+      for (const dl of detailLines) {
+        body.push(`${theme.silver}${dl}${theme.reset}`);
+      }
+    }
+
+    overlayModal(
+      screenLines,
+      width,
+      height,
+      `TRAJECTORY INSPECTOR · ${items.length} LANGKAH`,
+      body,
+      "↑/↓ pilih · Enter lompat ke timeline · Space intip detail · Esc tutup"
+    );
   } else if (state.modal === "help") {
     const body = [
       `${theme.bold}${theme.gold}» NAVIGASI & INPUT${theme.reset}`,
       `  ${theme.goldBright}Enter${theme.reset}          ${theme.silver}Kirim prompt ke agent${theme.reset}`,
-      `  ${theme.goldBright}Ctrl+J${theme.reset}         ${theme.silver}Sisipkan baris baru (multiline)${theme.reset}`,
+      `  ${theme.goldBright}Shift+Enter / Ctrl+J${theme.reset} ${theme.silver}Sisipkan baris baru (multiline)${theme.reset}`,
+      `  ${theme.goldBright}Ctrl+Y${theme.reset}         ${theme.silver}Salin jawaban terakhir ke clipboard (/copy [code])${theme.reset}`,
+      `  ${theme.goldBright}Ctrl+T${theme.reset}         ${theme.silver}Buka Trajectory Inspector & lompat langkah (/trajectory)${theme.reset}`,
+      `  ${theme.goldBright}Ctrl+E${theme.reset}         ${theme.silver}Ringkas/buka blok thinking & tool saat input kosong (/collapse)${theme.reset}`,
+      `  ${theme.goldBright}Shift + Drag${theme.reset}   ${theme.silver}Seleksi teks manual di terminal saat mouse aktif${theme.reset}`,
       `  ${theme.goldBright}Ctrl+P${theme.reset}         ${theme.silver}Buka interactive Model Picker${theme.reset}`,
       `  ${theme.goldBright}Ctrl+O${theme.reset}         ${theme.silver}Buka interactive Workspace Picker (/cd)${theme.reset}`,
       `  ${theme.goldBright}Ctrl+B${theme.reset}         ${theme.silver}Tampilkan / sembunyikan Sidebar kanan (/sidebar)${theme.reset}`,
-      `  ${theme.goldBright}PgUp / PgDn${theme.reset}    ${theme.silver}Scroll riwayat chat (atau mouse wheel)${theme.reset}`,
+      `  ${theme.goldBright}PgUp / PgDn${theme.reset}    ${theme.silver}Scroll riwayat chat (atau mouse wheel / Shift+↑↓)${theme.reset}`,
+      `  ${theme.goldBright}End / Ctrl+↓${theme.reset}   ${theme.silver}Lompat langsung ke pesan paling bawah${theme.reset}`,
       `  ${theme.goldBright}↑ / ↓${theme.reset}          ${theme.silver}Riwayat prompt sebelumnya${theme.reset}`,
       `  ${theme.goldBright}Ctrl+C${theme.reset}         ${theme.silver}Batalkan giliran aktif / bersihkan input / keluar (2x)${theme.reset}`,
       "",
@@ -841,5 +999,12 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   }
   frame += "\x1b[?2026l";
 
-  return { frame, cursor, maxScroll };
+  return {
+    frame,
+    cursor,
+    maxScroll,
+    entryLineOffsets,
+    totalContentLines: contentLines.length,
+    viewportHeight,
+  };
 }

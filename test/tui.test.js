@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getAtMentionContext, renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
+import {
+  buildTrajectoryItems,
+  extractCopyTarget,
+  getAtMentionContext,
+  getModelContextLimit,
+  renderTuiFrame,
+  resolveSlashEnter,
+} from "../src/tui/app.js";
 import { createInputParser } from "../src/tui/input.js";
-import { renderMarkdownLines, stripAnsi, truncateVisible, visibleWidth, wrapPlainText } from "../src/tui/text.js";
+import {
+  charWidth,
+  createTheme,
+  detectColorMode,
+  expandTabs,
+  padVisible,
+  renderMarkdownLines,
+  stripAnsi,
+  truncateVisible,
+  visibleWidth,
+  wrapPlainText,
+} from "../src/tui/text.js";
 
 test("TUI text utilities handle ANSI, emoji width, wrapping, and markdown", () => {
   assert.equal(stripAnsi("\x1b[36mhello\x1b[0m"), "hello");
@@ -103,4 +121,263 @@ test("TUI renderTuiFrame renders welcome, timeline cards, approval bar, and mode
   assert.match(modalPlain, /MODEL PICKER/);
   assert.match(modalPlain, /gemini-4-neon/);
   assert.equal(modalFrame.cursor, null);
+});
+
+test("TUI text utilities normalize tabs, Unicode width, color fallbacks, and rich Markdown", () => {
+  // 1.2 Tab normalization & Unicode width
+  assert.equal(charWidth("\t"), 2);
+  assert.equal(expandTabs("a\tb"), "a  b");
+  assert.equal(visibleWidth("\tindented"), 10);
+  assert.equal(stripAnsi(padVisible("\thi", 6)), "  hi  ");
+  assert.equal(charWidth("⏭"), 2);
+  assert.equal(charWidth("\uFE0F"), 0);
+
+  // 1.4 Color mode detection & fallback themes
+  assert.equal(detectColorMode({ NO_COLOR: "1" }), "none");
+  assert.equal(detectColorMode({ AGENTIK_COLOR_MODE: "basic" }), "basic");
+  assert.equal(detectColorMode({ COLORTERM: "truecolor" }), "truecolor");
+  assert.equal(createTheme("none").gold, "");
+  assert.equal(createTheme("basic").gold, "\x1b[33m");
+
+  // 1.1 Rich Markdown: table, numbered list hanging indent, blockquote, divider, italic, link
+  const richMd = [
+    "| Fitur | Status |",
+    "| :--- | ---: |",
+    "| Tabel | **OK** |",
+    "| *Italic* | [Docs](https://agentik.my.id) |",
+    "",
+    "---",
+    "",
+    "> Catatan penting untuk *developer*",
+    "",
+    "1. Item bernomor pertama yang cukup panjang untuk memastikan hanging indent rapi di baris kedua",
+  ].join("\n");
+
+  const rendered = renderMarkdownLines(richMd, 46);
+  const plainLines = rendered.map(stripAnsi);
+  const plainAll = plainLines.join("\n");
+
+  assert.match(plainAll, /┌─+┬─+┐/);
+  assert.match(plainAll, /│ Fitur\s+│\s+Status │/);
+  assert.match(plainAll, /└─+┴─+┘/);
+  assert.match(plainAll, /─{40,}/);
+  assert.match(plainAll, /│ Catatan penting untuk developer/);
+  assert.match(plainAll, /Docs \(https:\/\/agentik\.my\.id\)/);
+
+  const numberedIdx = plainLines.findIndex((l) => l.startsWith("1. Item bernomor"));
+  assert.ok(numberedIdx >= 0);
+  assert.ok(plainLines[numberedIdx + 1]?.startsWith("   "), "Numbered list continuation should have hanging indent");
+
+  for (const line of plainLines) {
+    assert.ok(visibleWidth(line) <= 46, `Line exceeded width 46: ${line}`);
+  }
+});
+
+test("TUI supports /copy extraction, assistant header, unread banner, full diff expand, narrow indicator, and onboarding", () => {
+  // 2.1 extractCopyTarget (full response & code block)
+  const timeline = [
+    { kind: "user", text: "buat fungsi" },
+    {
+      kind: "assistant",
+      model: "gemini-4-neon",
+      text: "Ini contohnya:\n```js\nconst a = 1;\n```\nDan ini final:\n```js\nconst b = 2;\n```",
+    },
+  ];
+  assert.equal(extractCopyTarget(timeline, "code")?.text, "const b = 2;");
+  assert.equal(extractCopyTarget(timeline, "code")?.kind, "code");
+  assert.match(extractCopyTarget(timeline, "all")?.text || "", /Ini contohnya/);
+  assert.equal(resolveSlashEnter("/cop", 0), "/copy");
+  assert.equal(getAtMentionContext("cek @src/app", 12)?.query, "src/app");
+
+  // 2.2 Ctrl+Down and End parsing
+  const parse = createInputParser();
+  const navEvents = parse("\x1b[1;5B\x1b[F");
+  assert.deepEqual(
+    navEvents.map((e) => `${e.ctrl ? "ctrl+" : ""}${e.name}`),
+    ["ctrl+down", "end"]
+  );
+
+  // 2.5 Welcome onboarding + 1.4 narrow sidebar indicator + 2.4 multiline prompt hint
+  const baseState = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    sidebarOpen: true,
+    config: { model: "gemini-4-neon", autoApprove: false, showThinking: true },
+    usageTotals: { prompt: 10, completion: 20, total: 30 },
+    timeline: [],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+  const narrowWelcome = stripAnsi(renderTuiFrame(baseState, 96, 28).frame);
+  assert.match(narrowWelcome, /Ctrl\+B/);
+  assert.match(narrowWelcome, /Ctrl\+Y/);
+  assert.match(narrowWelcome, /Shift\+Drag/);
+  assert.match(narrowWelcome, /Sidebar auto-hide \(<104 kol\)/);
+  assert.match(narrowWelcome, /Shift\+Enter \/ Ctrl\+J baris baru/);
+
+  // 1.3 Assistant header + 2.2 Unread banner when scrolled up
+  const scrolledPlain = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        timeline,
+        scrollOffset: 2,
+        hasUnreadBelow: true,
+      },
+      110,
+      28
+    ).frame
+  );
+  assert.match(scrolledPlain, /■ ASSISTANT · gemini-4-neon/);
+  assert.match(scrolledPlain, /↓ Ada pesan baru · tekan End \/ Ctrl\+↓/);
+
+  // 2.3 Full diff expand in SAFE confirmation mode
+  const longOld = Array.from({ length: 18 }, (_, i) => `old_line_${i + 1}`).join("\n");
+  const longNew = Array.from({ length: 18 }, (_, i) => `new_line_${i + 1}`).join("\n");
+  const diffState = {
+    ...baseState,
+    timeline: [
+      {
+        kind: "tool",
+        id: "t-diff",
+        name: "edit_file",
+        args: { path: "big.js", target: longOld, replacement: longNew },
+        summary: "edit_file(big.js)",
+        status: "confirm",
+        preview: "",
+      },
+    ],
+    pendingConfirm: {
+      toolId: "t-diff",
+      toolName: "edit_file",
+      args: { path: "big.js" },
+      summary: "edit_file(big.js)",
+      selectedIdx: 0,
+      showFullDiff: false,
+    },
+  };
+  const compactDiffPlain = stripAnsi(renderTuiFrame(diffState, 110, 48).frame);
+  assert.match(compactDiffPlain, /\[D\] DIFF PENUH/);
+  assert.match(compactDiffPlain, /baris lama lainnya/);
+
+  const expandedDiffPlain = stripAnsi(
+    renderTuiFrame(
+      {
+        ...diffState,
+        pendingConfirm: { ...diffState.pendingConfirm, showFullDiff: true },
+      },
+      110,
+      60
+    ).frame
+  );
+  assert.match(expandedDiffPlain, /\[D\] RINGKAS DIFF/);
+  assert.match(expandedDiffPlain, /old_line_18/);
+  assert.match(expandedDiffPlain, /new_line_18/);
+});
+
+test("TUI fixes context gauge, clarifies sidebar token labels, and supports Trajectory Inspector & /collapse", () => {
+  // 1.3 Model context limits
+  assert.equal(getModelContextLimit("gemini-4-neon"), 1_000_000);
+  assert.equal(getModelContextLimit("deepseek-v4.1-flash"), 1_000_000);
+  assert.equal(getModelContextLimit("custom-unknown-model"), 200_000);
+
+  const timeline = [
+    { kind: "user", text: "Audit bug context gauge" },
+    {
+      kind: "assistant",
+      model: "gemini-4-neon",
+      reasoning: "Cek renderSidebarLines baris 466\ndan periksa usageTotals.",
+      text: "Saya temukan bug di rumus Ctx.",
+      telemetry: { step: 1, model: "gemini-4-neon", durationMs: 420, usage: { prompt_tokens: 50000, completion_tokens: 1200 } },
+    },
+    {
+      kind: "tool",
+      id: "t-read",
+      name: "read_file",
+      args: { path: "src/tui/render.js" },
+      summary: "read_file(src/tui/render.js)",
+      status: "ok",
+      preview: "baris 1\nbaris 2\nbaris 3",
+      durationMs: 35,
+    },
+  ];
+
+  // 2.6 buildTrajectoryItems structure
+  const traj = buildTrajectoryItems(timeline);
+  assert.equal(traj.length, 4);
+  assert.deepEqual(
+    traj.map((t) => t.kind),
+    ["turn", "thinking", "assistant", "tool"]
+  );
+  assert.equal(traj[3].icon, "✓");
+  assert.equal(traj[3].durationMs, 35);
+
+  // 1.3 Context bar uses lastPromptTokens (50k / 1M = 5%, NOT 100% from cumulative 673k)
+  // 1.4 Token label uses explicit ↑in ↓out arrows
+  // 2.6.2 Live mini-trajectory in right sidebar
+  const baseState = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    sidebarOpen: true,
+    config: { model: "gemini-4-neon", autoApprove: false, showThinking: true },
+    usageTotals: { prompt: 661000, completion: 12000, total: 673000 },
+    lastPromptTokens: 50000,
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline,
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const wideResult = renderTuiFrame(baseState, 120, 34);
+  const widePlain = stripAnsi(wideResult.frame);
+  assert.match(widePlain, /673\.0k \(↑661\.0k ↓12\.0k\)/);
+  assert.match(widePlain, /Ctx\s+[█░]+\s+5%/);
+  assert.doesNotMatch(widePlain, /Ctx\s+[█░]+\s+100%/);
+  assert.match(widePlain, /■ TRAJECTORY \(4 · Ctrl\+T\)/);
+  assert.ok(wideResult.entryLineOffsets instanceof Map && wideResult.entryLineOffsets.has(2));
+
+  // 2.6.1 Trajectory Inspector modal + Space peek detail
+  const modalPlain = stripAnsi(
+    renderTuiFrame(
+      { ...baseState, modal: "trajectory", modalIdx: 3, trajectoryPeek: true },
+      120,
+      34
+    ).frame
+  );
+  assert.match(modalPlain, /TRAJECTORY INSPECTOR · 4 LANGKAH/);
+  assert.match(modalPlain, /read_file\(src\/tui\/render\.js\)/);
+  assert.match(modalPlain, /■ DETAIL:/);
+  assert.match(modalPlain, /args: \{"path":"src\/tui\/render\.js"\}/);
+
+  // 2.6.3 Collapsible thinking & completed tool blocks
+  const collapsedPlain = stripAnsi(
+    renderTuiFrame({ ...baseState, collapsedBlocks: true }, 120, 34).frame
+  );
+  assert.match(collapsedPlain, /▸ THINKING \(2 baris diringkas/);
+  assert.match(collapsedPlain, /✓ read_file\(src\/tui\/render\.js\) \(35 ms\) · ringkas/);
+  assert.equal(resolveSlashEnter("/traj", 0), "/trajectory");
+  assert.equal(resolveSlashEnter("/coll", 0), "/collapse");
 });

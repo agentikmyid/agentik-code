@@ -19,11 +19,14 @@ import {
   saveSession,
 } from "../session.js";
 import { checkForUpdates, formatUpdateNotice } from "../update.js";
-import { applyClassicWindowsConsoleFont } from "./console.js";
+import { applyClassicWindowsConsoleFont, copyToClipboard } from "./console.js";
 import {
-  CONFIRM_OPTIONS,
+  buildTrajectoryItems,
+  extractCopyTarget,
   getAtMentionContext,
+  getConfirmOptions,
   getFileSuggestions,
+  getModelContextLimit,
   getSlashSuggestions,
   resolveSlashEnter,
 } from "./constants.js";
@@ -31,7 +34,15 @@ import { createInputParser } from "./input.js";
 import { renderTuiFrame } from "./render.js";
 import { theme } from "./text.js";
 
-export { getAtMentionContext, getSlashSuggestions, resolveSlashEnter, renderTuiFrame };
+export {
+  buildTrajectoryItems,
+  extractCopyTarget,
+  getAtMentionContext,
+  getModelContextLimit,
+  getSlashSuggestions,
+  resolveSlashEnter,
+  renderTuiFrame,
+};
 
 /**
  * Run the full-screen OpenCode-style TUI with AGENTIK Executive Command Center theme.
@@ -54,6 +65,24 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     usageTotals.total += initialSession.usageTotals.total || 0;
   }
 
+  const getLatestPromptTokens = (timeline) => {
+    if (!Array.isArray(timeline)) return 0;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const pt = timeline[i]?.telemetry?.usage?.prompt_tokens;
+      if (typeof pt === "number" && pt > 0) return pt;
+    }
+    return 0;
+  };
+
+  const estimateMessagesTokens = (msgs) => {
+    let chars = 0;
+    for (const m of msgs) {
+      chars += typeof m.content === "string" ? m.content.length : JSON.stringify(m.content || "").length;
+      if (m.tool_calls) chars += JSON.stringify(m.tool_calls).length;
+    }
+    return Math.ceil(chars / 4);
+  };
+
   const state = {
     workspaceRoot,
     workspaceName: basename(workspaceRoot) || workspaceRoot,
@@ -74,6 +103,10 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     draftInput: "",
     scrollOffset: 0,
     maxScroll: 0,
+    hasUnreadBelow: false,
+    lastPromptTokens: getLatestPromptTokens(initialSession?.timeline),
+    collapsedBlocks: false,
+    trajectoryPeek: false,
     busy: false,
     busyStartedAt: 0,
     queuedPrompts: [],
@@ -99,6 +132,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   let lastIdleSigintAt = 0;
   let cleanedUp = false;
   let resolveExit;
+  let lastLayout = { entryLineOffsets: new Map(), totalContentLines: 0, viewportHeight: 1 };
 
   const exitPromise = new Promise((resolve) => {
     resolveExit = resolve;
@@ -120,8 +154,13 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     if (cleanedUp) return;
     const cols = stdout.columns || 100;
     const rows = stdout.rows || 30;
-    const { frame, maxScroll } = renderTuiFrame(state, cols, rows);
+    const { frame, maxScroll, entryLineOffsets, totalContentLines, viewportHeight } = renderTuiFrame(
+      state,
+      cols,
+      rows
+    );
     state.maxScroll = maxScroll;
+    lastLayout = { entryLineOffsets, totalContentLines, viewportHeight };
     if (state.scrollOffset > maxScroll) state.scrollOffset = maxScroll;
     stdout.write(frame);
   };
@@ -184,7 +223,23 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   const pushSystem = (text, level = "info") => {
     state.timeline.push({ kind: "system", text, level });
     state.scrollOffset = 0;
+    state.hasUnreadBelow = false;
     scheduleRender();
+  };
+
+  const copyLatestOutput = (mode = "all") => {
+    const target = extractCopyTarget(state.timeline, mode);
+    if (!target) {
+      showToast("Belum ada jawaban assistant untuk disalin.", 2600);
+      return;
+    }
+    const res = copyToClipboard(target.text);
+    if (res.ok) {
+      const label = target.kind === "code" ? "Blok kode terakhir" : "Jawaban terakhir";
+      showToast(`${label} disalin ke clipboard (${target.text.length} karakter).`, 2800);
+    } else {
+      showToast(`Gagal menyalin: ${res.error} (gunakan Shift+Drag)`, 3600);
+    }
   };
 
   const openWorkspaceModal = (startDir = workspaceRoot) => {
@@ -197,6 +252,24 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     state.modal = "workspace";
     state.modalIdx = 0;
     scheduleRender();
+  };
+
+  const openTrajectoryModal = () => {
+    const items = buildTrajectoryItems(state.timeline);
+    state.modal = "trajectory";
+    state.modalIdx = Math.max(items.length - 1, 0);
+    state.trajectoryPeek = false;
+    scheduleRender();
+  };
+
+  const toggleCollapsedBlocks = () => {
+    state.collapsedBlocks = !state.collapsedBlocks;
+    showToast(
+      state.collapsedBlocks
+        ? "Blok thinking & tool diringkas (/collapse untuk buka)"
+        : "Blok thinking & tool ditampilkan penuh",
+      2600
+    );
   };
 
   const switchWorkspace = (rawTarget) => {
@@ -247,6 +320,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     state.undoCount = 0;
     state.timeline = [];
     state.scrollOffset = 0;
+    state.hasUnreadBelow = false;
+    state.lastPromptTokens = 0;
     state.modal = null;
     showToast(`Workspace pindah ke: ${workspaceRoot}`, 3200);
     scheduleRender();
@@ -316,12 +391,25 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         pushSystem(undone.message, undone.ok ? "success" : "warn");
         return;
       }
+      case "/copy":
+        copyLatestOutput(arg.toLowerCase() === "code" ? "code" : "all");
+        return;
+      case "/trajectory":
+      case "/traj":
+        openTrajectoryModal();
+        return;
+      case "/collapse":
+        toggleCollapsedBlocks();
+        return;
       case "/sidebar":
         state.sidebarOpen = !state.sidebarOpen;
         showToast(state.sidebarOpen ? "Sidebar kanan AKTIF (Ctrl+B)" : "Sidebar kanan DISEMBUNYIKAN (Ctrl+B)");
         return;
       case "/compact": {
         const res = compactConversation(messages);
+        if (res.compacted) {
+          state.lastPromptTokens = estimateMessagesTokens(messages);
+        }
         pushSystem(
           res.compacted
             ? `Riwayat diringkas (${res.removedCount} pesan lama di-compact, hemat ~${res.savedChars} karakter).`
@@ -380,6 +468,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         sessionTitle = "";
         state.timeline = [];
         state.scrollOffset = 0;
+        state.hasUnreadBelow = false;
+        state.lastPromptTokens = 0;
         state.workspaceFiles = collectWorkspaceFiles(workspaceRoot);
         showToast("Riwayat percakapan di-reset (sesi baru dimulai).");
         return;
@@ -431,10 +521,22 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       opts.signal?.addEventListener("abort", onAbort, { once: true });
 
       state.pendingConfirm = {
+        toolId: opts.id,
         toolName,
         args,
         summary: opts.summary || toolName,
         selectedIdx: 0,
+        showFullDiff: false,
+        toggleDiff: () => {
+          if (!state.pendingConfirm) return;
+          const next = !state.pendingConfirm.showFullDiff;
+          state.pendingConfirm.showFullDiff = next;
+          if (toolEntry) toolEntry.showFullDiff = next;
+          state.scrollOffset = 0;
+          state.hasUnreadBelow = false;
+          showToast(next ? "Menampilkan diff penuh (PgUp/Dn untuk scroll)." : "Diff diringkas kembali.", 2400);
+          scheduleRender();
+        },
         resolve: (decision) => {
           opts.signal?.removeEventListener("abort", onAbort);
           state.pendingConfirm = null;
@@ -499,6 +601,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
 
     state.timeline.push({ kind: "user", text: trimmed, attached: expanded.attached });
     state.scrollOffset = 0;
+    state.hasUnreadBelow = false;
     state.busy = true;
     state.busyStartedAt = Date.now();
     state.statusText = `Menghubungi ${config.model}...`;
@@ -525,7 +628,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         onEvent: (ev) => {
           switch (ev.type) {
             case "step_start":
-              currentAssistant = { kind: "assistant", reasoning: "", text: "" };
+              currentAssistant = { kind: "assistant", model: ev.model || config.model, reasoning: "", text: "" };
               state.statusText = `Menunggu ${ev.model}...`;
               break;
             case "retry":
@@ -538,6 +641,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
                 }
                 currentAssistant.reasoning += ev.chunk;
                 state.statusText = `${config.model} sedang berpikir...`;
+                if (state.scrollOffset > 0) state.hasUnreadBelow = true;
               }
               break;
             case "text_delta":
@@ -547,9 +651,13 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
                 }
                 currentAssistant.text += ev.chunk;
                 state.statusText = `${config.model} menulis jawaban...`;
+                if (state.scrollOffset > 0) state.hasUnreadBelow = true;
               }
               break;
             case "assistant_done":
+              if (ev.usage?.prompt_tokens > 0) {
+                state.lastPromptTokens = ev.usage.prompt_tokens;
+              }
               if (currentAssistant) {
                 currentAssistant.telemetry = {
                   step: ev.step,
@@ -579,6 +687,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
               toolEntries.set(ev.id, entry);
               state.timeline.push(entry);
               state.statusText = `Menjalankan ${ev.name}...`;
+              if (state.scrollOffset > 0) state.hasUnreadBelow = true;
               break;
             }
             case "tool_end": {
@@ -603,11 +712,12 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
                   entry.preview = ev.error || "Tool error";
                 }
               }
+              if (state.scrollOffset > 0) state.hasUnreadBelow = true;
               break;
             }
             case "turn_aborted":
               wasAborted = true;
-              pushSystem("⏹ Giliran dibatalkan (Ctrl+C).", "warn");
+              pushSystem("■ Giliran dibatalkan (Ctrl+C).", "warn");
               break;
             case "max_steps":
               pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
@@ -711,6 +821,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
           scheduleRender();
         } else if (ev.action === "wheel_down") {
           state.scrollOffset = Math.max(state.scrollOffset - 3, 0);
+          if (state.scrollOffset === 0) state.hasUnreadBelow = false;
           scheduleRender();
         }
         continue;
@@ -736,6 +847,13 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       }
       if (ev.name === "pagedown" || (ev.shift && ev.name === "down")) {
         state.scrollOffset = Math.max(state.scrollOffset - 8, 0);
+        if (state.scrollOffset === 0) state.hasUnreadBelow = false;
+        scheduleRender();
+        continue;
+      }
+      if (ev.ctrl && ev.name === "down") {
+        state.scrollOffset = 0;
+        state.hasUnreadBelow = false;
         scheduleRender();
         continue;
       }
@@ -815,11 +933,43 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
               messages.push(...loaded.messages);
               state.timeline = Array.isArray(loaded.timeline) ? [...loaded.timeline] : [];
               state.scrollOffset = 0;
+              state.hasUnreadBelow = false;
+              state.lastPromptTokens = getLatestPromptTokens(state.timeline);
               if (loaded.model) config.model = loaded.model;
               showToast(`Melanjutkan sesi: ${loaded.title || loaded.id}`);
             }
           }
           state.modal = null;
+        }
+        scheduleRender();
+        continue;
+      }
+
+      if (state.modal === "trajectory") {
+        const items = buildTrajectoryItems(state.timeline);
+        if (ev.name === "escape" || (ev.ctrl && ev.name === "t")) {
+          state.modal = null;
+          state.trajectoryPeek = false;
+        } else if (ev.name === "up" && items.length > 0) {
+          state.modalIdx = (state.modalIdx - 1 + items.length) % items.length;
+        } else if (ev.name === "down" && items.length > 0) {
+          state.modalIdx = (state.modalIdx + 1) % items.length;
+        } else if (ev.ch === " " && items.length > 0) {
+          state.trajectoryPeek = !state.trajectoryPeek;
+        } else if (ev.name === "enter" && items.length > 0) {
+          const picked = items[state.modalIdx % items.length];
+          if (picked && lastLayout.entryLineOffsets?.has(picked.timelineIndex)) {
+            const lineIdx = lastLayout.entryLineOffsets.get(picked.timelineIndex);
+            const desiredEnd = Math.min(lastLayout.totalContentLines, lineIdx + lastLayout.viewportHeight - 1);
+            state.scrollOffset = Math.max(
+              0,
+              Math.min(lastLayout.totalContentLines - desiredEnd, state.maxScroll)
+            );
+            if (state.scrollOffset === 0) state.hasUnreadBelow = false;
+            showToast(`Lompat ke: ${picked.label.slice(0, 56)}`, 2400);
+          }
+          state.modal = null;
+          state.trajectoryPeek = false;
         }
         scheduleRender();
         continue;
@@ -833,9 +983,10 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         continue;
       }
 
-      // Inline confirmation active: arrow navigation (↑/↓/←/→/Tab + Enter) + instant Y/N/A/Esc
+      // Inline confirmation active: arrow navigation (↑/↓/←/→/Tab + Enter) + instant Y/N/A/D/Esc
       if (state.pendingConfirm) {
-        const total = CONFIRM_OPTIONS.length;
+        const confirmOptions = getConfirmOptions(state.pendingConfirm);
+        const total = confirmOptions.length;
         const cur = state.pendingConfirm.selectedIdx ?? 0;
         const applyConfirmAction = (action) => {
           if (action === "allow") {
@@ -845,6 +996,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
           } else if (action === "always") {
             state.pendingConfirm.resolve("always");
             showToast("Mode AUTO-APPROVE aktif untuk sesi ini.");
+          } else if (action === "toggle_diff") {
+            state.pendingConfirm.toggleDiff?.();
           } else if (action === "cancel") {
             state.pendingConfirm.cancel();
           }
@@ -858,13 +1011,19 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
           state.pendingConfirm.selectedIdx = (cur + 1) % total;
           scheduleRender();
         } else if (ev.name === "enter") {
-          applyConfirmAction(CONFIRM_OPTIONS[cur % total].action);
+          applyConfirmAction(confirmOptions[cur % total].action);
+        } else if (ev.name === "end") {
+          state.scrollOffset = 0;
+          state.hasUnreadBelow = false;
+          scheduleRender();
         } else if (lower === "y") {
           applyConfirmAction("allow");
         } else if (lower === "n") {
           applyConfirmAction("deny");
         } else if (lower === "a") {
           applyConfirmAction("always");
+        } else if (lower === "d" && confirmOptions.some((o) => o.action === "toggle_diff")) {
+          applyConfirmAction("toggle_diff");
         } else if (ev.name === "escape") {
           applyConfirmAction("cancel");
         }
@@ -887,6 +1046,14 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       if (ev.ctrl && ev.name === "b") {
         state.sidebarOpen = !state.sidebarOpen;
         showToast(state.sidebarOpen ? "Sidebar kanan AKTIF" : "Sidebar kanan DISEMBUNYIKAN");
+        continue;
+      }
+      if (ev.ctrl && ev.name === "y") {
+        copyLatestOutput("all");
+        continue;
+      }
+      if (ev.ctrl && ev.name === "t") {
+        openTrajectoryModal();
         continue;
       }
       if (ev.ctrl && ev.name === "l") {
@@ -993,9 +1160,12 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       } else if (ev.name === "home" || (ev.ctrl && ev.name === "a")) {
         state.cursor = 0;
         scheduleRender();
+      } else if (ev.ctrl && ev.name === "e" && state.input.length === 0) {
+        toggleCollapsedBlocks();
       } else if (ev.name === "end" || (ev.ctrl && ev.name === "e")) {
         state.cursor = state.input.length;
         state.scrollOffset = 0;
+        state.hasUnreadBelow = false;
         scheduleRender();
       } else if (ev.ctrl && ev.name === "u") {
         state.input = state.input.slice(state.cursor);

@@ -4,6 +4,24 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-17
+
+### Added
+- Rich Markdown rendering in TUI (`src/tui/text.js`): aligned tables, numbered lists with hanging indent, blockquotes, horizontal dividers, italics, and links.
+- Cross-platform clipboard copy via `/copy` (`/copy code`) and `Ctrl+Y`, plus `Shift+Drag` selection tips in welcome screen and `/help`.
+- Trajectory Inspector modal (`/trajectory` / `Ctrl+T`) with chronological turn outline, `Space` detail peek, `Enter` jump-to-timeline, live mini-trajectory in right sidebar, and `/collapse` (`Ctrl+E` on empty input) to fold thinking & completed tool blocks.
+- Fast scroll navigation (`End` / `Ctrl+Down`) and live unread banner (`↓ Ada pesan baru`) when scrolled up.
+- Full diff expand toggle (`[D] DIFF PENUH` / `[D] RINGKAS DIFF`) during `SAFE` mode `edit_file`/`write_file` confirmations.
+- Color-depth detection and 16-color / `NO_COLOR` fallback palette (`detectColorMode`, `createTheme`), plus narrow-screen sidebar auto-hide indicator.
+
+### Changed
+- Added `■ ASSISTANT · <model>` header bar for clearer visual hierarchy between conversation turns.
+- Clarified sidebar token telemetry as `(↑in ↓out)`, added multiline prompt hints (`Shift+Enter / Ctrl+J`), and surfaced core shortcuts on the welcome screen.
+
+### Fixed
+- Normalized tab characters (`\t`) to spaces before width/wrapping calculations and audited Unicode status icons to prevent TUI border shifts on Windows.
+- Fixed sidebar `Ctx` gauge prematurely hitting `100%` by computing active context from the latest `prompt_tokens` against the active model's context window (and recalculating after `/compact`).
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

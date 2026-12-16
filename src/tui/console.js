@@ -1,4 +1,44 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+
+/**
+ * Copy plain UTF-8 text to the OS clipboard using built-in platform tools (zero dependencies).
+ * On Windows, sends UTF-16LE with BOM to clip.exe so Unicode characters stay intact.
+ */
+export function copyToClipboard(text) {
+  const content = String(text ?? "");
+  if (!content) return { ok: false, error: "Teks kosong." };
+
+  if (process.platform === "win32") {
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, "utf16le")]);
+    const res = spawnSync("clip", [], { input: utf16, windowsHide: true, timeout: 3000 });
+    if (!res.error && res.status === 0) return { ok: true };
+
+    const ps = spawnSync(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+      { input: content, encoding: "utf8", windowsHide: true, timeout: 4000 }
+    );
+    if (!ps.error && ps.status === 0) return { ok: true };
+    return { ok: false, error: "Gagal mengakses clipboard Windows." };
+  }
+
+  if (process.platform === "darwin") {
+    const res = spawnSync("pbcopy", [], { input: content, encoding: "utf8", timeout: 3000 });
+    if (!res.error && res.status === 0) return { ok: true };
+    return { ok: false, error: "Gagal menjalankan pbcopy." };
+  }
+
+  const linuxTools = [
+    ["wl-copy", []],
+    ["xclip", ["-selection", "clipboard"]],
+    ["xsel", ["--clipboard", "--input"]],
+  ];
+  for (const [cmd, args] of linuxTools) {
+    const res = spawnSync(cmd, args, { input: content, encoding: "utf8", timeout: 3000 });
+    if (!res.error && res.status === 0) return { ok: true };
+  }
+  return { ok: false, error: "Utility clipboard (wl-copy/xclip/xsel) tidak tersedia." };
+}
 
 /**
  * Match Agentik Executive Command Center console font (Consolas 20) & UTF-8 on classic Windows conhost.

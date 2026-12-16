@@ -1,3 +1,4 @@
+import { VERIFIED_MODELS } from "../config.js";
 import { theme } from "./text.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -9,6 +10,26 @@ export const CONFIRM_OPTIONS = [
   { key: "esc", action: "cancel", label: "[ESC] BATAL", desc: "Hentikan seluruh giliran agent saat ini", color: () => theme.muted, pill: () => theme.pillDark },
 ];
 
+export function getConfirmOptions(pendingConfirm) {
+  const supportsDiff =
+    pendingConfirm && (pendingConfirm.toolName === "edit_file" || pendingConfirm.toolName === "write_file");
+  if (!supportsDiff) return CONFIRM_OPTIONS;
+  const expanded = Boolean(pendingConfirm.showFullDiff);
+  return [
+    ...CONFIRM_OPTIONS,
+    {
+      key: "d",
+      action: "toggle_diff",
+      label: expanded ? "[D] RINGKAS DIFF" : "[D] DIFF PENUH",
+      desc: expanded
+        ? "Kembali ke preview diff ringkas"
+        : "Perluas seluruh baris perubahan file di timeline",
+      color: () => theme.cyan,
+      pill: () => theme.pillBlue,
+    },
+  ];
+}
+
 export const SLASH_COMMANDS = [
   { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
@@ -16,6 +37,9 @@ export const SLASH_COMMANDS = [
   { cmd: "/sessions", desc: "Lanjutkan sesi percakapan sebelumnya", args: "" },
   { cmd: "/undo", desc: "Batalkan edit file terakhir oleh agent", args: "" },
   { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
+  { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
+  { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },
+  { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
   { cmd: "/verbose", desc: "Toggle mode detail (latency, args & output tool)", args: "" },
   { cmd: "/sidebar", desc: "Tampilkan/sembunyikan sidebar kanan (Ctrl+B)", args: "" },
   { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
@@ -39,6 +63,101 @@ export function formatTokens(n) {
   return String(n);
 }
 
+/**
+ * Resolve the maximum context window (in tokens) for a given model ID.
+ */
+export function getModelContextLimit(modelId) {
+  const id = String(modelId || "").trim().toLowerCase();
+  const matched = VERIFIED_MODELS.find((m) => m.id.toLowerCase() === id);
+  if (matched?.context) {
+    const ctxStr = String(matched.context).trim().toUpperCase();
+    const mMatch = ctxStr.match(/^(\d+(?:\.\d+)?)M$/);
+    if (mMatch) return Math.round(Number(mMatch[1]) * 1_000_000);
+    const kMatch = ctxStr.match(/^(\d+(?:\.\d+)?)K$/);
+    if (kMatch) return Math.round(Number(kMatch[1]) * 1_000);
+  }
+  if (id.includes("gemini") || id.includes("deepseek") || id.includes("glm")) {
+    return 1_000_000;
+  }
+  return 200_000;
+}
+
+/**
+ * Build a structured chronological trajectory outline from `state.timeline`.
+ */
+export function buildTrajectoryItems(timeline) {
+  if (!Array.isArray(timeline)) return [];
+  const items = [];
+  let turn = 0;
+
+  for (let i = 0; i < timeline.length; i++) {
+    const entry = timeline[i];
+    if (!entry) continue;
+
+    if (entry.kind === "user") {
+      turn++;
+      const firstLine = String(entry.text || "").split(/\r?\n/)[0].trim();
+      items.push({
+        timelineIndex: i,
+        turn,
+        kind: "turn",
+        icon: "■",
+        label: `Turn ${turn}: ${firstLine || "(prompt)"}`,
+        status: "ok",
+        durationMs: null,
+        detail: String(entry.text || ""),
+      });
+    } else if (entry.kind === "assistant") {
+      if (entry.reasoning) {
+        items.push({
+          timelineIndex: i,
+          turn,
+          kind: "thinking",
+          icon: "◈",
+          label: `Thinking (${entry.reasoning.length} chr)`,
+          status: "ok",
+          durationMs: entry.telemetry?.durationMs ?? null,
+          detail: String(entry.reasoning),
+        });
+      }
+      if (entry.text) {
+        const firstLine = String(entry.text).split(/\r?\n/).find((l) => l.trim()) || "";
+        items.push({
+          timelineIndex: i,
+          turn,
+          kind: "assistant",
+          icon: "◆",
+          label: `Assistant: ${firstLine.trim()}`,
+          status: "ok",
+          durationMs: entry.telemetry?.durationMs ?? null,
+          detail: String(entry.text),
+        });
+      }
+    } else if (entry.kind === "tool") {
+      let icon = "✗";
+      if (entry.status === "ok") icon = "✓";
+      else if (entry.status === "running") icon = "…";
+      else if (entry.status === "confirm") icon = "?";
+      else if (entry.status === "declined" || entry.status === "aborted") icon = "⊘";
+
+      const argsLine = entry.args ? `args: ${JSON.stringify(entry.args)}` : "";
+      const outputText = entry.fullPreview || entry.preview || "";
+      const detail = [argsLine, outputText].filter(Boolean).join("\n\n") || `(status: ${entry.status})`;
+      items.push({
+        timelineIndex: i,
+        turn,
+        kind: "tool",
+        icon,
+        label: entry.summary || entry.name || "tool",
+        status: entry.status || "ok",
+        durationMs: typeof entry.durationMs === "number" ? entry.durationMs : null,
+        detail,
+      });
+    }
+  }
+
+  return items;
+}
 export function getSlashSuggestions(input) {
   if (!input.startsWith("/") || input.includes("\n")) return [];
   const firstToken = input.split(/\s+/)[0].toLowerCase();
@@ -73,4 +192,25 @@ export function getFileSuggestions(state) {
     ? files.filter((f) => f.toLowerCase().includes(q))
     : files;
   return { ctx, items: matched.slice(0, 6) };
+}
+
+/**
+ * Extract the latest assistant response (or its last fenced code block when mode === "code")
+ * for /copy and Ctrl+Y.
+ */
+export function extractCopyTarget(timeline, mode = "all") {
+  if (!Array.isArray(timeline)) return null;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const entry = timeline[i];
+    if (entry?.kind === "assistant" && entry.text && entry.text.trim()) {
+      if (mode === "code") {
+        const blocks = [...entry.text.matchAll(/```[^\n]*\r?\n([\s\S]*?)```/g)];
+        if (blocks.length > 0) {
+          return { text: blocks[blocks.length - 1][1].replace(/\r?\n$/, ""), kind: "code" };
+        }
+      }
+      return { text: entry.text.trim(), kind: "assistant" };
+    }
+  }
+  return null;
 }

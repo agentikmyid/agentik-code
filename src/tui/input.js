@@ -89,8 +89,8 @@ export function createInputParser() {
           else if (final === "B") events.push({ type: "key", name: "down", shift, ctrl, alt });
           else if (final === "C") events.push({ type: "key", name: "right", shift, ctrl, alt });
           else if (final === "D") events.push({ type: "key", name: "left", shift, ctrl, alt });
-          else if (final === "H") events.push({ type: "key", name: "home" });
-          else if (final === "F") events.push({ type: "key", name: "end" });
+          else if (final === "H") events.push({ type: "key", name: "home", shift, ctrl, alt });
+          else if (final === "F") events.push({ type: "key", name: "end", shift, ctrl, alt });
           else if (final === "Z") events.push({ type: "key", name: "tab", shift: true });
           else if (final === "~") {
             if (params === "1" || params === "7") events.push({ type: "key", name: "home" });
