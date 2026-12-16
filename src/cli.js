@@ -22,6 +22,7 @@ import {
 } from "./session.js";
 import { runTuiApp } from "./tui/app.js";
 import { renderBanner, style } from "./ui.js";
+import { checkForUpdates, formatUpdateNotice } from "./update.js";
 
 export function parseCliArgs(argv) {
   const positionals = [];
@@ -76,6 +77,7 @@ Penggunaan:
   agentik-code login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
   agentik-code models                    Lihat katalog 8 model AI terverifikasi & alias cepat
   agentik-code doctor                    Cek konektivitas gateway & validitas API Key
+  agentik-code update                    Cek apakah versi terbaru Agentik Code tersedia di npm
 
 Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
@@ -284,6 +286,17 @@ export async function runCli(
     return 0;
   }
 
+  if (command === "update") {
+    io.log(style.dim(`Mengecek versi terbaru di npm (saat ini v${VERSION})...`));
+    const info = await checkForUpdates({ force: true });
+    if (info) {
+      io.log(style.yellow(formatUpdateNotice(info)));
+    } else {
+      io.log(style.green(`Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`));
+    }
+    return 0;
+  }
+
   if (command === "login") {
     return runLogin(flags, io);
   }
@@ -383,6 +396,14 @@ export async function runCli(
   let undoManager = createUndoManager(workspaceRoot);
 
   io.log(renderBanner({ version: VERSION, model: config.model, cwd: workspaceRoot, autoApprove: config.autoApprove }));
+  let pendingUpdateInfo = null;
+  checkForUpdates()
+    .then((info) => {
+      pendingUpdateInfo = info;
+    })
+    .catch(() => {
+      // ignore update check errors
+    });
   const rl = createInterface({ input: process.stdin, output: process.stdout });
 
   let activeController = null;
@@ -529,6 +550,17 @@ export async function runCli(
             messages.length = 1;
             io.log(style.dim("Riwayat percakapan di-reset."));
             continue;
+          case "/update": {
+            io.log(style.dim("Mengecek versi terbaru di npm..."));
+            const info = await checkForUpdates({ force: true });
+            if (info) {
+              pendingUpdateInfo = null;
+              io.log(style.yellow(formatUpdateNotice(info)));
+            } else {
+              io.log(style.green(`Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`));
+            }
+            continue;
+          }
           default:
             io.log(style.yellow(`Slash command tidak dikenal: ${cmd}. Ketik /help.`));
             continue;
@@ -561,6 +593,9 @@ export async function runCli(
   } finally {
     process.off("SIGINT", handleSigint);
     rl.close();
+    if (pendingUpdateInfo) {
+      io.log(style.yellow(`\n[i] ${formatUpdateNotice(pendingUpdateInfo)}`));
+    }
   }
 
   return 0;

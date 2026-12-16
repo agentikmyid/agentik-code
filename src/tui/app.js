@@ -18,6 +18,7 @@ import {
   resolveWorkspaceTarget,
   saveSession,
 } from "../session.js";
+import { checkForUpdates, formatUpdateNotice } from "../update.js";
 import { createInputParser } from "./input.js";
 import {
   padVisible,
@@ -38,8 +39,7 @@ const CONFIRM_OPTIONS = [
 ];
 
 const SLASH_COMMANDS = [
-  { cmd: "/model", desc: "Ganti model aktif (atau buka picker)", args: "<id|alias>" },
-  { cmd: "/models", desc: "Buka interactive Model Picker (Ctrl+P)", args: "" },
+  { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/sessions", desc: "Lanjutkan sesi percakapan sebelumnya", args: "" },
@@ -52,6 +52,7 @@ const SLASH_COMMANDS = [
   { cmd: "/diff", desc: "Lihat ringkasan git diff workspace", args: "" },
   { cmd: "/tokens", desc: "Lihat detail pemakaian token sesi", args: "" },
   { cmd: "/clear", desc: "Reset percakapan sesi ini", args: "" },
+  { cmd: "/update", desc: "Cek versi terbaru Agentik Code di npm", args: "" },
   { cmd: "/help", desc: "Tampilkan panduan shortcut & perintah", args: "" },
   { cmd: "/exit", desc: "Keluar dari Agentik Code", args: "" },
 ];
@@ -92,7 +93,7 @@ export function getAtMentionContext(input, cursor) {
 }
 
 function getFileSuggestions(state) {
-  if (state.busy || state.modal || state.pendingConfirm) return { ctx: null, items: [] };
+  if (state.modal || state.pendingConfirm) return { ctx: null, items: [] };
   const ctx = getAtMentionContext(state.input, state.cursor);
   if (!ctx) return { ctx: null, items: [] };
   const files = Array.isArray(state.workspaceFiles) ? state.workspaceFiles : [];
@@ -681,8 +682,11 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   const verbosePill = state.config.verbose
     ? `${theme.bgBar} ${theme.pillGold} VERBOSE ${theme.reset}`
     : "";
+  const updatePill = state.updateInfo
+    ? `${theme.bgBar} ${theme.pillGold} ↑ v${state.updateInfo.latestVersion} ${theme.reset}`
+    : "";
   const tokPill = `${theme.pillDark} ${formatTokens(state.usageTotals.total)} tok ${theme.reset}`;
-  const rightHeader = `${modelPill}${theme.bgBar} ${modePill}${verbosePill}${theme.bgBar} ${tokPill}${theme.bgBar} ${theme.reset}`;
+  const rightHeader = `${modelPill}${theme.bgBar} ${modePill}${verbosePill}${updatePill}${theme.bgBar} ${tokPill}${theme.bgBar} ${theme.reset}`;
 
   const leftW = visibleWidth(leftHeader);
   const rightW = visibleWidth(rightHeader);
@@ -699,7 +703,7 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
   } else if (state.pendingConfirm) {
     footerText = ` ${theme.goldBright}■ KONFIRMASI:${theme.reset} ${theme.silver}↑/↓ atau ←/→ pilih · Enter konfirmasi · Shortcut Y/N/A/Esc · PgUp/Dn scroll${theme.reset}`;
   } else if (state.busy) {
-    footerText = ` ${theme.gold}■ AGENT BEKERJA...${theme.reset} ${theme.muted}· Ctrl+C batalkan giliran · PgUp/Dn atau mouse wheel scroll${theme.reset}`;
+    footerText = ` ${theme.gold}■ AGENT BEKERJA...${theme.reset} ${theme.muted}· Ketik & Enter untuk antrikan pesan · Ctrl+C batalkan · PgUp/Dn scroll${theme.reset}`;
   } else {
     footerText = ` ${theme.muted}Enter kirim · Ctrl+P model · Ctrl+O workspace · Ctrl+B sidebar · PgUp/Dn scroll · /help${theme.reset}`;
   }
@@ -734,7 +738,7 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
     });
     bottomBlock.push(makeBoxBot(mainWidth, theme.borderGold));
   } else {
-    const suggestions = !state.busy && !state.modal ? getSlashSuggestions(state.input) : [];
+    const suggestions = !state.modal ? getSlashSuggestions(state.input) : [];
     const filePopup = suggestions.length === 0 ? getFileSuggestions(state) : { ctx: null, items: [] };
     if (suggestions.length > 0) {
       const shown = suggestions.slice(0, 6);
@@ -761,10 +765,23 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
       bottomBlock.push(` ${makeBoxBot(popWidth, theme.borderGold)}`);
     }
 
+    const queued = Array.isArray(state.queuedPrompts) ? state.queuedPrompts : [];
+    if (queued.length > 0) {
+      const firstPreview = truncateVisible(queued[0].replace(/\s+/g, " ").trim(), Math.max(mainWidth - 28, 12));
+      const extra = queued.length > 1 ? ` ${theme.muted}(+${queued.length - 1} lagi)${theme.reset}` : "";
+      const qLine = ` ${theme.goldBright}⏳ ANTRIAN (${queued.length}):${theme.reset} ${theme.silver}${firstPreview}${theme.reset}${extra}`;
+      bottomBlock.push(padVisible(qLine, mainWidth));
+    }
+
     const composerInner = Math.max(mainWidth - 6, 12);
     const visual = buildComposerVisual(state.input, state.cursor, composerInner, 5);
-    const borderColor = state.busy ? theme.border : theme.borderGold;
-    const leftTitle = state.busy ? "MENUNGGU AGENT" : "PROMPT";
+    const borderColor = theme.borderGold;
+    const leftTitle =
+      queued.length > 0
+        ? `PROMPT · ANTRIAN (${queued.length})`
+        : state.busy
+          ? "PROMPT · ANTRIAN SIAP"
+          : "PROMPT";
     const rightTag =
       state.scrollOffset > 0
         ? `↑ SCROLLED +${state.scrollOffset}`
@@ -775,11 +792,14 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
     bottomBlock.push(makeBoxTop(leftTitle, rightTag, mainWidth, borderColor));
 
     const composerStartRowInBottom = bottomBlock.length;
+    const placeholder = state.busy
+      ? "Agent sedang bekerja — ketik pesan lanjutan (Enter untuk antrikan) atau /help…"
+      : "Ketik tugas coding, @file untuk lampirkan kode, atau /help…";
     visual.visibleLines.forEach((line, idx) => {
       const promptPrefix = idx === 0 ? `${theme.bold}${theme.goldBright}❯${theme.reset} ` : "  ";
       const display =
         !state.input && idx === 0
-          ? `${theme.muted}Ketik tugas coding, @file untuk lampirkan kode, atau /help…${theme.reset}`
+          ? `${theme.muted}${placeholder}${theme.reset}`
           : `${theme.platinum}${line}${theme.reset}`;
       bottomBlock.push(
         `${borderColor}│${theme.reset} ${promptPrefix}${padVisible(display, composerInner)} ${borderColor}│${theme.reset}`
@@ -788,7 +808,7 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
 
     bottomBlock.push(makeBoxBot(mainWidth, borderColor));
 
-    if (!state.modal && !state.busy) {
+    if (!state.modal) {
       const viewportHeight = Math.max(height - 2 - bottomBlock.length, 3);
       const boxTopScreenRow = 1 + viewportHeight + composerStartRowInBottom;
       cursor = {
@@ -995,6 +1015,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     maxScroll: 0,
     busy: false,
     busyStartedAt: 0,
+    queuedPrompts: [],
     statusText: "",
     spinnerFrame: 0,
     modal: null,
@@ -1006,6 +1027,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     slashIdx: 0,
     fileIdx: 0,
     pendingConfirm: null,
+    updateInfo: null,
     toast: initialSession ? `Melanjutkan sesi: ${initialSession.title || initialSession.id}` : "",
   };
 
@@ -1173,7 +1195,12 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   const handleSlashCommand = (rawInput) => {
     const [cmd, ...rest] = rawInput.trim().split(/\s+/);
     const arg = rest.join(" ").trim();
-    switch (cmd.toLowerCase()) {
+    const normalizedCmd = cmd.toLowerCase();
+    if (state.busy && ["/cd", "/workspace", "/ws", "/sessions", "/undo", "/compact", "/clear"].includes(normalizedCmd)) {
+      showToast(`Tunggu agent selesai (atau Ctrl+C) sebelum menjalankan ${normalizedCmd}`, 3000);
+      return;
+    }
+    switch (normalizedCmd) {
       case "/exit":
       case "/quit":
         quit(0);
@@ -1295,6 +1322,28 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         state.workspaceFiles = collectWorkspaceFiles(workspaceRoot);
         showToast("Riwayat percakapan di-reset (sesi baru dimulai).");
         return;
+      case "/update":
+        showToast("Mengecek versi terbaru di npm...", 3000);
+        checkForUpdates({ force: true })
+          .then((info) => {
+            if (cleanedUp) return;
+            if (info) {
+              state.updateInfo = info;
+              pushSystem(formatUpdateNotice(info), "warn");
+              showToast(`Update tersedia: v${info.latestVersion}`, 4500);
+            } else {
+              state.updateInfo = null;
+              pushSystem(
+                `Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`,
+                "success"
+              );
+              showToast("Sudah versi terbaru.", 2500);
+            }
+          })
+          .catch(() => {
+            if (!cleanedUp) showToast("Gagal mengecek update.", 2500);
+          });
+        return;
       default:
         showToast(`Slash command tidak dikenal: ${cmd} (ketik /help)`);
     }
@@ -1372,6 +1421,16 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       return;
     }
 
+    if (state.busy) {
+      state.queuedPrompts.push(trimmed);
+      showToast(
+        `Masuk antrian (#${state.queuedPrompts.length}) — otomatis dikirim setelah giliran selesai · Esc tarik kembali`,
+        3200
+      );
+      scheduleRender();
+      return;
+    }
+
     const expanded = expandFileMentions(trimmed, workspaceRoot);
     if (!sessionTitle) {
       sessionTitle = trimmed.split(/\r?\n/)[0].slice(0, 60);
@@ -1390,6 +1449,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
 
     let currentAssistant = null;
     const toolEntries = new Map();
+    let wasAborted = false;
 
     try {
       await runAgentTurn({
@@ -1485,6 +1545,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
               break;
             }
             case "turn_aborted":
+              wasAborted = true;
               pushSystem("⏹ Giliran dibatalkan (Ctrl+C).", "warn");
               break;
             case "max_steps":
@@ -1497,6 +1558,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     } catch (err) {
       pushSystem(`Error: ${err.message}`, "error");
     } finally {
+      const aborted = wasAborted || Boolean(activeController?.signal?.aborted);
       activeController = null;
       state.busy = false;
       state.statusText = "";
@@ -1519,6 +1581,31 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       }
       stopSpinnerTicker();
       scheduleRender();
+
+      if (!cleanedUp && state.queuedPrompts.length > 0) {
+        if (aborted) {
+          if (!state.input) {
+            const restored = state.queuedPrompts.shift();
+            state.input = restored;
+            state.cursor = restored.length;
+          }
+          const dropped = state.queuedPrompts.length;
+          state.queuedPrompts.length = 0;
+          showToast(
+            dropped > 0
+              ? `Giliran dibatalkan — 1 antrian dikembalikan ke chat box, ${dropped} lainnya dibersihkan.`
+              : "Giliran dibatalkan — pesan antrian dikembalikan ke chat box.",
+            3200
+          );
+        } else {
+          const nextPrompt = state.queuedPrompts.shift();
+          setImmediate(() => {
+            if (!cleanedUp && !state.busy && nextPrompt) {
+              void submitPrompt(nextPrompt);
+            }
+          });
+        }
+      }
     }
   };
 
@@ -1569,7 +1656,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       }
 
       if (ev.type === "paste") {
-        if (state.modal || state.pendingConfirm || state.busy) continue;
+        if (state.modal || state.pendingConfirm) continue;
         state.input = state.input.slice(0, state.cursor) + ev.text + state.input.slice(state.cursor);
         state.cursor += ev.text.length;
         scheduleRender();
@@ -1750,8 +1837,6 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         return;
       }
 
-      if (state.busy) continue;
-
       const suggestions = getSlashSuggestions(state.input);
       if (suggestions.length > 0) {
         const shownCount = Math.min(suggestions.length, 6);
@@ -1816,6 +1901,12 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         scheduleRender();
       } else if (ev.name === "enter") {
         submitPrompt(state.input);
+      } else if (ev.name === "escape" && !state.input && state.queuedPrompts.length > 0) {
+        const popped = state.queuedPrompts.pop();
+        state.input = popped;
+        state.cursor = popped.length;
+        showToast("Pesan antrian dikembalikan ke chat box.");
+        scheduleRender();
       } else if (ev.name === "backspace") {
         if (state.cursor > 0) {
           state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
@@ -1904,6 +1995,16 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   process.on("exit", restoreTerminal);
 
   renderNow();
+
+  checkForUpdates()
+    .then((info) => {
+      if (cleanedUp || !info) return;
+      state.updateInfo = info;
+      showToast(formatUpdateNotice(info), 6500);
+    })
+    .catch(() => {
+      // ignore update check errors
+    });
 
   return exitPromise;
 }
