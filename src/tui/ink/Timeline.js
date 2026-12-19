@@ -276,9 +276,10 @@ function WelcomeScreen({ state, palette }) {
 
 export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
+  const textWidth = Math.max(20, contentWidth - 2);
   const { lines, entryLineOffsets } = isEmpty
     ? { lines: [], entryLineOffsets: new Map() }
-    : buildTimelineLines(state, contentWidth);
+    : buildTimelineLines(state, textWidth);
 
   const effectiveHeight = Math.max(4, viewportHeight);
   const maxScroll = Math.max(0, lines.length - effectiveHeight);
@@ -292,9 +293,26 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
     return h(WelcomeScreen, { state, palette });
   }
 
+  const showUnreadBanner = Boolean(state.hasUnreadBelow && (state.scrollOffset || 0) > 0);
+  const showScrollBanner = showUnreadBanner || clampedOffset > 0;
+  const displayHeight = showScrollBanner ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
   const endIdx = Math.max(0, lines.length - clampedOffset);
-  const startIdx = Math.max(0, endIdx - effectiveHeight);
+  const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
+
+  // Vertical scrollbar thumb calculation when content overflows viewport
+  let scrollbarChars = null;
+  if (maxScroll > 0 && visible.length > 0) {
+    const trackLen = visible.length;
+    const thumbSize = Math.max(1, Math.round((displayHeight / lines.length) * trackLen));
+    const scrollRatio = (maxScroll - clampedOffset) / maxScroll; // 0 = top, 1 = bottom
+    const thumbStart = Math.round(scrollRatio * Math.max(0, trackLen - thumbSize));
+    scrollbarChars = Array.from({ length: trackLen }, (_, i) =>
+      i >= thumbStart && i < thumbStart + thumbSize ? "┃" : "│"
+    );
+  }
+
+  const scrollPct = maxScroll > 0 ? Math.round(((maxScroll - clampedOffset) / maxScroll) * 100) : 100;
 
   return h(
     Box,
@@ -303,29 +321,60 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
       flexGrow: 1,
       paddingX: 1,
     },
-    ...visible.map((line, idx) =>
-      line.rawAnsi
-        ? h(Text, { key: `ln-${startIdx + idx}` }, line.text)
-        : h(
-            Text,
-            {
-              key: `ln-${startIdx + idx}`,
-              color: palette[line.tone] ?? palette.text,
-              bold: Boolean(line.bold),
-              dimColor: Boolean(line.dimColor),
-            },
-            line.text || " "
+    h(
+      Box,
+      { flexDirection: "row", flexGrow: 1 },
+      h(
+        Box,
+        { flexDirection: "column", flexGrow: 1 },
+        ...visible.map((line, idx) =>
+          line.rawAnsi
+            ? h(Text, { key: `ln-${startIdx + idx}` }, line.text)
+            : h(
+                Text,
+                {
+                  key: `ln-${startIdx + idx}`,
+                  color: palette[line.tone] ?? palette.text,
+                  bold: Boolean(line.bold),
+                  dimColor: Boolean(line.dimColor),
+                },
+                line.text || " "
+              )
+        )
+      ),
+      scrollbarChars
+        ? h(
+            Box,
+            { flexDirection: "column", width: 1, marginLeft: 1, flexShrink: 0 },
+            ...scrollbarChars.map((ch, idx) =>
+              h(
+                Text,
+                {
+                  key: `sb-${idx}`,
+                  color: ch === "┃" ? palette.indigo : palette.border,
+                  dimColor: ch !== "┃",
+                },
+                ch
+              )
+            )
           )
+        : null
     ),
-    state.hasUnreadBelow && (state.scrollOffset || 0) > 0
+    showScrollBanner
       ? h(
           Box,
           { justifyContent: "center" },
-          h(
-            Text,
-            { color: palette.goldBright, bold: true },
-            "↓ Ada pesan baru · tekan End / Ctrl+↓"
-          )
+          state.hasUnreadBelow
+            ? h(
+                Text,
+                { color: palette.goldBright, bold: true },
+                "↓ Ada pesan baru · tekan End / Ctrl+↓"
+              )
+            : h(
+                Text,
+                { color: palette.muted, dimColor: true },
+                `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
+              )
         )
       : null
   );

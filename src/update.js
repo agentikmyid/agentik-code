@@ -53,7 +53,15 @@ export function readUpdateCache(home = homedir()) {
     const checkedAt = Number(parsed.checkedAt);
     const latestVersion = typeof parsed.latestVersion === "string" ? parsed.latestVersion.trim() : "";
     if (!Number.isFinite(checkedAt) || !latestVersion) return null;
-    return { checkedAt, latestVersion };
+    return {
+      checkedAt,
+      latestVersion,
+      tarball: typeof parsed.tarball === "string" ? parsed.tarball : "",
+      unpackedSize: Number.isFinite(Number(parsed.unpackedSize)) ? Number(parsed.unpackedSize) : 0,
+      fileCount: Number.isFinite(Number(parsed.fileCount)) ? Number(parsed.fileCount) : 0,
+      shasum: typeof parsed.shasum === "string" ? parsed.shasum : "",
+      dependencies: Array.isArray(parsed.dependencies) ? parsed.dependencies.filter((d) => typeof d === "string") : [],
+    };
   } catch {
     return null;
   }
@@ -69,13 +77,46 @@ export function writeUpdateCache(data, home = homedir()) {
   }
 }
 
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function formatUpdateNotice(info) {
   if (!info || !info.latestVersion) return "";
   return `Update tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}) · Jalankan: ${info.command || UPDATE_COMMAND}`;
 }
 
+export function formatUpdateDetails(info) {
+  if (!info || !info.latestVersion) return "";
+  const lines = [
+    `Detail paket yang akan diunduh:`,
+    `  • Versi      : v${info.currentVersion || VERSION} → v${info.latestVersion}`,
+  ];
+  if (info.tarball) {
+    lines.push(`  • Sumber     : ${info.tarball}`);
+  }
+  const sizeStr = formatBytes(info.unpackedSize);
+  if (sizeStr || info.fileCount > 0) {
+    const parts = [];
+    if (sizeStr) parts.push(`${sizeStr} (unpacked)`);
+    if (info.fileCount > 0) parts.push(`${info.fileCount} file`);
+    lines.push(`  • Ukuran     : ${parts.join(" · ")}`);
+  }
+  if (Array.isArray(info.dependencies) && info.dependencies.length > 0) {
+    lines.push(`  • Dependensi : ${info.dependencies.join(", ")}`);
+  }
+  if (info.shasum) {
+    lines.push(`  • Shasum     : ${info.shasum}`);
+  }
+  return lines.join("\n");
+}
+
 /**
- * Runs global npm update for agentikcode@latest.
+ * Runs global npm update for agentikcode@latest with live HTTP download logs.
  * Returns { ok, status, command, error }.
  */
 export function installLatestUpdate(options = {}) {
@@ -83,9 +124,13 @@ export function installLatestUpdate(options = {}) {
     spawnImpl = spawnSync,
     stdio = "inherit",
     platform = process.platform,
+    verbose = true,
   } = options;
   const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
-  const args = ["install", "-g", `${PACKAGE_NAME}@latest`];
+  const args = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
+  if (verbose) {
+    args.push("--loglevel=http");
+  }
   const result = spawnImpl(npmCmd, args, {
     stdio,
     shell: platform === "win32",
@@ -129,6 +174,11 @@ export async function checkForUpdates(options = {}) {
           latestVersion: cached.latestVersion,
           command: UPDATE_COMMAND,
           fromCache: true,
+          tarball: cached.tarball || "",
+          unpackedSize: cached.unpackedSize || 0,
+          fileCount: cached.fileCount || 0,
+          shasum: cached.shasum || "",
+          dependencies: cached.dependencies || [],
         };
       }
       return null;
@@ -151,7 +201,20 @@ export async function checkForUpdates(options = {}) {
     const latestVersion = typeof data?.version === "string" ? data.version.trim() : "";
     if (!latestVersion) return null;
 
-    writeUpdateCache({ checkedAt: now, latestVersion }, home);
+    const dist = data?.dist && typeof data.dist === "object" ? data.dist : {};
+    const tarball = typeof dist.tarball === "string" ? dist.tarball : "";
+    const unpackedSize = Number.isFinite(Number(dist.unpackedSize)) ? Number(dist.unpackedSize) : 0;
+    const fileCount = Number.isFinite(Number(dist.fileCount)) ? Number(dist.fileCount) : 0;
+    const shasum = typeof dist.shasum === "string" ? dist.shasum : "";
+    const dependencies =
+      data?.dependencies && typeof data.dependencies === "object"
+        ? Object.keys(data.dependencies)
+        : [];
+
+    writeUpdateCache(
+      { checkedAt: now, latestVersion, tarball, unpackedSize, fileCount, shasum, dependencies },
+      home
+    );
 
     if (isNewerVersion(latestVersion, currentVersion)) {
       return {
@@ -159,6 +222,11 @@ export async function checkForUpdates(options = {}) {
         latestVersion,
         command: UPDATE_COMMAND,
         fromCache: false,
+        tarball,
+        unpackedSize,
+        fileCount,
+        shasum,
+        dependencies,
       };
     }
     return null;
@@ -214,6 +282,10 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
   io.log(
     `Update baru tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Auto-updating via "${info.command}"...`
   );
+  const details = formatUpdateDetails(info);
+  if (details) {
+    io.log(details);
+  }
   const res = installLatestUpdateImpl();
   if (!res.ok) {
     io.error(

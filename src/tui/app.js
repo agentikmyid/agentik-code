@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import React from "react";
 import { render, renderToString } from "ink";
 import { applyClassicWindowsConsoleFont } from "./console.js";
@@ -56,6 +58,83 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
 }
 
 /**
+ * Filters SGR mouse escape sequences (\x1b[<btn;x;yM/m) from a raw stdin stream,
+ * forwarding wheel up/down events to `onMouseWheel` and passing all keyboard/paste
+ * bytes cleanly through to Ink.
+ */
+export function createMouseFilteringStdin(realStdin, onMouseWheel) {
+  const proxy = new PassThrough();
+  let pending = "";
+  const sgrMouseRe = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
+
+  Object.defineProperty(proxy, "isTTY", {
+    get: () => Boolean(realStdin.isTTY),
+  });
+  Object.defineProperty(proxy, "isRaw", {
+    get: () => Boolean(realStdin.isRaw),
+  });
+  proxy.setRawMode = (mode) => {
+    if (typeof realStdin.setRawMode === "function") {
+      return realStdin.setRawMode(mode);
+    }
+    return proxy;
+  };
+  proxy.ref = () => {
+    if (typeof realStdin.ref === "function") realStdin.ref();
+    return proxy;
+  };
+  proxy.unref = () => {
+    if (typeof realStdin.unref === "function") realStdin.unref();
+    return proxy;
+  };
+
+  const onData = (chunk) => {
+    const str = pending + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    pending = "";
+
+    // Hold an incomplete SGR mouse sequence at the tail (e.g. "\x1b[<64;12")
+    const partialIdx = str.lastIndexOf("\x1b[<");
+    let body = str;
+    if (partialIdx !== -1) {
+      const tail = str.slice(partialIdx);
+      if (!/^\x1b\[<\d+;\d+;\d+[Mm]/.test(tail) && /^\x1b\[<[\d;]*$/.test(tail)) {
+        body = str.slice(0, partialIdx);
+        pending = tail;
+      }
+    }
+
+    let filtered = "";
+    let lastIdx = 0;
+    sgrMouseRe.lastIndex = 0;
+    let match;
+    while ((match = sgrMouseRe.exec(body)) !== null) {
+      if (match.index > lastIdx) {
+        filtered += body.slice(lastIdx, match.index);
+      }
+      const btn = Number(match[1]);
+      const action = match[4];
+      if (action === "M" && (btn & 64) !== 0 && typeof onMouseWheel === "function") {
+        onMouseWheel((btn & 1) === 0 ? "up" : "down");
+      }
+      lastIdx = sgrMouseRe.lastIndex;
+    }
+    if (lastIdx < body.length) {
+      filtered += body.slice(lastIdx);
+    }
+    if (filtered.length > 0) {
+      proxy.write(filtered);
+    }
+  };
+
+  realStdin.on("data", onData);
+  const cleanup = () => {
+    realStdin.off("data", onData);
+    proxy.end();
+  };
+  return { stdin: proxy, cleanup };
+}
+
+/**
  * Run the full-screen Ink TUI with AGENTIK Executive Command Center theme.
  */
 export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSession = null }) {
@@ -67,8 +146,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     if (restored) return;
     restored = true;
     try {
-      // Restore bracketed paste, cursor, OSC 11/10 default colors, and exit alternate screen
-      stdout.write("\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
+      // Restore mouse tracking, bracketed paste, cursor, OSC 11/10 default colors, and exit alternate screen
+      stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
     } catch {
       // ignore
     }
@@ -77,11 +156,16 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   // Apply classic Windows console font (Consolas 20 + UTF-8) if not inside Windows Terminal / VS Code
   applyClassicWindowsConsoleFont();
 
-  // Enter alternate screen + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0) + window title
+  // Enter alternate screen + SGR mouse wheel tracking + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0)
   stdout.write(
-    "\x1b[?1049h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
+    "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
   );
   process.on("exit", restoreTerminal);
+
+  const mouseEmitter = new EventEmitter();
+  const mouseProxy = process.stdin.isTTY
+    ? createMouseFilteringStdin(process.stdin, (dir) => mouseEmitter.emit("wheel", dir))
+    : null;
 
   try {
     const instance = render(
@@ -90,17 +174,20 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         config,
         usageTotals,
         initialSession,
+        mouseEmitter,
         onExitCode: (code) => {
           exitCode = code;
         },
       }),
       {
+        ...(mouseProxy ? { stdin: mouseProxy.stdin } : {}),
         exitOnCtrlC: false,
         patchConsole: false,
       }
     );
     await instance.waitUntilExit();
   } finally {
+    mouseProxy?.cleanup();
     process.off("exit", restoreTerminal);
     restoreTerminal();
   }

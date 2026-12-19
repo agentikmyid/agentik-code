@@ -113,6 +113,7 @@ export function AgentikTuiApp({
   config,
   usageTotals,
   initialSession = null,
+  mouseEmitter = null,
   onExitCode,
 }) {
   const { exit } = useApp();
@@ -863,6 +864,27 @@ export function AgentikTuiApp({
     showToast("Tekan Ctrl+C lagi dalam 2 detik atau ketik /exit untuk keluar", 2000);
   }, [bump, quit, showToast]);
 
+  // Mouse wheel scroll listener (from SGR mouse proxy in runTuiApp)
+  useEffect(() => {
+    if (!mouseEmitter || typeof mouseEmitter.on !== "function") return undefined;
+    const onWheel = (direction) => {
+      const st = stateRef.current;
+      if (st.modal || st.pendingConfirm) return;
+      const maxScroll = layoutRef.current.maxScroll || 0;
+      if (direction === "up") {
+        st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
+      } else if (direction === "down") {
+        st.scrollOffset = Math.max(st.scrollOffset - 3, 0);
+        if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      }
+      bump();
+    };
+    mouseEmitter.on("wheel", onWheel);
+    return () => {
+      mouseEmitter.off?.("wheel", onWheel);
+    };
+  }, [mouseEmitter, bump]);
+
   // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V & multi-line paste)
   usePaste((pasted) => {
     const st = stateRef.current;
@@ -891,6 +913,11 @@ export function AgentikTuiApp({
     if (key.pageDown || (key.shift && key.downArrow)) {
       st.scrollOffset = Math.max(st.scrollOffset - 8, 0);
       if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      bump();
+      return;
+    }
+    if (key.ctrl && key.upArrow) {
+      st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
       bump();
       return;
     }
@@ -1194,7 +1221,11 @@ export function AgentikTuiApp({
         bump();
       }
     } else if (key.home || (key.ctrl && input === "a")) {
-      st.cursor = 0;
+      if (key.home && st.input.length === 0) {
+        st.scrollOffset = maxScroll;
+      } else {
+        st.cursor = 0;
+      }
       bump();
     } else if (key.ctrl && input === "e" && st.input.length === 0) {
       toggleCollapsedBlocks();

@@ -24,6 +24,7 @@ import { runTuiApp } from "./tui/app.js";
 import { renderBanner, style } from "./ui.js";
 import {
   checkForUpdates,
+  formatUpdateDetails,
   formatUpdateNotice,
   installLatestUpdate,
   maybeAutoUpdateOnStartup,
@@ -405,6 +406,10 @@ export async function runCli(
       return 0;
     }
     io.log(style.yellow(formatUpdateNotice(info)));
+    const details = formatUpdateDetails(info);
+    if (details) {
+      io.log(style.dim(details));
+    }
     if (flags.check) {
       io.log(style.dim(`Auto-update startup: ${currentCfg.autoUpdate ? "AKTIF" : "NONAKTIF"} (ubah: acode update --auto-on / --auto-off)`));
       return 0;

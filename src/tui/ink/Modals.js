@@ -210,7 +210,7 @@ export function ModalOverlay({ state, palette }) {
         { flexDirection: "column", marginTop: 1 },
         h(Text, { color: palette.cyan, bold: true }, "Shortcut Keyboard:"),
         h(Text, { color: palette.text }, "  Ctrl+P Model · Ctrl+O Workspace · Ctrl+B Sidebar · Ctrl+T Trajectory"),
-        h(Text, { color: palette.text }, "  Ctrl+Y Salin · Ctrl+E Collapse  · PgUp/PgDn Scroll · End/Ctrl+↓ Bawah"),
+        h(Text, { color: palette.text }, "  Ctrl+Y Salin · Ctrl+E Collapse · Mouse/PgUp/PgDn/Shift+↑↓ Scroll · Home/End"),
         h(Text, { color: palette.text }, "  Shift+Enter / Ctrl+J Baris Baru · Shift+Drag Pilih Teks · Ctrl+C Batal"),
         h(Text, { color: palette.cyan, bold: true, marginTop: 1 }, "Slash Commands:"),
         ...leftCmds.map((l, idx) => {

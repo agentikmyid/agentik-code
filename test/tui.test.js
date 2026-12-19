@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import React from "react";
 import { render as renderInk } from "ink-testing-library";
 import {
   AgentikTuiApp,
   buildTrajectoryItems,
+  createMouseFilteringStdin,
   extractCopyTarget,
   getAtMentionContext,
   getModelContextLimit,
@@ -420,4 +422,61 @@ test("Ink TUI interactive keyboard navigation opens Model Picker, types text, an
   } finally {
     instance.unmount();
   }
+});
+
+test("TUI mouse wheel filtering proxy, visual scrollbar, and scroll banner work cleanly", async () => {
+  const raw = new PassThrough();
+  const wheelEvents = [];
+  const forwarded = [];
+  const { stdin, cleanup } = createMouseFilteringStdin(raw, (dir) => wheelEvents.push(dir));
+  stdin.on("data", (buf) => forwarded.push(buf.toString("utf8")));
+
+  // Mixed keyboard text + SGR wheel up + wheel down + split sequence + click
+  raw.write("ab\x1b[<64;12;5Mcd\x1b[<65;12;5M");
+  raw.write("\x1b[<64;10");
+  raw.write(";8M\x1b[<0;5;5M\x1b[<0;5;5mef");
+  cleanup();
+
+  assert.deepEqual(wheelEvents, ["up", "down", "up"]);
+  assert.equal(forwarded.join(""), "abcdef");
+
+  // Visual scrollbar & scroll percentage banner appear when timeline overflows and scrollOffset > 0
+  const longTimeline = Array.from({ length: 20 }, (_, i) => ({
+    kind: "assistant",
+    text: `Baris respons ke-${i + 1} untuk menguji scrollbar visual.`,
+  }));
+  const rendered = renderTuiFrame(
+    {
+      workspaceName: "demo",
+      gitBranch: "main",
+      workspaceFiles: [],
+      gitChangedFiles: [],
+      undoCount: 0,
+      sidebarOpen: false,
+      config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      timeline: longTimeline,
+      input: "",
+      cursor: 0,
+      scrollOffset: 5,
+      hasUnreadBelow: false,
+      busy: false,
+      busyStartedAt: 0,
+      statusText: "",
+      spinnerFrame: 0,
+      modal: null,
+      modalIdx: 0,
+      sessionList: [],
+      slashIdx: 0,
+      fileIdx: 0,
+      pendingConfirm: null,
+      toast: "",
+    },
+    100,
+    20
+  );
+  assert.ok(rendered.maxScroll > 0);
+  const plain = stripAnsi(rendered.frame);
+  assert.match(plain, /┃/);
+  assert.match(plain, /↕ Scroll \d+%/);
 });

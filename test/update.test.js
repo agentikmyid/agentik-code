@@ -10,7 +10,10 @@ import { stripAnsi } from "../src/tui/text.js";
 import {
   checkForUpdates,
   compareSemver,
+  formatBytes,
+  formatUpdateDetails,
   formatUpdateNotice,
+  installLatestUpdate,
   isNewerVersion,
   maybeAutoUpdateOnStartup,
   UPDATE_COMMAND,
@@ -204,6 +207,92 @@ test("startup auto-update respects config/flags, skips dev checkouts & loops, an
     });
     assert.equal(rFail.status, "failed");
     assert.match(errors.join("\n"), /Auto-update gagal/);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("transparent download details, metadata caching, and verbose HTTP npm logging", async () => {
+  assert.equal(formatBytes(0), "");
+  assert.equal(formatBytes(512), "512 B");
+  assert.equal(formatBytes(2048), "2.0 KB");
+  assert.equal(formatBytes(1572864), "1.50 MB");
+
+  const fakeHome = mkdtempSync(join(tmpdir(), "agentik-update-details-"));
+  try {
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({
+        version: "2.0.2",
+        dist: {
+          tarball: "https://registry.npmjs.org/agentikcode/-/agentikcode-2.0.2.tgz",
+          unpackedSize: 184320,
+          fileCount: 24,
+          shasum: "abc123def456",
+        },
+        dependencies: {
+          ink: "^8.0.0",
+          react: "^19.0.0",
+        },
+      }),
+    });
+
+    const info = await checkForUpdates({
+      currentVersion: "2.0.1",
+      home: fakeHome,
+      now: 1000,
+      fetchImpl: mockFetch,
+      env: {},
+    });
+    assert.equal(info?.tarball, "https://registry.npmjs.org/agentikcode/-/agentikcode-2.0.2.tgz");
+    assert.equal(info?.unpackedSize, 184320);
+    assert.equal(info?.fileCount, 24);
+    assert.equal(info?.shasum, "abc123def456");
+    assert.deepEqual(info?.dependencies, ["ink", "react"]);
+
+    const details = formatUpdateDetails(info);
+    assert.match(details, /v2\.0\.1 → v2\.0\.2/);
+    assert.match(details, /agentikcode-2\.0\.2\.tgz/);
+    assert.match(details, /180\.0 KB \(unpacked\) · 24 file/);
+    assert.match(details, /ink, react/);
+    assert.match(details, /abc123def456/);
+
+    // Cached read preserves metadata
+    const cached = await checkForUpdates({
+      currentVersion: "2.0.1",
+      home: fakeHome,
+      now: 2000,
+      fetchImpl: mockFetch,
+      env: {},
+    });
+    assert.equal(cached?.fromCache, true);
+    assert.equal(cached?.tarball, info?.tarball);
+    assert.equal(cached?.unpackedSize, 184320);
+    assert.equal(cached?.fileCount, 24);
+
+    // installLatestUpdate passes --loglevel=http by default and omits when verbose: false
+    let capturedArgs = [];
+    const resVerbose = installLatestUpdate({
+      platform: "linux",
+      spawnImpl: (_cmd, args) => {
+        capturedArgs = args;
+        return { status: 0 };
+      },
+    });
+    assert.equal(resVerbose.ok, true);
+    assert.ok(capturedArgs.includes("--loglevel=http"));
+    assert.ok(capturedArgs.includes("--no-audit"));
+    assert.ok(capturedArgs.includes("--no-fund"));
+
+    installLatestUpdate({
+      platform: "linux",
+      verbose: false,
+      spawnImpl: (_cmd, args) => {
+        capturedArgs = args;
+        return { status: 0 };
+      },
+    });
+    assert.ok(!capturedArgs.includes("--loglevel=http"));
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
