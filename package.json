@@ -5,7 +5,6 @@
   "type": "module",
   "bin": {
     "agentikcode": "bin/agentik-code.js",
-    "agentik-code": "bin/agentik-code.js",
     "acode": "bin/agentik-code.js"
   },
   "files": [

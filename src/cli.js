@@ -72,14 +72,14 @@ export function formatHelp() {
 Agentik Code v${VERSION} — Autonomous AI Coding Agent CLI (Agentik.my.id)
 Dirancang untuk pemula sampai profesional (QRIS mulai Rp 10.000, tanpa kartu kredit).
 
-Penggunaan:
-  agentik-code [options]                 Mulai sesi coding agent TUI interaktif di folder saat ini
-  agentik-code --resume [id]             Lanjutkan sesi percakapan terakhir (atau ID tertentu)
-  agentik-code -p "<tugas>" [options]    Mode one-shot (mendukung pipe stdin, cth: git diff | acode -p "review")
-  agentik-code login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
-  agentik-code models                    Lihat katalog 8 model AI terverifikasi & alias cepat
-  agentik-code doctor                    Cek konektivitas gateway & validitas API Key
-  agentik-code update [--check|-y]       Cek & install versi terbaru Agentik Code dari npm
+Penggunaan (perintah: acode atau agentikcode):
+  acode [options]                 Mulai sesi coding agent TUI interaktif di folder saat ini
+  acode --resume [id]             Lanjutkan sesi percakapan terakhir (atau ID tertentu)
+  acode -p "<tugas>" [options]    Mode one-shot (mendukung pipe stdin, cth: git diff | acode -p "review")
+  acode login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
+  acode models                    Lihat katalog 8 model AI terverifikasi & alias cepat
+  acode doctor                    Cek konektivitas gateway & validitas API Key
+  acode update [--check|-y]       Cek & install versi terbaru Agentik Code dari npm
 
 Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
@@ -169,7 +169,7 @@ async function runDoctor(config, io) {
       return 0;
     }
     if (!config.apiKey && res.status === 401) {
-      io.log(style.yellow(`[OK] Gateway reachable (${ms} ms), tapi API Key belum diset. Jalankan "agentik-code login".`));
+      io.log(style.yellow(`[OK] Gateway reachable (${ms} ms), tapi API Key belum diset. Jalankan "acode login".`));
       return 0;
     }
     io.error(style.red(`[WARN] Gateway merespons HTTP ${res.status} (${ms} ms). Cek API Key di ${ENDPOINTS.dashboard}`));
@@ -274,7 +274,7 @@ export async function runCli(
   const { command, flags } = parseCliArgs(argv);
 
   if (flags.version || command === "version") {
-    io.log(`agentik-code v${VERSION}`);
+    io.log(`agentikcode v${VERSION}`);
     return 0;
   }
 

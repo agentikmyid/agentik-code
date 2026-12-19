@@ -37,7 +37,7 @@ Atau langsung coba tanpa install:
 ```bash
 npx agentikcode
 ```
-Setelah terpasang, perintah **`agentikcode`**, **`acode`**, dan **`agentik-code`** bisa dipanggil dari folder project mana saja.
+Setelah terpasang, perintah **`agentikcode`** dan **`acode`** bisa dipanggil dari folder project mana saja.
 
 *(Untuk kontributor / development dari source: `git clone https://github.com/agentikmyid/agentik-code.git && cd agentik-code && npm link`.)*
 

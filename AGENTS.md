@@ -1,7 +1,7 @@
 # AGENTS.md — Agentik Code
 
 ## Product Vision
-**Agentik Code** (`agentik-code` / `acode`) is an autonomous AI coding agent CLI for Indonesia powered by **Agentik.my.id** (QRIS, zero credit card).
+**Agentik Code** (`agentikcode` / `acode`) is an autonomous AI coding agent CLI for Indonesia powered by **Agentik.my.id** (QRIS, zero credit card).
 
 We build for **beginners through professionals** using **Progressive Disclosure**:
 - **Beginners (Pemula):** Zero-friction first-run onboarding wizard, clear Indonesian guidance, safe defaults (`SAFE` mode asks before mutating files/commands), `/undo` rollback for peace of mind, and actionable human-friendly error messages.
