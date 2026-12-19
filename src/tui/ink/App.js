@@ -115,6 +115,7 @@ export function AgentikTuiApp({
   usageTotals,
   initialSession = null,
   mouseEmitter = null,
+  onToggleMouseMode = null,
   onExitCode,
 }) {
   const { exit } = useApp();
@@ -137,6 +138,7 @@ export function AgentikTuiApp({
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
   const layoutRef = useRef({ entryLineOffsets: new Map(), totalContentLines: 0, viewportHeight: 1, maxScroll: 0 });
+  const draggingScrollbarRef = useRef(false);
 
   // Mutable state ref + tick counter for fast batched Ink re-renders
   const stateRef = useRef(null);
@@ -154,6 +156,7 @@ export function AgentikTuiApp({
       workspaceFiles: collectWorkspaceFiles(initialWorkspaceRoot),
       undoCount: 0,
       sidebarOpen: true,
+      mouseMode: false,
       browseDir: initialWorkspaceRoot,
       workspaceBrowser: [],
       config,
@@ -449,6 +452,17 @@ export function AgentikTuiApp({
         case "/sidebar":
           st.sidebarOpen = !st.sidebarOpen;
           showToast(st.sidebarOpen ? "Sidebar kanan AKTIF (Ctrl+B)" : "Sidebar kanan DISEMBUNYIKAN (Ctrl+B)");
+          return;
+        case "/mouse":
+          st.mouseMode = !st.mouseMode;
+          draggingScrollbarRef.current = false;
+          onToggleMouseMode?.(st.mouseMode);
+          showToast(
+            st.mouseMode
+              ? "Mouse Scroll & Drag Slider AKTIF (tahan Shift untuk select/paste · /mouse matikan)"
+              : "Mode Select & Klik Kanan Paste AKTIF (scroll pakai PgUp/PgDn · /mouse nyalakan)",
+            4200
+          );
           return;
         case "/compact": {
           const res = compactConversation(messagesRef.current);
@@ -865,7 +879,7 @@ export function AgentikTuiApp({
     showToast("Tekan Ctrl+C lagi dalam 2 detik atau ketik /exit untuk keluar", 2000);
   }, [bump, quit, showToast]);
 
-  // Mouse wheel scroll listener (from SGR mouse proxy in runTuiApp)
+  // Mouse wheel & scrollbar drag listener (from SGR mouse proxy in runTuiApp, active when /mouse is ON)
   useEffect(() => {
     if (!mouseEmitter || typeof mouseEmitter.on !== "function") return undefined;
     const onWheel = (direction) => {
@@ -880,11 +894,53 @@ export function AgentikTuiApp({
       }
       bump();
     };
+    const applyScrollbarY = (y) => {
+      const st = stateRef.current;
+      const maxScroll = layoutRef.current.maxScroll || 0;
+      const vpHeight = Math.max(1, layoutRef.current.viewportHeight || 1);
+      if (maxScroll <= 0) return;
+      const trackTop = 4; // 1-indexed row right below 3-line Header
+      const clamped = Math.max(0, Math.min(vpHeight - 1, y - trackTop));
+      const ratio = vpHeight > 1 ? clamped / (vpHeight - 1) : 1;
+      st.scrollOffset = Math.round((1 - ratio) * maxScroll);
+      if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      bump();
+    };
+    const onPointer = (ev) => {
+      const st = stateRef.current;
+      if (!ev || st.modal) {
+        draggingScrollbarRef.current = false;
+        return;
+      }
+      if (ev.action === "up") {
+        draggingScrollbarRef.current = false;
+        return;
+      }
+      const maxScroll = layoutRef.current.maxScroll || 0;
+      if (maxScroll <= 0) return;
+      const showSidebar = Boolean(st.sidebarOpen) && cols >= 104;
+      const sidebarWidth = showSidebar ? 34 : 0;
+      const scrollbarCol = cols - sidebarWidth;
+      const vpHeight = Math.max(1, layoutRef.current.viewportHeight || 1);
+      const trackTop = 4;
+      const trackBottom = trackTop + vpHeight - 1;
+
+      if (ev.action === "down") {
+        if (ev.x >= scrollbarCol - 3 && ev.x <= scrollbarCol + 1 && ev.y >= trackTop && ev.y <= trackBottom) {
+          draggingScrollbarRef.current = true;
+          applyScrollbarY(ev.y);
+        }
+      } else if (ev.action === "drag" && draggingScrollbarRef.current) {
+        applyScrollbarY(ev.y);
+      }
+    };
     mouseEmitter.on("wheel", onWheel);
+    mouseEmitter.on("pointer", onPointer);
     return () => {
       mouseEmitter.off?.("wheel", onWheel);
+      mouseEmitter.off?.("pointer", onPointer);
     };
-  }, [mouseEmitter, bump]);
+  }, [mouseEmitter, cols, bump]);
 
   // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V & multi-line paste)
   usePaste((pasted) => {

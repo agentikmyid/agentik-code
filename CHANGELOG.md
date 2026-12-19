@@ -4,6 +4,14 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.5] - 2026-12-20
+
+### Changed
+- Disabled terminal mouse tracking by default so native drag-to-highlight text selection and right-click paste work out of the box (especially on Windows `cmd.exe`).
+
+### Added
+- Added `/mouse` slash command to toggle interactive mouse mode (scroll wheel + click-and-drag scrollbar slider) on demand, with dynamic footer hint status.
+
 ## [2.0.4] - 2026-12-20
 
 ### Fixed

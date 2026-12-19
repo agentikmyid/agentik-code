@@ -148,7 +148,9 @@ export function InputBar({ state, palette }) {
           : h(
               Text,
               { color: palette.muted, dimColor: true },
-              "Enter kirim · Shift+Enter baris baru · Scroll: Mouse / PgUp·PgDn / Shift+↑↓ · /help"
+              state.mouseMode
+                ? "Enter kirim · Mouse Scroll/Slider ON · Shift+Drag pilih · /mouse matikan"
+                : "Enter kirim · Shift+Enter baris baru · Scroll: PgUp·PgDn / Shift+↑↓ · /mouse · /help"
             ),
       h(Spacer),
       queuedCount > 0

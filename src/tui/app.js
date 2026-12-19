@@ -62,7 +62,7 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
  * forwarding wheel up/down events to `onMouseWheel` and passing all keyboard/paste
  * bytes cleanly through to Ink.
  */
-export function createMouseFilteringStdin(realStdin, onMouseWheel) {
+export function createMouseFilteringStdin(realStdin, onMouseWheel, onMousePointer) {
   const proxy = new PassThrough();
   let pending = "";
   const sgrMouseRe = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
@@ -98,9 +98,19 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel) {
         filtered += body.slice(lastIdx, match.index);
       }
       const btn = Number(match[1]);
+      const x = Number(match[2]);
+      const y = Number(match[3]);
       const action = match[4];
       if (action === "M" && (btn & 64) !== 0 && typeof onMouseWheel === "function") {
         onMouseWheel((btn & 1) === 0 ? "up" : "down");
+      } else if (typeof onMousePointer === "function" && (btn & 64) === 0) {
+        const baseBtn = btn & 3;
+        const isDrag = (btn & 32) !== 0;
+        if (action === "M" && baseBtn === 0) {
+          onMousePointer({ action: isDrag ? "drag" : "down", x, y });
+        } else if (action === "m" && baseBtn === 0) {
+          onMousePointer({ action: "up", x, y });
+        }
       }
       lastIdx = sgrMouseRe.lastIndex;
     }
@@ -165,12 +175,20 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   let exitCode = 0;
   let restored = false;
 
+  const setMouseTracking = (enabled) => {
+    try {
+      stdout.write(enabled ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h" : "\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+    } catch {
+      // ignore
+    }
+  };
+
   const restoreTerminal = () => {
     if (restored) return;
     restored = true;
     try {
       // Restore mouse tracking, bracketed paste, cursor, OSC 11/10 default colors, and exit alternate screen
-      stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
+      stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
     } catch {
       // ignore
     }
@@ -179,15 +197,21 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   // Apply classic Windows console font (Consolas 20 + UTF-8) if not inside Windows Terminal / VS Code
   applyClassicWindowsConsoleFont();
 
-  // Enter alternate screen + SGR mouse wheel tracking + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0)
+  // Enter alternate screen + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0).
+  // Mouse tracking starts OFF by default so native drag-highlight & right-click paste work cleanly;
+  // users can toggle wheel + draggable scrollbar anytime with /mouse.
   stdout.write(
-    "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
+    "\x1b[?1049h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
   );
   process.on("exit", restoreTerminal);
 
   const mouseEmitter = new EventEmitter();
   const mouseProxy = process.stdin.isTTY
-    ? createMouseFilteringStdin(process.stdin, (dir) => mouseEmitter.emit("wheel", dir))
+    ? createMouseFilteringStdin(
+        process.stdin,
+        (dir) => mouseEmitter.emit("wheel", dir),
+        (ev) => mouseEmitter.emit("pointer", ev)
+      )
     : null;
 
   try {
@@ -198,6 +222,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         usageTotals,
         initialSession,
         mouseEmitter,
+        onToggleMouseMode: setMouseTracking,
         onExitCode: (code) => {
           exitCode = code;
         },

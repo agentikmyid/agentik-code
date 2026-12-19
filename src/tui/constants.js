@@ -42,6 +42,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
   { cmd: "/verbose", desc: "Toggle mode detail (latency, args & output tool)", args: "" },
   { cmd: "/sidebar", desc: "Tampilkan/sembunyikan sidebar kanan (Ctrl+B)", args: "" },
+  { cmd: "/mouse", desc: "Toggle scroll mouse & drag slider vs select/paste normal", args: "" },
   { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
   { cmd: "/thinking", desc: "Toggle tampilan reasoning/thinking model", args: "" },
   { cmd: "/diff", desc: "Lihat ringkasan git diff workspace", args: "" },

@@ -429,17 +429,27 @@ test("Ink TUI interactive keyboard navigation opens Model Picker, types text, an
 test("TUI mouse wheel filtering proxy, visual scrollbar, and scroll banner work cleanly", async () => {
   const raw = new PassThrough();
   const wheelEvents = [];
+  const pointerEvents = [];
   const forwarded = [];
-  const { stdin, cleanup } = createMouseFilteringStdin(raw, (dir) => wheelEvents.push(dir));
+  const { stdin, cleanup } = createMouseFilteringStdin(
+    raw,
+    (dir) => wheelEvents.push(dir),
+    (ev) => pointerEvents.push(ev)
+  );
   stdin.on("data", (buf) => forwarded.push(buf.toString("utf8")));
 
-  // Mixed keyboard text + SGR wheel up + wheel down + split sequence + click
+  // Mixed keyboard text + SGR wheel up + wheel down + split sequence + left click/drag/release
   raw.write("ab\x1b[<64;12;5Mcd\x1b[<65;12;5M");
   raw.write("\x1b[<64;10");
-  raw.write(";8M\x1b[<0;5;5M\x1b[<0;5;5mef");
+  raw.write(";8M\x1b[<0;98;5M\x1b[<32;98;10M\x1b[<0;98;10mef");
   cleanup();
 
   assert.deepEqual(wheelEvents, ["up", "down", "up"]);
+  assert.deepEqual(pointerEvents, [
+    { action: "down", x: 98, y: 5 },
+    { action: "drag", x: 98, y: 10 },
+    { action: "up", x: 98, y: 10 },
+  ]);
   assert.equal(forwarded.join(""), "abcdef");
 
   // On a real TTY stream, data listener must wait until setRawMode(true) is called
