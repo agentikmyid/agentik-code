@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-19
+
+### Added
+- Startup auto-update (`maybeAutoUpdateOnStartup`) for interactive TTY sessions with 12-hour npm registry cache, automatic relaunch, local dev checkout skip, and anti-loop guard.
+- Persistent auto-update toggle (`acode update --auto-on` / `--auto-off`), per-session flags (`--auto-update`, `--no-auto-update`), and `AGENTIK_AUTO_UPDATE=0` env opt-out.
+
 ## [2.0.0] - 2026-12-19
 
 ### Changed

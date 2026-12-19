@@ -75,6 +75,17 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
   const stream = flags["no-stream"] ? false : true;
   const showThinking = flags["no-thinking"] ? false : saved.showThinking !== false;
   const verbose = Boolean(flags.verbose || saved.verbose);
+  const envAutoUpdate =
+    env.AGENTIK_AUTO_UPDATE !== undefined
+      ? !["0", "false", "off", "no"].includes(String(env.AGENTIK_AUTO_UPDATE).trim().toLowerCase())
+      : undefined;
+  const autoUpdate = flags["no-auto-update"]
+    ? false
+    : flags["auto-update"]
+      ? true
+      : envAutoUpdate !== undefined
+        ? envAutoUpdate
+        : saved.autoUpdate !== false;
 
   return {
     apiKey,
@@ -85,5 +96,6 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     stream,
     showThinking,
     verbose,
+    autoUpdate,
   };
 }

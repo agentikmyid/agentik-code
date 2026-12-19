@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
@@ -22,7 +22,12 @@ import {
 } from "./session.js";
 import { runTuiApp } from "./tui/app.js";
 import { renderBanner, style } from "./ui.js";
-import { checkForUpdates, formatUpdateNotice, installLatestUpdate } from "./update.js";
+import {
+  checkForUpdates,
+  formatUpdateNotice,
+  installLatestUpdate,
+  maybeAutoUpdateOnStartup,
+} from "./update.js";
 
 export function parseCliArgs(argv) {
   const positionals = [];
@@ -42,6 +47,13 @@ export function parseCliArgs(argv) {
       flags.version = true;
     } else if (token === "--check") {
       flags.check = true;
+    } else if (
+      token === "--auto-update" ||
+      token === "--no-auto-update" ||
+      token === "--auto-on" ||
+      token === "--auto-off"
+    ) {
+      flags[token.slice(2)] = true;
     } else if (token === "-C" || token === "--cwd" || token === "--dir") {
       flags.cwd = argv[++i] || "";
     } else if (token === "-r" || token === "--resume") {
@@ -79,7 +91,7 @@ Penggunaan (perintah: acode atau agentikcode):
   acode login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
   acode models                    Lihat katalog 8 model AI terverifikasi & alias cepat
   acode doctor                    Cek konektivitas gateway & validitas API Key
-  acode update [--check|-y]       Cek & install versi terbaru Agentik Code dari npm
+  acode update [--check|-y|--auto-on|--auto-off]  Cek, install, atau atur auto-update startup
 
 Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
@@ -93,6 +105,8 @@ Opsi:
   --no-stream               Matikan streaming SSE
   --no-thinking             Sembunyikan output reasoning/thinking model
   --verbose                 Mode detail (latency ms, token per step, argumen & output tool lengkap)
+  --auto-update             Paksa cek & auto-update saat startup
+  --no-auto-update          Lewati auto-update saat startup untuk sesi ini
   --plain                   Gunakan mode REPL teks klasik (tanpa full-screen TUI)
 
 Slash Commands di Dalam Sesi:
@@ -372,14 +386,27 @@ export async function runCli(
   }
 
   if (command === "update") {
+    if (flags["auto-on"] || flags["auto-off"]) {
+      const enabled = Boolean(flags["auto-on"]);
+      const { filePath } = saveConfig({ autoUpdate: enabled });
+      io.log(
+        style.green(
+          `[OK] Auto-update saat startup ${enabled ? "DIAKTIFKAN" : "DINONAKTIFKAN"} (${filePath}).`
+        )
+      );
+      return 0;
+    }
+    const currentCfg = resolveRuntimeConfig(flags);
     io.log(style.dim(`Mengecek versi terbaru di npm (saat ini v${VERSION})...`));
     const info = await checkForUpdates({ force: true });
     if (!info) {
       io.log(style.green(`Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`));
+      io.log(style.dim(`Auto-update startup: ${currentCfg.autoUpdate ? "AKTIF" : "NONAKTIF"} (ubah: acode update --auto-on / --auto-off)`));
       return 0;
     }
     io.log(style.yellow(formatUpdateNotice(info)));
     if (flags.check) {
+      io.log(style.dim(`Auto-update startup: ${currentCfg.autoUpdate ? "AKTIF" : "NONAKTIF"} (ubah: acode update --auto-on / --auto-off)`));
       return 0;
     }
     let shouldInstall = Boolean(flags.auto);
@@ -415,6 +442,27 @@ export async function runCli(
 
   if (command === "doctor") {
     return runDoctor(config, io);
+  }
+
+  // Startup auto-update (interactive TTY only, skips local dev git checkouts unless --auto-update)
+  if (!flags.prompt && process.stdin.isTTY && process.stdout.isTTY) {
+    const startupUpdate = await maybeAutoUpdateOnStartup({
+      autoUpdate: config.autoUpdate,
+      forceAutoUpdate: Boolean(flags["auto-update"]),
+      io,
+      relaunchImpl: () => {
+        const entry = process.argv[1];
+        if (!entry) return 0;
+        const child = spawnSync(process.execPath, [entry, ...argv], {
+          stdio: "inherit",
+          env: { ...process.env, AGENTIK_SKIP_STARTUP_UPDATE: "1" },
+        });
+        return typeof child.status === "number" ? child.status : 0;
+      },
+    });
+    if (startupUpdate.status === "updated-relaunch") {
+      return startupUpdate.exitCode;
+    }
   }
 
   if (!config.apiKey) {

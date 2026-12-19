@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parseCliArgs } from "../src/cli.js";
+import { resolveRuntimeConfig, saveConfig } from "../src/config.js";
 import { renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
 import { stripAnsi } from "../src/tui/text.js";
 import {
@@ -10,6 +12,7 @@ import {
   compareSemver,
   formatUpdateNotice,
   isNewerVersion,
+  maybeAutoUpdateOnStartup,
   UPDATE_COMMAND,
 } from "../src/update.js";
 
@@ -123,6 +126,84 @@ test("update notifier semver comparison, caching, env opt-out, and TUI badge", a
       ).frame
     );
     assert.match(frame, /↑ v1\.2\.0/);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("startup auto-update respects config/flags, skips dev checkouts & loops, and relaunches on success", async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), "agentik-autoupdate-"));
+  try {
+    // Default is enabled
+    assert.equal(resolveRuntimeConfig({}, {}, fakeHome).autoUpdate, true);
+    // Env opt-out
+    assert.equal(resolveRuntimeConfig({}, { AGENTIK_AUTO_UPDATE: "0" }, fakeHome).autoUpdate, false);
+    // Saved config opt-out + CLI flag override
+    saveConfig({ autoUpdate: false }, fakeHome);
+    assert.equal(resolveRuntimeConfig({}, {}, fakeHome).autoUpdate, false);
+    const parsedOn = parseCliArgs(["--auto-update", "update"]);
+    assert.equal(parsedOn.flags["auto-update"], true);
+    assert.equal(parsedOn.command, "update");
+    assert.equal(resolveRuntimeConfig(parsedOn.flags, {}, fakeHome).autoUpdate, true);
+    const parsedOff = parseCliArgs(["--no-auto-update"]);
+    assert.equal(resolveRuntimeConfig(parsedOff.flags, {}, fakeHome).autoUpdate, false);
+
+    const mockInfo = { currentVersion: "2.0.0", latestVersion: "2.1.0", command: UPDATE_COMMAND };
+    const logs = [];
+    const errors = [];
+    const io = { log: (m) => logs.push(m), error: (m) => errors.push(m) };
+
+    // Skips when disabled, non-TTY, already-updated, or local dev checkout
+    const rDisabled = await maybeAutoUpdateOnStartup({ autoUpdate: false, isTTY: true, isDevCheckout: false, io });
+    assert.equal(rDisabled.reason, "disabled");
+    const rNonTty = await maybeAutoUpdateOnStartup({ autoUpdate: true, isTTY: false, isDevCheckout: false, io });
+    assert.equal(rNonTty.reason, "non-tty");
+    const rLoop = await maybeAutoUpdateOnStartup({
+      autoUpdate: true,
+      isTTY: true,
+      isDevCheckout: false,
+      env: { AGENTIK_SKIP_STARTUP_UPDATE: "1" },
+      io,
+    });
+    assert.equal(rLoop.reason, "already-updated");
+    const rDev = await maybeAutoUpdateOnStartup({ autoUpdate: true, isTTY: true, isDevCheckout: true, io });
+    assert.equal(rDev.reason, "local-dev-checkout");
+
+    // Auto-installs and relaunches when newer version exists
+    let installed = 0;
+    let relaunched = 0;
+    const rOk = await maybeAutoUpdateOnStartup({
+      autoUpdate: true,
+      isTTY: true,
+      isDevCheckout: false,
+      env: {},
+      io,
+      checkForUpdatesImpl: async () => mockInfo,
+      installLatestUpdateImpl: () => {
+        installed++;
+        return { ok: true, status: 0, command: UPDATE_COMMAND, error: "" };
+      },
+      relaunchImpl: () => {
+        relaunched++;
+        return 0;
+      },
+    });
+    assert.equal(rOk.status, "updated-relaunch");
+    assert.equal(installed, 1);
+    assert.equal(relaunched, 1);
+
+    // Continues gracefully when install fails
+    const rFail = await maybeAutoUpdateOnStartup({
+      autoUpdate: true,
+      isTTY: true,
+      isDevCheckout: false,
+      env: {},
+      io,
+      checkForUpdatesImpl: async () => mockInfo,
+      installLatestUpdateImpl: () => ({ ok: false, status: 1, command: UPDATE_COMMAND, error: "EACCES" }),
+    });
+    assert.equal(rFail.status, "failed");
+    assert.match(errors.join("\n"), /Auto-update gagal/);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

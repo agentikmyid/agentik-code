@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { VERSION } from "./config.js";
 
 export const PACKAGE_NAME = "agentikcode";
@@ -166,4 +167,65 @@ export async function checkForUpdates(options = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function isLocalDevCheckout(metaUrl = import.meta.url) {
+  try {
+    const pkgRoot = fileURLToPath(new URL("..", metaUrl));
+    return existsSync(join(pkgRoot, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks for a newer npm release on interactive startup and auto-installs if enabled.
+ * Automatically skips non-TTY runs, local git dev checkouts (unless forced), and re-exec loops.
+ */
+export async function maybeAutoUpdateOnStartup(options = {}) {
+  const {
+    autoUpdate = true,
+    forceAutoUpdate = false,
+    isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    env = process.env,
+    io = { log: (m) => console.log(m), error: (m) => console.error(m) },
+    isDevCheckout = isLocalDevCheckout(),
+    checkForUpdatesImpl = checkForUpdates,
+    installLatestUpdateImpl = installLatestUpdate,
+    relaunchImpl = null,
+    currentVersion = VERSION,
+  } = options;
+
+  if (!autoUpdate || !isTTY) {
+    return { status: "skipped", reason: !autoUpdate ? "disabled" : "non-tty" };
+  }
+  if (String(env?.AGENTIK_SKIP_STARTUP_UPDATE || "").trim() === "1") {
+    return { status: "skipped", reason: "already-updated" };
+  }
+  if (isDevCheckout && !forceAutoUpdate) {
+    return { status: "skipped", reason: "local-dev-checkout" };
+  }
+
+  const info = await checkForUpdatesImpl({ currentVersion, env });
+  if (!info) {
+    return { status: "up-to-date" };
+  }
+
+  io.log(
+    `Update baru tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Auto-updating via "${info.command}"...`
+  );
+  const res = installLatestUpdateImpl();
+  if (!res.ok) {
+    io.error(
+      `[!] Auto-update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Melanjutkan dengan v${info.currentVersion}...`
+    );
+    return { status: "failed", info, result: res };
+  }
+
+  io.log(`[OK] Berhasil auto-update ke Agentik Code v${info.latestVersion}!`);
+  if (typeof relaunchImpl === "function") {
+    const exitCode = relaunchImpl(info);
+    return { status: "updated-relaunch", info, exitCode };
+  }
+  return { status: "updated", info };
 }
