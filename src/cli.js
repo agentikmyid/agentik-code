@@ -70,7 +70,7 @@ export function parseCliArgs(argv) {
 export function formatHelp() {
   return `
 Agentik Code v${VERSION} — Autonomous AI Coding Agent CLI (Agentik.my.id)
-Dirancang untuk pemula sampai profesional (QRIS mulai Rp 10.000, tanpa kartu kredit).
+Dirancang untuk pemula sampai profesional.
 
 Penggunaan (perintah: acode atau agentikcode):
   acode [options]                 Mulai sesi coding agent TUI interaktif di folder saat ini
@@ -114,7 +114,7 @@ Slash Commands di Dalam Sesi:
 Tips Cepat:
   Ketik @namafile di prompt (cth: "Jelaskan @src/cli.js") untuk langsung melampirkan isi file.
 
-Buat API Key QRIS (mulai Rp 10.000): ${ENDPOINTS.dashboard}
+Buat API Key Agentik: ${ENDPOINTS.dashboard}
 `.trim();
 }
 
@@ -191,23 +191,106 @@ async function verifyApiKey(baseUrl, apiKey) {
   }
 }
 
+export function maskApiKey(key) {
+  const raw = String(key || "").trim();
+  if (!raw) return "";
+  if (raw.length <= 6) return "•".repeat(raw.length);
+  if (raw.startsWith("agtk_live_") && raw.length > 14) {
+    return `agtk_live_••••${raw.slice(-4)}`;
+  }
+  if (raw.length > 10) {
+    return `${raw.slice(0, 4)}••••${raw.slice(-4)}`;
+  }
+  return `••••${raw.slice(-4)}`;
+}
+
+export async function promptMaskedSecret(
+  prompt,
+  { input = process.stdin, output = process.stdout } = {}
+) {
+  if (!input.isTTY || typeof input.setRawMode !== "function") {
+    const rl = createInterface({ input, output });
+    try {
+      return (await rl.question(prompt)).trim();
+    } finally {
+      rl.close();
+    }
+  }
+
+  output.write(prompt);
+  return new Promise((resolve) => {
+    const wasRaw = Boolean(input.isRaw);
+    let value = "";
+
+    const cleanup = () => {
+      input.off("data", onData);
+      try {
+        input.setRawMode(wasRaw);
+      } catch {
+        // ignore
+      }
+      input.pause();
+    };
+
+    const onData = (chunk) => {
+      let str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      // Strip bracketed paste wrappers and ANSI CSI sequences (e.g. arrow keys)
+      str = str.replace(/\x1b\[200~|\x1b\[201~/g, "");
+      str = str.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, "");
+
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === "\x03") {
+          cleanup();
+          output.write("\n");
+          resolve("");
+          return;
+        }
+        if (ch === "\r" || ch === "\n") {
+          cleanup();
+          output.write("\n");
+          resolve(value.trim());
+          return;
+        }
+        if (ch === "\x7f" || ch === "\b") {
+          if (value.length > 0) {
+            value = value.slice(0, -1);
+            output.write("\b \b");
+          }
+          continue;
+        }
+        if (ch >= " ") {
+          value += ch;
+          output.write("*");
+        }
+      }
+    };
+
+    input.setRawMode(true);
+    input.resume();
+    input.on("data", onData);
+  });
+}
+
 async function runOnboardingWizard(config, io) {
   io.log("");
   io.log(style.yellow("┌─ ■ SELAMAT DATANG DI AGENTIK CODE ─────────────────────────────────────────────┐"));
   io.log(style.yellow("│") + " Setup cepat 30 detik (cukup sekali, untuk pemula maupun profesional):          " + style.yellow("│"));
-  io.log(style.yellow("│") + " 1. Buka dashboard QRIS (mulai Rp 10.000): " + style.cyan(ENDPOINTS.dashboard) + "       " + style.yellow("│"));
+  io.log(style.yellow("│") + " 1. Buka dashboard Agentik: " + style.cyan(ENDPOINTS.dashboard) + "                     " + style.yellow("│"));
   io.log(style.yellow("│") + " 2. Salin API Key Anda (format agtk_live_...) lalu tempel di bawah ini.         " + style.yellow("│"));
   io.log(style.yellow("│") + " 3. Mode default adalah SAFE — agent selalu minta izin sebelum ubah file.       " + style.yellow("│"));
   io.log(style.yellow("└────────────────────────────────────────────────────────────────────────────────┘"));
   io.log("");
 
+  const key = await promptMaskedSecret("Tempel Agentik API Key (agtk_live_...): ");
+  if (!key) {
+    io.error(style.red("Setup dibatalkan — API Key belum diisi."));
+    return false;
+  }
+  io.log(style.dim(`Key diterima: ${maskApiKey(key)}`));
+
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const key = (await rl.question("Tempel Agentik API Key (agtk_live_...): ")).trim();
-    if (!key) {
-      io.error(style.red("Setup dibatalkan — API Key belum diisi."));
-      return false;
-    }
 
     io.log(style.dim("Memeriksa API Key ke api.agentik.my.id..."));
     const check = await verifyApiKey(config.baseUrl, key);
@@ -343,7 +426,7 @@ export async function runCli(
       io.error(
         style.red("API Key Agentik belum dikonfigurasi.") +
           `\nJalankan "${style.bold("acode login")}" atau set env ${style.bold("AGENTIK_API_KEY=agtk_live_...")}` +
-          `\nDaftar & top-up QRIS mulai Rp 10.000 di: ${ENDPOINTS.dashboard}`
+          `\nDaftar & buat API Key di: ${ENDPOINTS.dashboard}`
       );
       return 1;
     }

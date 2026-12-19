@@ -1,0 +1,227 @@
+import React from "react";
+import { Box, Text } from "ink";
+import { VERIFIED_MODELS } from "../../config.js";
+import { buildTrajectoryItems, SLASH_COMMANDS } from "../constants.js";
+
+const h = React.createElement;
+
+function clip(str, max) {
+  const s = String(str || "");
+  if (s.length <= max) return s;
+  return `${s.slice(0, Math.max(0, max - 1))}…`;
+}
+
+export function ModalOverlay({ state, palette }) {
+  if (!state.modal) return null;
+
+  if (state.modal === "models") {
+    const activeModel = state.config?.model;
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.goldBright,
+        paddingX: 2,
+        paddingY: 1,
+        flexGrow: 1,
+      },
+      h(Text, { color: palette.goldBright, bold: true }, "■ MODEL PICKER — Pilih Model AI Agentik"),
+      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · Enter aktifkan · Esc tutup"),
+      h(Box, { flexDirection: "column", marginTop: 1 },
+        ...VERIFIED_MODELS.map((m, idx) => {
+          const isSel = idx === state.modalIdx % VERIFIED_MODELS.length;
+          const isCur = m.id === activeModel;
+          return h(
+            Text,
+            {
+              key: m.id,
+              color: isSel ? palette.goldBright : palette.text,
+              bold: isSel,
+              inverse: isSel,
+            },
+            `${isSel ? "▸ " : "  "}${m.id.padEnd(28)} ${m.context.padEnd(6)} ${clip(m.role, 36)}${isCur ? " [AKTIF]" : ""}`
+          );
+        })
+      )
+    );
+  }
+
+  if (state.modal === "workspace") {
+    const entries = state.workspaceBrowser || [];
+    const shown = entries.slice(0, 14);
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.cyan,
+        paddingX: 2,
+        paddingY: 1,
+        flexGrow: 1,
+      },
+      h(Text, { color: palette.cyan, bold: true }, `■ PINDAH WORKSPACE · ${state.browseDir || state.workspaceRoot}`),
+      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · → buka folder · ←/Backspace naik · Enter pakai · Esc tutup"),
+      h(
+        Box,
+        { flexDirection: "column", marginTop: 1 },
+        shown.length === 0
+          ? h(Text, { color: palette.muted }, "(tidak ada subfolder)")
+          : shown.map((entry, idx) => {
+              const isSel = idx === state.modalIdx % entries.length;
+              const badge = entry.kind === "recent" ? "[TERAKHIR] " : entry.kind === "parent" ? "[..] " : "";
+              return h(
+                Text,
+                {
+                  key: `${entry.path}-${idx}`,
+                  color: isSel ? palette.goldBright : palette.text,
+                  bold: isSel,
+                  inverse: isSel,
+                },
+                `${isSel ? "▸ " : "  "}${badge}${entry.label || entry.path}`
+              );
+            })
+      )
+    );
+  }
+
+  if (state.modal === "sessions") {
+    const list = (state.sessionList || []).slice(0, 10);
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.indigo,
+        paddingX: 2,
+        paddingY: 1,
+        flexGrow: 1,
+      },
+      h(Text, { color: palette.indigo, bold: true }, "■ DAFTAR SESI TERSIMPAN"),
+      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · Enter lanjutkan sesi · Esc tutup"),
+      h(
+        Box,
+        { flexDirection: "column", marginTop: 1 },
+        list.length === 0
+          ? h(Text, { color: palette.muted }, "Belum ada sesi tersimpan.")
+          : list.map((s, idx) => {
+              const isSel = idx === state.modalIdx % list.length;
+              return h(
+                Text,
+                {
+                  key: s.id,
+                  color: isSel ? palette.goldBright : palette.text,
+                  bold: isSel,
+                  inverse: isSel,
+                },
+                `${isSel ? "▸ " : "  "}${clip(s.title || s.id, 42).padEnd(44)} (${s.model || "-"})`
+              );
+            })
+      )
+    );
+  }
+
+  if (state.modal === "trajectory") {
+    const items = buildTrajectoryItems(state.timeline);
+    const selIdx = items.length > 0 ? ((state.modalIdx % items.length) + items.length) % items.length : 0;
+    const activeItem = items[selIdx] || null;
+    const windowSize = state.trajectoryPeek ? 8 : 14;
+    const start = Math.max(0, Math.min(selIdx - Math.floor(windowSize / 2), Math.max(0, items.length - windowSize)));
+    const shown = items.slice(start, start + windowSize);
+
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.indigo,
+        paddingX: 2,
+        paddingY: 1,
+        flexGrow: 1,
+      },
+      h(
+        Text,
+        { color: palette.indigo, bold: true },
+        `■ TRAJECTORY INSPECTOR · ${items.length} LANGKAH`
+      ),
+      h(
+        Text,
+        { color: palette.muted, dimColor: true },
+        "↑/↓ pilih · Space lihat detail · Enter lompat ke timeline · Esc / Ctrl+T tutup"
+      ),
+      h(
+        Box,
+        { flexDirection: "column", marginTop: 1 },
+        items.length === 0
+          ? h(Text, { color: palette.muted }, "Belum ada langkah pada sesi ini.")
+          : shown.map((item, relIdx) => {
+              const absIdx = start + relIdx;
+              const isSel = absIdx === selIdx;
+              const dur = typeof item.durationMs === "number" ? ` (${item.durationMs} ms)` : "";
+              return h(
+                Text,
+                {
+                  key: `traj-${absIdx}`,
+                  color: isSel ? palette.goldBright : palette.text,
+                  bold: isSel,
+                  inverse: isSel,
+                },
+                `${isSel ? "▸ " : "  "}${item.icon} ${clip(item.label, 62)}${dur}`
+              );
+            })
+      ),
+      state.trajectoryPeek && activeItem
+        ? h(
+            Box,
+            {
+              flexDirection: "column",
+              borderStyle: "single",
+              borderColor: palette.border,
+              paddingX: 1,
+              marginTop: 1,
+            },
+            h(Text, { color: palette.cyan, bold: true }, `■ DETAIL: ${activeItem.label}`),
+            ...String(activeItem.detail || "")
+              .split(/\r?\n/)
+              .slice(0, 6)
+              .map((line, i) => h(Text, { key: `det-${i}`, color: palette.muted }, clip(line, 88)))
+          )
+        : null
+    );
+  }
+
+  if (state.modal === "help") {
+    const leftCmds = SLASH_COMMANDS.slice(0, 6);
+    const rightCmds = SLASH_COMMANDS.slice(6, 12);
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.goldBright,
+        paddingX: 2,
+        paddingY: 0,
+        flexGrow: 1,
+      },
+      h(Text, { color: palette.goldBright, bold: true }, "■ BANTUAN & SHORTCUT AGENTIK CODE"),
+      h(Text, { color: palette.muted, dimColor: true }, "Tekan Esc, Enter, atau q untuk menutup"),
+      h(
+        Box,
+        { flexDirection: "column", marginTop: 1 },
+        h(Text, { color: palette.cyan, bold: true }, "Shortcut Keyboard:"),
+        h(Text, { color: palette.text }, "  Ctrl+P Model · Ctrl+O Workspace · Ctrl+B Sidebar · Ctrl+T Trajectory"),
+        h(Text, { color: palette.text }, "  Ctrl+Y Salin · Ctrl+E Collapse  · PgUp/PgDn Scroll · End/Ctrl+↓ Bawah"),
+        h(Text, { color: palette.text }, "  Shift+Enter / Ctrl+J Baris Baru · Shift+Drag Pilih Teks · Ctrl+C Batal"),
+        h(Text, { color: palette.cyan, bold: true, marginTop: 1 }, "Slash Commands:"),
+        ...leftCmds.map((l, idx) => {
+          const r = rightCmds[idx];
+          const leftText = `${l.cmd.padEnd(12)} ${clip(l.desc, 28)}`.padEnd(42);
+          const rightText = r ? `${r.cmd.padEnd(12)} ${clip(r.desc, 28)}` : "";
+          return h(Text, { key: l.cmd, color: palette.text }, `  ${leftText} ${rightText}`);
+        })
+      )
+    );
+  }
+
+  return null;
+}

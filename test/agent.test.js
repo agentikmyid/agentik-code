@@ -411,7 +411,7 @@ test("runAgentTurn emits structured onEvent callbacks and supports 'always' appr
 
 test("formatApiError provides friendly Indonesian guidance and client retries HTTP 429", async () => {
   assert.match(formatApiError(401), /acode login/);
-  assert.match(formatApiError(402), /QRIS/);
+  assert.match(formatApiError(402), /Saldo token Agentik/);
   assert.match(formatApiError(429), /Batas permintaan/);
 
   let attempts = 0;

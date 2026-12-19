@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import React from "react";
+import { render as renderInk } from "ink-testing-library";
 import {
+  AgentikTuiApp,
   buildTrajectoryItems,
   extractCopyTarget,
   getAtMentionContext,
@@ -380,4 +383,41 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   assert.match(collapsedPlain, /✓ read_file\(src\/tui\/render\.js\) \(35 ms\) · ringkas/);
   assert.equal(resolveSlashEnter("/traj", 0), "/trajectory");
   assert.equal(resolveSlashEnter("/coll", 0), "/collapse");
+});
+
+test("Ink TUI interactive keyboard navigation opens Model Picker, types text, and toggles Help modal", async () => {
+  const config = { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false };
+  const usageTotals = { prompt: 0, completion: 0, total: 0 };
+  const instance = renderInk(
+    React.createElement(AgentikTuiApp, {
+      workspaceRoot: process.cwd(),
+      config,
+      usageTotals,
+    })
+  );
+  const waitTick = () => new Promise((r) => setTimeout(r, 35));
+  try {
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /AGENTIK CODE/);
+
+    // Ctrl+P opens Model Picker
+    instance.stdin.write("\x10");
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /MODEL PICKER/);
+
+    // Escape closes Model Picker
+    instance.stdin.write("\x1b");
+    await waitTick();
+    assert.doesNotMatch(stripAnsi(instance.lastFrame()), /MODEL PICKER/);
+
+    // Typing /help shows slash popup, Enter opens Help modal
+    instance.stdin.write("/help");
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /\/help/);
+    instance.stdin.write("\r");
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /BANTUAN & SHORTCUT AGENTIK CODE/);
+  } finally {
+    instance.unmount();
+  }
 });

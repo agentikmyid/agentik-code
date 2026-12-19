@@ -1,0 +1,1259 @@
+import { execSync } from "node:child_process";
+import { basename, dirname } from "node:path";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
+import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
+import { resolveModelAlias, VERIFIED_MODELS, VERSION } from "../../config.js";
+import {
+  appendPromptHistory,
+  collectWorkspaceFiles,
+  compactConversation,
+  createSessionId,
+  createUndoManager,
+  expandFileMentions,
+  listSessions,
+  listWorkspaceBrowserEntries,
+  loadPromptHistory,
+  loadRecentWorkspaces,
+  loadSession,
+  recordRecentWorkspace,
+  resolveWorkspaceTarget,
+  saveSession,
+} from "../../session.js";
+import { checkForUpdates, formatUpdateNotice } from "../../update.js";
+import { copyToClipboard } from "../console.js";
+import {
+  buildTrajectoryItems,
+  extractCopyTarget,
+  getConfirmOptions,
+  getFileSuggestions,
+  getSlashSuggestions,
+  resolveSlashEnter,
+} from "../constants.js";
+import { ConfirmBar } from "./ConfirmBar.js";
+import { Header } from "./Header.js";
+import { InputBar } from "./InputBar.js";
+import { ModalOverlay } from "./Modals.js";
+import { Sidebar } from "./Sidebar.js";
+import { getInkPalette } from "./theme.js";
+import { Timeline } from "./Timeline.js";
+
+const h = React.createElement;
+
+function getLatestPromptTokens(timeline) {
+  if (!Array.isArray(timeline)) return 0;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const pt = timeline[i]?.telemetry?.usage?.prompt_tokens;
+    if (typeof pt === "number" && pt > 0) return pt;
+  }
+  return 0;
+}
+
+function estimateMessagesTokens(msgs) {
+  let chars = 0;
+  for (const m of msgs) {
+    chars += typeof m.content === "string" ? m.content.length : JSON.stringify(m.content || "").length;
+    if (m.tool_calls) chars += JSON.stringify(m.tool_calls).length;
+  }
+  return Math.ceil(chars / 4);
+}
+
+/**
+ * Pure presentational Ink TUI view — renders the full Command Center layout
+ * from a state snapshot (also used directly in unit tests).
+ */
+export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
+  const palette = getInkPalette();
+  const showSidebar = Boolean(state.sidebarOpen) && cols >= 104;
+  const sidebarWidth = showSidebar ? 34 : 0;
+  const contentWidth = Math.max(36, cols - sidebarWidth - 4);
+  const inputLines = Math.max(1, String(state.input || "").split("\n").length);
+  const confirmHeight = state.pendingConfirm ? 5 : 0;
+  const slashPopupCount = !state.modal && !state.pendingConfirm ? getSlashSuggestions(state.input).slice(0, 6).length : 0;
+  const filePopupCount =
+    !state.modal && !state.pendingConfirm && slashPopupCount === 0
+      ? getFileSuggestions(state).items.length
+      : 0;
+  const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
+  const headerHeight = 3;
+  const inputBoxHeight = Math.min(inputLines, 6) + 3;
+  const viewportHeight = Math.max(5, rows - headerHeight - inputBoxHeight - confirmHeight - popupHeight - 2);
+
+  return h(
+    Box,
+    {
+      flexDirection: "column",
+      width: cols,
+      height: rows,
+    },
+    h(Header, { state, palette, cols, showSidebar }),
+    h(
+      Box,
+      { flexDirection: "row", flexGrow: 1, width: "100%" },
+      h(
+        Box,
+        { flexDirection: "column", flexGrow: 1 },
+        state.modal
+          ? h(ModalOverlay, { state, palette })
+          : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout })
+      ),
+      showSidebar ? h(Sidebar, { state, palette }) : null
+    ),
+    state.pendingConfirm
+      ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
+      : h(InputBar, { state, palette })
+  );
+}
+
+/**
+ * Interactive Ink TUI application controller for Agentik Code.
+ */
+export function AgentikTuiApp({
+  workspaceRoot: initialWorkspaceRoot,
+  config,
+  usageTotals,
+  initialSession = null,
+  onExitCode,
+}) {
+  const { exit } = useApp();
+  const winSize = useWindowSize();
+  const cols = winSize?.columns || process.stdout.columns || 100;
+  const rows = winSize?.rows || process.stdout.rows || 30;
+
+  const workspaceRootRef = useRef(initialWorkspaceRoot);
+  const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
+  const sessionIdRef = useRef(initialSession?.id || createSessionId());
+  const sessionTitleRef = useRef(initialSession?.title || "");
+  const messagesRef = useRef(
+    initialSession?.messages?.length
+      ? initialSession.messages
+      : [{ role: "system", content: buildSystemPrompt(initialWorkspaceRoot) }]
+  );
+
+  const activeControllerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const lastIdleSigintRef = useRef(0);
+  const cleanedUpRef = useRef(false);
+  const layoutRef = useRef({ entryLineOffsets: new Map(), totalContentLines: 0, viewportHeight: 1, maxScroll: 0 });
+
+  // Mutable state ref + tick counter for fast batched Ink re-renders
+  const stateRef = useRef(null);
+  if (!stateRef.current) {
+    if (initialSession?.usageTotals) {
+      usageTotals.prompt += initialSession.usageTotals.prompt || 0;
+      usageTotals.completion += initialSession.usageTotals.completion || 0;
+      usageTotals.total += initialSession.usageTotals.total || 0;
+    }
+    stateRef.current = {
+      workspaceRoot: initialWorkspaceRoot,
+      workspaceName: basename(initialWorkspaceRoot) || initialWorkspaceRoot,
+      gitBranch: readGitBranch(initialWorkspaceRoot),
+      gitChangedFiles: readGitChangedFiles(initialWorkspaceRoot),
+      workspaceFiles: collectWorkspaceFiles(initialWorkspaceRoot),
+      undoCount: 0,
+      sidebarOpen: true,
+      browseDir: initialWorkspaceRoot,
+      workspaceBrowser: [],
+      config,
+      usageTotals,
+      timeline: Array.isArray(initialSession?.timeline) ? [...initialSession.timeline] : [],
+      input: "",
+      cursor: 0,
+      history: loadPromptHistory(),
+      historyIdx: -1,
+      draftInput: "",
+      scrollOffset: 0,
+      maxScroll: 0,
+      hasUnreadBelow: false,
+      lastPromptTokens: getLatestPromptTokens(initialSession?.timeline),
+      collapsedBlocks: false,
+      trajectoryPeek: false,
+      busy: false,
+      busyStartedAt: 0,
+      queuedPrompts: [],
+      statusText: "",
+      spinnerFrame: 0,
+      modal: null,
+      modalIdx: Math.max(
+        VERIFIED_MODELS.findIndex((m) => m.id === config.model),
+        0
+      ),
+      sessionList: [],
+      slashIdx: 0,
+      fileIdx: 0,
+      pendingConfirm: null,
+      updateInfo: null,
+      toast: initialSession ? `Melanjutkan sesi: ${initialSession.title || initialSession.id}` : "",
+    };
+  }
+
+  const [, setTick] = useState(0);
+  const bump = useCallback(() => {
+    if (!cleanedUpRef.current) {
+      setTick((t) => (t + 1) % 1_000_000);
+    }
+  }, []);
+
+  const showToast = useCallback(
+    (msg, durationMs = 2600) => {
+      stateRef.current.toast = msg;
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        if (!cleanedUpRef.current) {
+          stateRef.current.toast = "";
+          bump();
+        }
+      }, durationMs);
+      toastTimerRef.current.unref?.();
+      bump();
+    },
+    [bump]
+  );
+
+  const quit = useCallback(
+    (code = 0) => {
+      if (cleanedUpRef.current) return;
+      cleanedUpRef.current = true;
+      clearTimeout(toastTimerRef.current);
+      if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
+        activeControllerRef.current.abort();
+      }
+      onExitCode?.(code);
+      exit();
+    },
+    [exit, onExitCode]
+  );
+
+  // Spinner ticker when busy
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (stateRef.current?.busy && !cleanedUpRef.current) {
+        stateRef.current.spinnerFrame = (stateRef.current.spinnerFrame + 1) % 1000;
+        bump();
+      }
+    }, 100);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, [bump]);
+
+  // Background npm update check
+  useEffect(() => {
+    checkForUpdates()
+      .then((info) => {
+        if (cleanedUpRef.current || !info) return;
+        stateRef.current.updateInfo = info;
+        showToast(formatUpdateNotice(info), 6500);
+      })
+      .catch(() => {});
+    return () => {
+      clearTimeout(toastTimerRef.current);
+    };
+  }, [showToast]);
+
+  const pushSystem = useCallback(
+    (text, level = "info") => {
+      const st = stateRef.current;
+      st.timeline.push({ kind: "system", text, level });
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      bump();
+    },
+    [bump]
+  );
+
+  const copyLatestOutput = useCallback(
+    (mode = "all") => {
+      const target = extractCopyTarget(stateRef.current.timeline, mode);
+      if (!target) {
+        showToast("Belum ada jawaban assistant untuk disalin.", 2600);
+        return;
+      }
+      const res = copyToClipboard(target.text);
+      if (res.ok) {
+        const label = target.kind === "code" ? "Blok kode terakhir" : "Jawaban terakhir";
+        showToast(`${label} disalin ke clipboard (${target.text.length} karakter).`, 2800);
+      } else {
+        showToast(`Gagal menyalin: ${res.error} (gunakan Shift+Drag)`, 3600);
+      }
+    },
+    [showToast]
+  );
+
+  const openWorkspaceModal = useCallback(
+    (startDir = workspaceRootRef.current) => {
+      const st = stateRef.current;
+      st.browseDir = startDir;
+      st.workspaceBrowser = listWorkspaceBrowserEntries(
+        startDir,
+        workspaceRootRef.current,
+        loadRecentWorkspaces()
+      );
+      st.modal = "workspace";
+      st.modalIdx = 0;
+      bump();
+    },
+    [bump]
+  );
+
+  const openTrajectoryModal = useCallback(() => {
+    const st = stateRef.current;
+    const items = buildTrajectoryItems(st.timeline);
+    st.modal = "trajectory";
+    st.modalIdx = Math.max(items.length - 1, 0);
+    st.trajectoryPeek = false;
+    bump();
+  }, [bump]);
+
+  const toggleCollapsedBlocks = useCallback(() => {
+    const st = stateRef.current;
+    st.collapsedBlocks = !st.collapsedBlocks;
+    showToast(
+      st.collapsedBlocks
+        ? "Blok thinking & tool diringkas (/collapse untuk buka)"
+        : "Blok thinking & tool ditampilkan penuh",
+      2600
+    );
+  }, [showToast]);
+
+  const switchWorkspace = useCallback(
+    (rawTarget) => {
+      const st = stateRef.current;
+      let nextRoot;
+      try {
+        nextRoot = resolveWorkspaceTarget(workspaceRootRef.current, rawTarget);
+      } catch (err) {
+        showToast(err.message, 3200);
+        return false;
+      }
+      if (!nextRoot) return false;
+
+      if (messagesRef.current.length > 1) {
+        try {
+          saveSession({
+            id: sessionIdRef.current,
+            workspaceRoot: workspaceRootRef.current,
+            model: config.model,
+            title: sessionTitleRef.current || basename(workspaceRootRef.current),
+            usageTotals,
+            messages: messagesRef.current,
+            timeline: st.timeline,
+          });
+        } catch {
+          // ignore
+        }
+      }
+
+      workspaceRootRef.current = nextRoot;
+      try {
+        recordRecentWorkspace(nextRoot);
+      } catch {
+        // ignore
+      }
+
+      undoManagerRef.current = createUndoManager(nextRoot);
+      sessionIdRef.current = createSessionId();
+      sessionTitleRef.current = "";
+      messagesRef.current.length = 0;
+      messagesRef.current.push({ role: "system", content: buildSystemPrompt(nextRoot) });
+
+      st.workspaceRoot = nextRoot;
+      st.workspaceName = basename(nextRoot) || nextRoot;
+      st.gitBranch = readGitBranch(nextRoot);
+      st.gitChangedFiles = readGitChangedFiles(nextRoot);
+      st.workspaceFiles = collectWorkspaceFiles(nextRoot);
+      st.undoCount = 0;
+      st.timeline = [];
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      st.lastPromptTokens = 0;
+      st.modal = null;
+      showToast(`Workspace pindah ke: ${nextRoot}`, 3200);
+      return true;
+    },
+    [config, showToast, usageTotals]
+  );
+
+  const handleSlashCommand = useCallback(
+    (rawInput) => {
+      const st = stateRef.current;
+      const [cmd, ...rest] = rawInput.trim().split(/\s+/);
+      const arg = rest.join(" ").trim();
+      const normalizedCmd = cmd.toLowerCase();
+
+      if (st.busy && ["/cd", "/workspace", "/ws", "/sessions", "/undo", "/compact", "/clear"].includes(normalizedCmd)) {
+        showToast(`Tunggu agent selesai (atau Ctrl+C) sebelum menjalankan ${normalizedCmd}`, 3000);
+        return;
+      }
+
+      switch (normalizedCmd) {
+        case "/exit":
+        case "/quit":
+          quit(0);
+          return;
+        case "/help":
+          st.modal = "help";
+          bump();
+          return;
+        case "/models":
+          st.modal = "models";
+          st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+          bump();
+          return;
+        case "/model":
+          if (!arg) {
+            st.modal = "models";
+            st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+            bump();
+          } else {
+            config.model = resolveModelAlias(arg);
+            if (st.timeline.length > 0) {
+              pushSystem(`Model aktif diganti ke: ${config.model}`, "success");
+            }
+            showToast(`Model aktif: ${config.model}`);
+          }
+          return;
+        case "/cd":
+        case "/workspace":
+        case "/ws":
+          if (!arg) {
+            openWorkspaceModal(workspaceRootRef.current);
+          } else {
+            switchWorkspace(arg);
+          }
+          return;
+        case "/sessions":
+          st.sessionList = listSessions(undefined, 15);
+          st.modal = "sessions";
+          st.modalIdx = 0;
+          bump();
+          return;
+        case "/undo": {
+          const undone = undoManagerRef.current.undoLast();
+          st.undoCount = undoManagerRef.current.count();
+          st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
+          pushSystem(undone.message, undone.ok ? "success" : "warn");
+          return;
+        }
+        case "/copy":
+          copyLatestOutput(arg.toLowerCase() === "code" ? "code" : "all");
+          return;
+        case "/trajectory":
+        case "/traj":
+          openTrajectoryModal();
+          return;
+        case "/collapse":
+          toggleCollapsedBlocks();
+          return;
+        case "/sidebar":
+          st.sidebarOpen = !st.sidebarOpen;
+          showToast(st.sidebarOpen ? "Sidebar kanan AKTIF (Ctrl+B)" : "Sidebar kanan DISEMBUNYIKAN (Ctrl+B)");
+          return;
+        case "/compact": {
+          const res = compactConversation(messagesRef.current);
+          if (res.compacted) {
+            st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+          }
+          pushSystem(
+            res.compacted
+              ? `Riwayat diringkas (${res.removedCount} pesan lama di-compact, hemat ~${res.savedChars} karakter).`
+              : "Riwayat percakapan masih singkat, belum perlu di-compact.",
+            res.compacted ? "success" : "info"
+          );
+          return;
+        }
+        case "/verbose":
+          config.verbose = !config.verbose;
+          if (st.timeline.length > 0) {
+            pushSystem(
+              config.verbose
+                ? "Mode VERBOSE aktif — menampilkan latency ms, token per step, argumen & output tool lengkap."
+                : "Mode VERBOSE dimatikan — kembali ke tampilan ringkas.",
+              "info"
+            );
+          }
+          showToast(config.verbose ? "Mode VERBOSE AKTIF" : "Mode VERBOSE dimatikan");
+          return;
+        case "/auto":
+          config.autoApprove = !config.autoApprove;
+          pushSystem(
+            config.autoApprove
+              ? "Mode AUTO-APPROVE aktif — edit & command berjalan otomatis."
+              : "Mode SAFE aktif — meminta konfirmasi sebelum edit & command.",
+            config.autoApprove ? "warn" : "success"
+          );
+          return;
+        case "/thinking":
+          config.showThinking = !config.showThinking;
+          pushSystem(
+            config.showThinking
+              ? "Tampilan thinking/reasoning model AKTIF."
+              : "Tampilan thinking/reasoning model DISEMBUNYIKAN.",
+            "info"
+          );
+          return;
+        case "/tokens":
+          pushSystem(
+            `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}`,
+            "info"
+          );
+          return;
+        case "/diff":
+          try {
+            const diff = execSync("git diff --stat", { cwd: workspaceRootRef.current, encoding: "utf8" }).trim();
+            pushSystem(diff || "(belum ada perubahan git)", "info");
+          } catch {
+            pushSystem("(bukan repositori git atau git tidak tersedia)", "warn");
+          }
+          return;
+        case "/clear":
+          messagesRef.current.length = 1;
+          sessionIdRef.current = createSessionId();
+          sessionTitleRef.current = "";
+          st.timeline = [];
+          st.scrollOffset = 0;
+          st.hasUnreadBelow = false;
+          st.lastPromptTokens = 0;
+          st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+          showToast("Riwayat percakapan di-reset (sesi baru dimulai).");
+          return;
+        case "/update":
+          showToast("Mengecek versi terbaru di npm...", 3000);
+          checkForUpdates({ force: true })
+            .then((info) => {
+              if (cleanedUpRef.current) return;
+              if (info) {
+                st.updateInfo = info;
+                pushSystem(formatUpdateNotice(info), "warn");
+                showToast(`Update tersedia: v${info.latestVersion}`, 4500);
+              } else {
+                st.updateInfo = null;
+                pushSystem(
+                  `Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`,
+                  "success"
+                );
+                showToast("Sudah versi terbaru.", 2500);
+              }
+            })
+            .catch(() => {
+              if (!cleanedUpRef.current) showToast("Gagal mengecek update.", 2500);
+            });
+          return;
+        default:
+          showToast(`Slash command tidak dikenal: ${cmd} (ketik /help)`);
+      }
+    },
+    [
+      bump,
+      config,
+      copyLatestOutput,
+      openTrajectoryModal,
+      openWorkspaceModal,
+      pushSystem,
+      quit,
+      showToast,
+      switchWorkspace,
+      toggleCollapsedBlocks,
+      usageTotals,
+    ]
+  );
+
+  const confirmAction = useCallback(
+    (toolName, args, opts = {}) => {
+      const st = stateRef.current;
+      return new Promise((resolve, reject) => {
+        const toolEntry = st.timeline.find((e) => e.kind === "tool" && e.id === opts.id);
+        if (toolEntry) toolEntry.status = "confirm";
+        st.scrollOffset = 0;
+
+        const onAbort = () => {
+          st.pendingConfirm = null;
+          bump();
+          const err = new Error("Dibatalkan oleh user.");
+          err.name = "AbortError";
+          reject(err);
+        };
+
+        if (opts.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+        st.pendingConfirm = {
+          toolId: opts.id,
+          toolName,
+          args,
+          summary: opts.summary || toolName,
+          selectedIdx: 0,
+          showFullDiff: false,
+          toggleDiff: () => {
+            if (!st.pendingConfirm) return;
+            const next = !st.pendingConfirm.showFullDiff;
+            st.pendingConfirm.showFullDiff = next;
+            if (toolEntry) toolEntry.showFullDiff = next;
+            st.scrollOffset = 0;
+            st.hasUnreadBelow = false;
+            showToast(next ? "Menampilkan diff penuh (PgUp/Dn untuk scroll)." : "Diff diringkas kembali.", 2400);
+          },
+          resolve: (decision) => {
+            opts.signal?.removeEventListener("abort", onAbort);
+            st.pendingConfirm = null;
+            if (toolEntry && (decision === true || decision === "always")) {
+              toolEntry.status = "running";
+            }
+            bump();
+            resolve(decision);
+          },
+          cancel: () => {
+            opts.signal?.removeEventListener("abort", onAbort);
+            st.pendingConfirm = null;
+            if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
+              activeControllerRef.current.abort();
+            }
+            bump();
+            const err = new Error("Dibatalkan oleh user.");
+            err.name = "AbortError";
+            reject(err);
+          },
+        };
+        bump();
+      });
+    },
+    [bump, showToast]
+  );
+
+  const submitPrompt = useCallback(
+    async (text) => {
+      const st = stateRef.current;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+
+      st.history.push(text);
+      try {
+        appendPromptHistory(trimmed);
+      } catch {
+        // ignore
+      }
+      st.historyIdx = -1;
+      st.draftInput = "";
+      st.input = "";
+      st.cursor = 0;
+      st.slashIdx = 0;
+      st.fileIdx = 0;
+
+      if (trimmed.startsWith("/")) {
+        handleSlashCommand(trimmed);
+        return;
+      }
+
+      if (st.busy) {
+        st.queuedPrompts.push(trimmed);
+        showToast(
+          `Masuk antrian (#${st.queuedPrompts.length}) — otomatis dikirim setelah giliran selesai · Esc tarik kembali`,
+          3200
+        );
+        return;
+      }
+
+      const expanded = expandFileMentions(trimmed, workspaceRootRef.current);
+      if (!sessionTitleRef.current) {
+        sessionTitleRef.current = trimmed.split(/\r?\n/)[0].slice(0, 60);
+      }
+
+      st.timeline.push({ kind: "user", text: trimmed, attached: expanded.attached });
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      st.busy = true;
+      st.busyStartedAt = Date.now();
+      st.statusText = `Menghubungi ${config.model}...`;
+      bump();
+
+      messagesRef.current.push({ role: "user", content: expanded.content });
+      activeControllerRef.current = new AbortController();
+
+      let currentAssistant = null;
+      const toolEntries = new Map();
+      let wasAborted = false;
+
+      try {
+        await runAgentTurn({
+          workspaceRoot: workspaceRootRef.current,
+          messages: messagesRef.current,
+          config,
+          usageTotals,
+          confirmAction,
+          undoManager: undoManagerRef.current,
+          signal: activeControllerRef.current.signal,
+          io: { log: () => {}, error: () => {}, write: () => {} },
+          onEvent: (ev) => {
+            switch (ev.type) {
+              case "step_start":
+                currentAssistant = { kind: "assistant", model: ev.model || config.model, reasoning: "", text: "" };
+                st.statusText = `Menunggu ${ev.model}...`;
+                break;
+              case "retry":
+                st.statusText = `Koneksi/limit (${ev.reason}), coba ulang ${ev.attempt}/${ev.maxRetries}...`;
+                break;
+              case "reasoning_delta":
+                if (currentAssistant) {
+                  if (!st.timeline.includes(currentAssistant)) st.timeline.push(currentAssistant);
+                  currentAssistant.reasoning += ev.chunk;
+                  st.statusText = `${config.model} sedang berpikir...`;
+                  if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                }
+                break;
+              case "text_delta":
+                if (currentAssistant) {
+                  if (!st.timeline.includes(currentAssistant)) st.timeline.push(currentAssistant);
+                  currentAssistant.text += ev.chunk;
+                  st.statusText = `${config.model} menulis jawaban...`;
+                  if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                }
+                break;
+              case "assistant_done":
+                if (ev.usage?.prompt_tokens > 0) {
+                  st.lastPromptTokens = ev.usage.prompt_tokens;
+                }
+                if (currentAssistant) {
+                  currentAssistant.telemetry = {
+                    step: ev.step,
+                    model: ev.model,
+                    durationMs: ev.durationMs,
+                    usage: ev.usage,
+                  };
+                  if (!st.timeline.includes(currentAssistant) && config.verbose) {
+                    st.timeline.push(currentAssistant);
+                  }
+                }
+                currentAssistant = null;
+                break;
+              case "tool_start": {
+                const entry = {
+                  kind: "tool",
+                  id: ev.id,
+                  name: ev.name,
+                  args: ev.args,
+                  summary: ev.summary,
+                  previousContent: ev.previousContent ?? null,
+                  status: "running",
+                  preview: "",
+                  fullPreview: "",
+                  durationMs: undefined,
+                };
+                toolEntries.set(ev.id, entry);
+                st.timeline.push(entry);
+                st.statusText = `Menjalankan ${ev.name}...`;
+                if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
+              }
+              case "tool_end": {
+                const entry = toolEntries.get(ev.id);
+                if (entry) {
+                  entry.durationMs = ev.durationMs;
+                  if (ev.ok) {
+                    entry.status = "ok";
+                    const fullText = String(ev.result || "");
+                    entry.fullPreview = fullText.slice(0, 3000);
+                    entry.preview = fullText.split(/\r?\n/).slice(0, 5).join("\n").slice(0, 400);
+                  } else if (ev.declined) {
+                    entry.status = "declined";
+                  } else if (ev.aborted) {
+                    entry.status = "aborted";
+                  } else {
+                    entry.status = "error";
+                    entry.preview = ev.error || "Tool error";
+                  }
+                }
+                if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
+              }
+              case "turn_aborted":
+                wasAborted = true;
+                pushSystem("■ Giliran dibatalkan (Ctrl+C).", "warn");
+                break;
+              case "max_steps":
+                pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
+                break;
+            }
+            bump();
+          },
+        });
+      } catch (err) {
+        pushSystem(`Error: ${err.message}`, "error");
+      } finally {
+        const aborted = wasAborted || Boolean(activeControllerRef.current?.signal?.aborted);
+        activeControllerRef.current = null;
+        st.busy = false;
+        st.statusText = "";
+        st.gitBranch = readGitBranch(workspaceRootRef.current);
+        st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
+        st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+        st.undoCount = undoManagerRef.current.count();
+        try {
+          saveSession({
+            id: sessionIdRef.current,
+            workspaceRoot: workspaceRootRef.current,
+            model: config.model,
+            title: sessionTitleRef.current,
+            usageTotals,
+            messages: messagesRef.current,
+            timeline: st.timeline,
+          });
+        } catch {
+          // ignore
+        }
+        bump();
+
+        if (!cleanedUpRef.current && st.queuedPrompts.length > 0) {
+          if (aborted) {
+            if (!st.input) {
+              const restored = st.queuedPrompts.shift();
+              st.input = restored;
+              st.cursor = restored.length;
+            }
+            const dropped = st.queuedPrompts.length;
+            st.queuedPrompts.length = 0;
+            showToast(
+              dropped > 0
+                ? `Giliran dibatalkan — 1 antrian dikembalikan ke chat box, ${dropped} lainnya dibersihkan.`
+                : "Giliran dibatalkan — pesan antrian dikembalikan ke chat box.",
+              3200
+            );
+          } else {
+            const nextPrompt = st.queuedPrompts.shift();
+            setImmediate(() => {
+              if (!cleanedUpRef.current && !st.busy && nextPrompt) {
+                void submitPrompt(nextPrompt);
+              }
+            });
+          }
+        }
+      }
+    },
+    [bump, config, confirmAction, handleSlashCommand, pushSystem, showToast, usageTotals]
+  );
+
+  const handleSigintKey = useCallback(() => {
+    const st = stateRef.current;
+    if (st.modal) {
+      st.modal = null;
+      bump();
+      return;
+    }
+    if (st.pendingConfirm) {
+      st.pendingConfirm.cancel();
+      return;
+    }
+    if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
+      activeControllerRef.current.abort();
+      return;
+    }
+    if (st.input.length > 0) {
+      st.input = "";
+      st.cursor = 0;
+      showToast("Input dibersihkan.");
+      return;
+    }
+    const now = Date.now();
+    if (now - lastIdleSigintRef.current < 2000) {
+      quit(0);
+      return;
+    }
+    lastIdleSigintRef.current = now;
+    showToast("Tekan Ctrl+C lagi dalam 2 detik atau ketik /exit untuk keluar", 2000);
+  }, [bump, quit, showToast]);
+
+  // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V & multi-line paste)
+  usePaste((pasted) => {
+    const st = stateRef.current;
+    if (st.modal || st.pendingConfirm || !pasted) return;
+    const normalized = String(pasted).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    st.input = st.input.slice(0, st.cursor) + normalized + st.input.slice(st.cursor);
+    st.cursor += normalized.length;
+    bump();
+  });
+
+  // Native Ink keyboard handler
+  useInput((input, key) => {
+    const st = stateRef.current;
+    const maxScroll = layoutRef.current.maxScroll || 0;
+
+    if (key.ctrl && input === "c") {
+      handleSigintKey();
+      return;
+    }
+
+    if (key.pageUp || (key.shift && key.upArrow)) {
+      st.scrollOffset = Math.min(st.scrollOffset + 8, maxScroll);
+      bump();
+      return;
+    }
+    if (key.pageDown || (key.shift && key.downArrow)) {
+      st.scrollOffset = Math.max(st.scrollOffset - 8, 0);
+      if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      bump();
+      return;
+    }
+    if (key.ctrl && key.downArrow) {
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      bump();
+      return;
+    }
+
+    // Modal handlers
+    if (st.modal === "models") {
+      if (key.escape || (key.ctrl && input === "p")) {
+        st.modal = null;
+      } else if (key.upArrow) {
+        st.modalIdx = (st.modalIdx - 1 + VERIFIED_MODELS.length) % VERIFIED_MODELS.length;
+      } else if (key.downArrow) {
+        st.modalIdx = (st.modalIdx + 1) % VERIFIED_MODELS.length;
+      } else if (key.return) {
+        const picked = VERIFIED_MODELS[st.modalIdx % VERIFIED_MODELS.length];
+        if (picked) {
+          config.model = picked.id;
+          showToast(`Model aktif: ${picked.id}`);
+        }
+        st.modal = null;
+      }
+      bump();
+      return;
+    }
+
+    if (st.modal === "workspace") {
+      const entries = st.workspaceBrowser || [];
+      if (key.escape || (key.ctrl && input === "o")) {
+        st.modal = null;
+      } else if (key.upArrow && entries.length > 0) {
+        st.modalIdx = (st.modalIdx - 1 + entries.length) % entries.length;
+      } else if (key.downArrow && entries.length > 0) {
+        st.modalIdx = (st.modalIdx + 1) % entries.length;
+      } else if (key.leftArrow || key.backspace) {
+        const parent = dirname(st.browseDir || workspaceRootRef.current);
+        if (parent && parent !== st.browseDir) {
+          openWorkspaceModal(parent);
+          return;
+        }
+      } else if (key.rightArrow && entries.length > 0) {
+        const picked = entries[st.modalIdx % entries.length];
+        if (picked?.path) {
+          openWorkspaceModal(picked.path);
+          return;
+        }
+      } else if (key.return && entries.length > 0) {
+        const picked = entries[st.modalIdx % entries.length];
+        if (picked) {
+          if (picked.kind === "parent") {
+            openWorkspaceModal(picked.path);
+            return;
+          }
+          switchWorkspace(picked.path);
+          return;
+        }
+      }
+      bump();
+      return;
+    }
+
+    if (st.modal === "sessions") {
+      const list = st.sessionList || [];
+      const cap = Math.min(list.length, 10);
+      if (key.escape) {
+        st.modal = null;
+      } else if (key.upArrow && cap > 0) {
+        st.modalIdx = (st.modalIdx - 1 + cap) % cap;
+      } else if (key.downArrow && cap > 0) {
+        st.modalIdx = (st.modalIdx + 1) % cap;
+      } else if (key.return && cap > 0) {
+        const picked = list[st.modalIdx % cap];
+        if (picked) {
+          const loaded = loadSession(picked.id);
+          if (loaded && Array.isArray(loaded.messages) && loaded.messages.length > 0) {
+            sessionIdRef.current = loaded.id;
+            sessionTitleRef.current = loaded.title || "";
+            messagesRef.current.length = 0;
+            messagesRef.current.push(...loaded.messages);
+            st.timeline = Array.isArray(loaded.timeline) ? [...loaded.timeline] : [];
+            st.scrollOffset = 0;
+            st.hasUnreadBelow = false;
+            st.lastPromptTokens = getLatestPromptTokens(st.timeline);
+            if (loaded.model) config.model = loaded.model;
+            showToast(`Melanjutkan sesi: ${loaded.title || loaded.id}`);
+          }
+        }
+        st.modal = null;
+      }
+      bump();
+      return;
+    }
+
+    if (st.modal === "trajectory") {
+      const items = buildTrajectoryItems(st.timeline);
+      if (key.escape || (key.ctrl && input === "t")) {
+        st.modal = null;
+        st.trajectoryPeek = false;
+      } else if (key.upArrow && items.length > 0) {
+        st.modalIdx = (st.modalIdx - 1 + items.length) % items.length;
+      } else if (key.downArrow && items.length > 0) {
+        st.modalIdx = (st.modalIdx + 1) % items.length;
+      } else if (input === " " && items.length > 0) {
+        st.trajectoryPeek = !st.trajectoryPeek;
+      } else if (key.return && items.length > 0) {
+        const picked = items[st.modalIdx % items.length];
+        const layout = layoutRef.current;
+        if (picked && layout.entryLineOffsets?.has(picked.timelineIndex)) {
+          const lineIdx = layout.entryLineOffsets.get(picked.timelineIndex);
+          const desiredEnd = Math.min(layout.totalContentLines, lineIdx + layout.viewportHeight - 1);
+          st.scrollOffset = Math.max(0, Math.min(layout.totalContentLines - desiredEnd, layout.maxScroll));
+          if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+          showToast(`Lompat ke: ${picked.label.slice(0, 56)}`, 2400);
+        }
+        st.modal = null;
+        st.trajectoryPeek = false;
+      }
+      bump();
+      return;
+    }
+
+    if (st.modal === "help") {
+      if (key.escape || key.return || input === "q") {
+        st.modal = null;
+        bump();
+      }
+      return;
+    }
+
+    // SAFE mode confirmation bar
+    if (st.pendingConfirm) {
+      const confirmOptions = getConfirmOptions(st.pendingConfirm);
+      const total = confirmOptions.length;
+      const cur = st.pendingConfirm.selectedIdx ?? 0;
+      const applyConfirmAction = (action) => {
+        if (action === "allow") {
+          st.pendingConfirm.resolve(true);
+        } else if (action === "deny") {
+          st.pendingConfirm.resolve(false);
+        } else if (action === "always") {
+          st.pendingConfirm.resolve("always");
+          showToast("Mode AUTO-APPROVE aktif untuk sesi ini.");
+        } else if (action === "toggle_diff") {
+          st.pendingConfirm.toggleDiff?.();
+        } else if (action === "cancel") {
+          st.pendingConfirm.cancel();
+        }
+      };
+
+      const lower = (input || "").toLowerCase();
+      if (key.upArrow || key.leftArrow || (key.tab && key.shift)) {
+        st.pendingConfirm.selectedIdx = (cur - 1 + total) % total;
+        bump();
+      } else if (key.downArrow || key.rightArrow || key.tab) {
+        st.pendingConfirm.selectedIdx = (cur + 1) % total;
+        bump();
+      } else if (key.return) {
+        applyConfirmAction(confirmOptions[cur % total].action);
+      } else if (key.end) {
+        st.scrollOffset = 0;
+        st.hasUnreadBelow = false;
+        bump();
+      } else if (lower === "y") {
+        applyConfirmAction("allow");
+      } else if (lower === "n") {
+        applyConfirmAction("deny");
+      } else if (lower === "a") {
+        applyConfirmAction("always");
+      } else if (lower === "d" && confirmOptions.some((o) => o.action === "toggle_diff")) {
+        applyConfirmAction("toggle_diff");
+      } else if (key.escape) {
+        applyConfirmAction("cancel");
+      }
+      return;
+    }
+
+    // Global shortcuts
+    if (key.ctrl && input === "p") {
+      st.modal = "models";
+      st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+      bump();
+      return;
+    }
+    if (key.ctrl && input === "o" && !st.busy) {
+      openWorkspaceModal(workspaceRootRef.current);
+      return;
+    }
+    if (key.ctrl && input === "b") {
+      st.sidebarOpen = !st.sidebarOpen;
+      showToast(st.sidebarOpen ? "Sidebar kanan AKTIF" : "Sidebar kanan DISEMBUNYIKAN");
+      return;
+    }
+    if (key.ctrl && input === "y") {
+      copyLatestOutput("all");
+      return;
+    }
+    if (key.ctrl && input === "t") {
+      openTrajectoryModal();
+      return;
+    }
+    if (key.ctrl && input === "l") {
+      bump();
+      return;
+    }
+    if (key.ctrl && input === "d" && !st.busy && st.input.length === 0) {
+      quit(0);
+      return;
+    }
+
+    // Slash suggestions navigation
+    const suggestions = getSlashSuggestions(st.input);
+    if (suggestions.length > 0) {
+      const shownCount = Math.min(suggestions.length, 6);
+      if (key.tab) {
+        const pick = suggestions[st.slashIdx % shownCount];
+        st.input = pick.args ? `${pick.cmd} ` : pick.cmd;
+        st.cursor = st.input.length;
+        st.slashIdx = 0;
+        bump();
+        return;
+      }
+      if (key.upArrow) {
+        st.slashIdx = (st.slashIdx - 1 + shownCount) % shownCount;
+        bump();
+        return;
+      }
+      if (key.downArrow) {
+        st.slashIdx = (st.slashIdx + 1) % shownCount;
+        bump();
+        return;
+      }
+      if (key.return && !key.shift && !key.meta) {
+        const resolved = resolveSlashEnter(st.input, st.slashIdx);
+        st.input = resolved;
+        st.cursor = st.input.length;
+        st.slashIdx = 0;
+        void submitPrompt(st.input);
+        return;
+      }
+    }
+
+    // @file suggestions navigation
+    const filePopup = getFileSuggestions(st);
+    if (filePopup.items.length > 0 && filePopup.ctx) {
+      const count = filePopup.items.length;
+      if (key.upArrow) {
+        st.fileIdx = (st.fileIdx - 1 + count) % count;
+        bump();
+        return;
+      }
+      if (key.downArrow) {
+        st.fileIdx = (st.fileIdx + 1) % count;
+        bump();
+        return;
+      }
+      if (key.tab || (key.return && !key.shift && !key.meta)) {
+        const chosen = filePopup.items[st.fileIdx % count];
+        const insertion = `@${chosen} `;
+        st.input = st.input.slice(0, filePopup.ctx.start) + insertion + st.input.slice(filePopup.ctx.end);
+        st.cursor = filePopup.ctx.start + insertion.length;
+        st.fileIdx = 0;
+        bump();
+        return;
+      }
+    }
+
+    // Multiline & input editing
+    if ((key.return && (key.shift || key.meta)) || (key.ctrl && input === "j")) {
+      st.input = st.input.slice(0, st.cursor) + "\n" + st.input.slice(st.cursor);
+      st.cursor++;
+      bump();
+    } else if (key.return) {
+      void submitPrompt(st.input);
+    } else if (key.escape && !st.input && st.queuedPrompts.length > 0) {
+      const popped = st.queuedPrompts.pop();
+      st.input = popped;
+      st.cursor = popped.length;
+      showToast("Pesan antrian dikembalikan ke chat box.");
+    } else if (key.backspace || key.delete) {
+      if (key.delete && !key.backspace && st.cursor < st.input.length) {
+        st.input = st.input.slice(0, st.cursor) + st.input.slice(st.cursor + 1);
+        bump();
+      } else if (st.cursor > 0) {
+        st.input = st.input.slice(0, st.cursor - 1) + st.input.slice(st.cursor);
+        st.cursor--;
+        st.slashIdx = 0;
+        bump();
+      }
+    } else if (key.leftArrow) {
+      if (st.cursor > 0) {
+        st.cursor--;
+        bump();
+      }
+    } else if (key.rightArrow) {
+      if (st.cursor < st.input.length) {
+        st.cursor++;
+        bump();
+      }
+    } else if (key.home || (key.ctrl && input === "a")) {
+      st.cursor = 0;
+      bump();
+    } else if (key.ctrl && input === "e" && st.input.length === 0) {
+      toggleCollapsedBlocks();
+    } else if (key.end || (key.ctrl && input === "e")) {
+      st.cursor = st.input.length;
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      bump();
+    } else if (key.ctrl && input === "u") {
+      st.input = st.input.slice(st.cursor);
+      st.cursor = 0;
+      bump();
+    } else if (key.ctrl && input === "w") {
+      const before = st.input.slice(0, st.cursor).replace(/\S+\s*$/, "");
+      st.input = before + st.input.slice(st.cursor);
+      st.cursor = before.length;
+      bump();
+    } else if (key.upArrow) {
+      if (st.history.length > 0) {
+        if (st.historyIdx === -1) {
+          st.draftInput = st.input;
+          st.historyIdx = st.history.length - 1;
+        } else if (st.historyIdx > 0) {
+          st.historyIdx--;
+        }
+        st.input = st.history[st.historyIdx];
+        st.cursor = st.input.length;
+        bump();
+      }
+    } else if (key.downArrow) {
+      if (st.historyIdx !== -1) {
+        if (st.historyIdx < st.history.length - 1) {
+          st.historyIdx++;
+          st.input = st.history[st.historyIdx];
+        } else {
+          st.historyIdx = -1;
+          st.input = st.draftInput;
+        }
+        st.cursor = st.input.length;
+        bump();
+      }
+    } else if (input && !key.ctrl && !key.meta) {
+      const clean = input.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      st.input = st.input.slice(0, st.cursor) + clean + st.input.slice(st.cursor);
+      st.cursor += clean.length;
+      st.slashIdx = 0;
+      bump();
+    }
+  });
+
+  const handleLayout = useCallback((layout) => {
+    layoutRef.current = layout;
+    stateRef.current.maxScroll = layout.maxScroll;
+  }, []);
+
+  return h(AgentikTuiView, {
+    state: stateRef.current,
+    cols,
+    rows,
+    onLayout: handleLayout,
+  });
+}

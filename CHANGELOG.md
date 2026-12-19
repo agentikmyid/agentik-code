@@ -4,6 +4,16 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-19
+
+### Changed
+- Migrated full-screen TUI from manual ANSI frame renderer to **Ink v8 + React 19** (`src/tui/ink/*`) with Flexbox layout, Obsidian Dark theme (`#08090A`), native `useWindowSize` resize handling, and native `usePaste` bracketed paste support.
+- Simplified CLI binaries to `acode` and `agentikcode` (removed redundant `agentik-code` binary alias).
+- Updated minimum Node.js engine requirement to `>=22.0.0` (matching Ink v8).
+
+### Removed
+- Removed legacy manual ANSI renderer `src/tui/render.js`.
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

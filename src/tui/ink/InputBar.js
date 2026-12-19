@@ -1,0 +1,159 @@
+import React from "react";
+import { Box, Spacer, Text } from "ink";
+import {
+  getFileSuggestions,
+  getSlashSuggestions,
+  SPINNER_FRAMES,
+} from "../constants.js";
+
+const h = React.createElement;
+
+function renderInputWithCursor(input, cursor, palette, isFocused) {
+  const text = String(input || "");
+  const pos = Math.max(0, Math.min(cursor || 0, text.length));
+  const lines = [];
+  let offset = 0;
+  const rawLines = text.split("\n");
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    const lineStart = offset;
+    const lineEnd = offset + line.length;
+    const prefix = i === 0 ? "❯ " : "  ";
+
+    if (isFocused && pos >= lineStart && pos <= lineEnd) {
+      const rel = pos - lineStart;
+      const before = line.slice(0, rel);
+      const ch = rel < line.length ? line[rel] : " ";
+      const after = rel < line.length ? line.slice(rel + 1) : "";
+      lines.push(
+        h(
+          Text,
+          { key: `in-${i}`, color: palette.text },
+          h(Text, { color: palette.goldBright, bold: true }, prefix),
+          before,
+          h(Text, { inverse: true }, ch),
+          after
+        )
+      );
+    } else {
+      lines.push(
+        h(
+          Text,
+          { key: `in-${i}`, color: palette.text },
+          h(Text, { color: palette.goldBright, bold: true }, prefix),
+          line
+        )
+      );
+    }
+    offset = lineEnd + 1;
+  }
+  return lines;
+}
+
+export function InputBar({ state, palette }) {
+  const isFocused = !state.modal && !state.pendingConfirm;
+  const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, 6) : [];
+  const filePopup = isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] };
+  const spinner = SPINNER_FRAMES[(state.spinnerFrame || 0) % SPINNER_FRAMES.length];
+  const elapsedSec = state.busy && state.busyStartedAt
+    ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
+    : 0;
+  const queuedCount = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.length : 0;
+
+  return h(
+    Box,
+    { flexDirection: "column", width: "100%", flexShrink: 0 },
+    // Slash suggestions popup
+    slashItems.length > 0
+      ? h(
+          Box,
+          {
+            flexDirection: "column",
+            borderStyle: "single",
+            borderColor: palette.indigo,
+            paddingX: 1,
+          },
+          ...slashItems.map((item, idx) => {
+            const active = idx === state.slashIdx % slashItems.length;
+            return h(
+              Text,
+              { key: item.cmd, color: active ? palette.goldBright : palette.text, bold: active },
+              active ? "▸ " : "  ",
+              h(Text, { color: active ? palette.goldBright : palette.cyan, bold: true }, item.cmd.padEnd(14)),
+              item.desc
+            );
+          })
+        )
+      : null,
+
+    // @file suggestions popup
+    filePopup.items.length > 0
+      ? h(
+          Box,
+          {
+            flexDirection: "column",
+            borderStyle: "single",
+            borderColor: palette.cyan,
+            paddingX: 1,
+          },
+          h(Text, { color: palette.cyan, bold: true }, "■ LAMPIRKAN FILE (@file · ↑/↓ pilih · Tab/Enter)"),
+          ...filePopup.items.map((file, idx) => {
+            const active = idx === state.fileIdx % filePopup.items.length;
+            return h(
+              Text,
+              { key: file, color: active ? palette.goldBright : palette.text, bold: active },
+              active ? "▸ " : "  ",
+              `@${file}`
+            );
+          })
+        )
+      : null,
+
+    // Main prompt box
+    h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "round",
+        borderColor: state.busy ? palette.amber : isFocused ? palette.borderActive : palette.border,
+        paddingX: 1,
+        width: "100%",
+      },
+      state.input.length === 0 && isFocused
+        ? h(
+            Text,
+            { color: palette.muted },
+            h(Text, { color: palette.goldBright, bold: true }, "❯ "),
+            h(Text, { inverse: true }, " "),
+            state.busy
+              ? "Ketik prompt untuk antrian berikutnya (Esc tarik antrian)..."
+              : "Ketik tugas coding, /perintah, atau @file · Shift+Enter / Ctrl+J baris baru"
+          )
+        : renderInputWithCursor(state.input, state.cursor, palette, isFocused)
+    ),
+
+    // Status / Toast footer
+    h(
+      Box,
+      { flexDirection: "row", paddingX: 1, width: "100%" },
+      state.busy
+        ? h(
+            Text,
+            { color: palette.amber, bold: true },
+            `${spinner} ${state.statusText || "Memproses..."} (${elapsedSec}s) · Ctrl+C batal`
+          )
+        : state.toast
+          ? h(Text, { color: palette.goldBright }, `ℹ ${state.toast}`)
+          : h(
+              Text,
+              { color: palette.muted, dimColor: true },
+              "Enter kirim · Shift+Enter / Ctrl+J baris baru · PgUp/PgDn scroll · /help"
+            ),
+      h(Spacer),
+      queuedCount > 0
+        ? h(Text, { color: palette.cyan, bold: true }, `Antrian: ${queuedCount}`)
+        : null
+    )
+  );
+}

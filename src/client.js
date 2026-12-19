@@ -12,7 +12,7 @@ export function formatApiError(status, errText = "") {
     case 401:
       return "API Key Agentik tidak valid atau sudah dicabut. Jalankan \"acode login\" atau buat key baru di https://agentik.my.id/dashboard";
     case 402:
-      return "Saldo QRIS Agentik tidak mencukupi. Silakan top-up mulai Rp 10.000 di https://agentik.my.id/dashboard";
+      return "Saldo token Agentik tidak mencukupi. Silakan isi ulang di https://agentik.my.id/dashboard";
     case 403:
       return `Akses ditolak (HTTP 403). Cek spend limit atau izin API Key Anda di https://agentik.my.id/dashboard${detail ? ` (${detail})` : ""}`;
     case 404:

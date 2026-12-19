@@ -1,0 +1,332 @@
+import React from "react";
+import { Box, Text } from "ink";
+import { CREST_BOT, CREST_TOP, SPINNER_FRAMES } from "../constants.js";
+import { renderMarkdownLines, wrapPlainText } from "../text.js";
+
+const h = React.createElement;
+
+function buildDiffLines(entry, showFullDiff, width) {
+  const lines = [];
+  const args = entry.args || {};
+  if (entry.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
+    const oldLines = String(args.target || "").split(/\r?\n/);
+    const newLines = String(args.replacement || "").split(/\r?\n/);
+    const limit = showFullDiff ? Infinity : 6;
+    const oldShown = oldLines.slice(0, limit);
+    const newShown = newLines.slice(0, limit);
+
+    for (const l of oldShown) {
+      for (const w of wrapPlainText(`- ${l}`, Math.max(20, width - 2))) {
+        lines.push({ text: `  ${w}`, tone: "rose" });
+      }
+    }
+    if (oldLines.length > oldShown.length) {
+      lines.push({
+        text: `  … (${oldLines.length - oldShown.length} baris lama lainnya — tekan [D] untuk diff penuh)`,
+        tone: "muted",
+        dimColor: true,
+      });
+    }
+    for (const l of newShown) {
+      for (const w of wrapPlainText(`+ ${l}`, Math.max(20, width - 2))) {
+        lines.push({ text: `  ${w}`, tone: "emerald" });
+      }
+    }
+    if (newLines.length > newShown.length) {
+      lines.push({
+        text: `  … (${newLines.length - newShown.length} baris baru lainnya — tekan [D] untuk diff penuh)`,
+        tone: "muted",
+        dimColor: true,
+      });
+    }
+  } else if (entry.name === "write_file" && args.content !== undefined) {
+    const contentLines = String(args.content || "").split(/\r?\n/);
+    const limit = showFullDiff ? Infinity : 8;
+    const shown = contentLines.slice(0, limit);
+    for (const l of shown) {
+      for (const w of wrapPlainText(`+ ${l}`, Math.max(20, width - 2))) {
+        lines.push({ text: `  ${w}`, tone: "emerald" });
+      }
+    }
+    if (contentLines.length > shown.length) {
+      lines.push({
+        text: `  … (${contentLines.length - shown.length} baris lainnya — tekan [D] untuk diff penuh)`,
+        tone: "muted",
+        dimColor: true,
+      });
+    }
+  }
+  return lines;
+}
+
+/**
+ * Convert state.timeline into flat renderable lines + entryLineOffsets map
+ * for exact viewport slicing and Trajectory Inspector jumping.
+ */
+export function buildTimelineLines(state, contentWidth) {
+  const width = Math.max(30, contentWidth);
+  const lines = [];
+  const entryLineOffsets = new Map();
+  const timeline = Array.isArray(state.timeline) ? state.timeline : [];
+  const showThinking = state.config?.showThinking !== false;
+  const verbose = Boolean(state.config?.verbose);
+  const collapsed = Boolean(state.collapsedBlocks);
+  const pendingId = state.pendingConfirm?.toolId;
+  const pendingFullDiff = Boolean(state.pendingConfirm?.showFullDiff);
+  const spinner = SPINNER_FRAMES[(state.spinnerFrame || 0) % SPINNER_FRAMES.length];
+
+  for (let i = 0; i < timeline.length; i++) {
+    const entry = timeline[i];
+    if (!entry) continue;
+    entryLineOffsets.set(i, lines.length);
+
+    if (entry.kind === "user") {
+      lines.push({ text: "▸ YOU", tone: "goldBright", bold: true });
+      if (Array.isArray(entry.attached) && entry.attached.length > 0) {
+        lines.push({ text: `  📎 ${entry.attached.join(", ")}`, tone: "cyan" });
+      }
+      for (const rawLine of String(entry.text || "").split(/\r?\n/)) {
+        for (const w of wrapPlainText(rawLine, width - 2)) {
+          lines.push({ text: `  ${w}`, tone: "text" });
+        }
+      }
+      lines.push({ text: "", tone: "text" });
+      continue;
+    }
+
+    if (entry.kind === "assistant") {
+      const modelLabel = entry.model || state.config?.model || "assistant";
+      lines.push({
+        text: `■ ASSISTANT · ${modelLabel}`,
+        tone: "cyan",
+        bold: true,
+      });
+      if (verbose && entry.telemetry) {
+        const t = entry.telemetry;
+        const parts = [];
+        if (t.step !== undefined) parts.push(`step ${t.step}`);
+        parts.push(t.model || modelLabel);
+        if (typeof t.durationMs === "number") parts.push(`${t.durationMs} ms`);
+        if (t.usage?.total_tokens) parts.push(`${t.usage.total_tokens} tok`);
+        lines.push({
+          text: `  [${parts.join(" · ")}]`,
+          tone: "muted",
+          dimColor: true,
+        });
+      }
+
+      if (entry.reasoning && showThinking) {
+        const rLines = String(entry.reasoning).split(/\r?\n/);
+        if (collapsed) {
+          lines.push({
+            text: `  ▸ THINKING (${rLines.length} baris diringkas · /collapse untuk buka)`,
+            tone: "indigo",
+            dimColor: true,
+          });
+        } else {
+          lines.push({ text: "  ◈ THINKING", tone: "indigo", bold: true });
+          for (const rl of rLines) {
+            for (const w of wrapPlainText(rl, width - 4)) {
+              lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+            }
+          }
+        }
+      }
+
+      if (entry.text) {
+        const mdLines = renderMarkdownLines(entry.text, width - 2);
+        for (const ml of mdLines) {
+          lines.push({ text: `  ${ml}`, rawAnsi: true });
+        }
+      }
+      lines.push({ text: "", tone: "text" });
+      continue;
+    }
+
+    if (entry.kind === "tool") {
+      let icon = "✗";
+      let tone = "rose";
+      if (entry.status === "ok") {
+        icon = "✓";
+        tone = "emerald";
+      } else if (entry.status === "running") {
+        icon = spinner;
+        tone = "amber";
+      } else if (entry.status === "confirm") {
+        icon = "?";
+        tone = "goldBright";
+      } else if (entry.status === "declined" || entry.status === "aborted") {
+        icon = "⊘";
+        tone = "muted";
+      }
+
+      const dur = typeof entry.durationMs === "number" ? ` (${entry.durationMs} ms)` : "";
+      const label = entry.summary || entry.name || "tool";
+      const isCompleted = entry.status === "ok" || entry.status === "declined" || entry.status === "aborted";
+
+      if (collapsed && isCompleted) {
+        lines.push({
+          text: `${icon} ${label}${dur} · ringkas`,
+          tone,
+          dimColor: true,
+        });
+        continue;
+      }
+
+      lines.push({ text: `${icon} ${label}${dur}`, tone, bold: true });
+
+      const showFullDiff =
+        Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
+      if (entry.status === "confirm" || showFullDiff) {
+        const diffLines = buildDiffLines(entry, showFullDiff, width);
+        lines.push(...diffLines);
+      }
+
+      if (verbose && entry.args) {
+        const argStr = JSON.stringify(entry.args);
+        for (const w of wrapPlainText(`args: ${argStr}`, width - 4)) {
+          lines.push({ text: `  ${w}`, tone: "muted", dimColor: true });
+        }
+      }
+
+      const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
+      if (output && entry.status !== "confirm") {
+        for (const ol of String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5)) {
+          for (const w of wrapPlainText(ol, width - 4)) {
+            lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+          }
+        }
+      }
+      lines.push({ text: "", tone: "text" });
+      continue;
+    }
+
+    if (entry.kind === "system") {
+      const tone =
+        entry.level === "error"
+          ? "rose"
+          : entry.level === "warn"
+            ? "amber"
+            : entry.level === "success"
+              ? "emerald"
+              : "muted";
+      for (const sl of String(entry.text || "").split(/\r?\n/)) {
+        for (const w of wrapPlainText(sl, width - 2)) {
+          lines.push({ text: `• ${w}`, tone });
+        }
+      }
+      lines.push({ text: "", tone: "text" });
+    }
+  }
+
+  return { lines, entryLineOffsets };
+}
+
+function WelcomeScreen({ state, palette }) {
+  return h(
+    Box,
+    {
+      flexDirection: "column",
+      flexGrow: 1,
+      justifyContent: "center",
+      alignItems: "center",
+      paddingX: 2,
+    },
+    h(Text, { color: palette.goldBright, bold: true }, CREST_TOP),
+    h(Text, { color: palette.gold, bold: true }, CREST_BOT),
+    h(Text, { color: palette.muted, marginTop: 1 }, "Autonomous AI Coding Agent CLI · Agentik.my.id"),
+    h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "round",
+        borderColor: palette.border,
+        paddingX: 2,
+        paddingY: 1,
+        marginTop: 1,
+      },
+      h(
+        Text,
+        { color: palette.text },
+        h(Text, { color: palette.cyan, bold: true }, "Ctrl+P "),
+        "Pilih Model   ·   ",
+        h(Text, { color: palette.cyan, bold: true }, "Ctrl+O "),
+        "Pindah Workspace   ·   ",
+        h(Text, { color: palette.cyan, bold: true }, "Ctrl+B "),
+        "Toggle Sidebar"
+      ),
+      h(
+        Text,
+        { color: palette.text },
+        h(Text, { color: palette.cyan, bold: true }, "Ctrl+T "),
+        "Trajectory    ·   ",
+        h(Text, { color: palette.cyan, bold: true }, "Ctrl+Y "),
+        "Salin Jawaban      ·   ",
+        h(Text, { color: palette.cyan, bold: true }, "/help  "),
+        "Daftar Perintah"
+      ),
+      h(
+        Text,
+        { color: palette.muted, marginTop: 1 },
+        "Tips: ketik @namafile untuk lampirkan file · Shift+Drag pilih teks · Shift+Enter / Ctrl+J baris baru"
+      )
+    )
+  );
+}
+
+export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
+  const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
+  const { lines, entryLineOffsets } = isEmpty
+    ? { lines: [], entryLineOffsets: new Map() }
+    : buildTimelineLines(state, contentWidth);
+
+  const effectiveHeight = Math.max(4, viewportHeight);
+  const maxScroll = Math.max(0, lines.length - effectiveHeight);
+  const clampedOffset = Math.min(Math.max(0, state.scrollOffset || 0), maxScroll);
+
+  if (typeof onLayout === "function") {
+    onLayout({ entryLineOffsets, totalContentLines: lines.length, viewportHeight: effectiveHeight, maxScroll });
+  }
+
+  if (isEmpty) {
+    return h(WelcomeScreen, { state, palette });
+  }
+
+  const endIdx = Math.max(0, lines.length - clampedOffset);
+  const startIdx = Math.max(0, endIdx - effectiveHeight);
+  const visible = lines.slice(startIdx, endIdx);
+
+  return h(
+    Box,
+    {
+      flexDirection: "column",
+      flexGrow: 1,
+      paddingX: 1,
+    },
+    ...visible.map((line, idx) =>
+      line.rawAnsi
+        ? h(Text, { key: `ln-${startIdx + idx}` }, line.text)
+        : h(
+            Text,
+            {
+              key: `ln-${startIdx + idx}`,
+              color: palette[line.tone] ?? palette.text,
+              bold: Boolean(line.bold),
+              dimColor: Boolean(line.dimColor),
+            },
+            line.text || " "
+          )
+    ),
+    state.hasUnreadBelow && (state.scrollOffset || 0) > 0
+      ? h(
+          Box,
+          { justifyContent: "center" },
+          h(
+            Text,
+            { color: palette.goldBright, bold: true },
+            "↓ Ada pesan baru · tekan End / Ctrl+↓"
+          )
+        )
+      : null
+  );
+}
