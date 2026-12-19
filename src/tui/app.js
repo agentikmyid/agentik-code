@@ -73,21 +73,7 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel) {
   Object.defineProperty(proxy, "isRaw", {
     get: () => Boolean(realStdin.isRaw),
   });
-  proxy.setRawMode = (mode) => {
-    if (typeof realStdin.setRawMode === "function") {
-      return realStdin.setRawMode(mode);
-    }
-    return proxy;
-  };
-  proxy.ref = () => {
-    if (typeof realStdin.ref === "function") realStdin.ref();
-    return proxy;
-  };
-  proxy.unref = () => {
-    if (typeof realStdin.unref === "function") realStdin.unref();
-    return proxy;
-  };
-
+  let attached = false;
   const onData = (chunk) => {
     const str = pending + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
     pending = "";
@@ -126,9 +112,46 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel) {
     }
   };
 
-  realStdin.on("data", onData);
-  const cleanup = () => {
+  const attach = () => {
+    if (attached) return;
+    attached = true;
+    realStdin.on("data", onData);
+    realStdin.resume?.();
+  };
+  const detach = () => {
+    if (!attached) return;
+    attached = false;
     realStdin.off("data", onData);
+  };
+
+  proxy.setRawMode = (mode) => {
+    if (mode) {
+      // Enable raw mode BEFORE attaching data listener so Windows conhost/cmd.exe
+      // does not start a blocking cooked-mode ReadConsoleW call first.
+      const res = typeof realStdin.setRawMode === "function" ? realStdin.setRawMode(true) : proxy;
+      attach();
+      return res;
+    }
+    detach();
+    if (typeof realStdin.setRawMode === "function") {
+      return realStdin.setRawMode(false);
+    }
+    return proxy;
+  };
+  proxy.ref = () => {
+    if (typeof realStdin.ref === "function") realStdin.ref();
+    return proxy;
+  };
+  proxy.unref = () => {
+    if (typeof realStdin.unref === "function") realStdin.unref();
+    return proxy;
+  };
+
+  if (!realStdin.isTTY) {
+    attach();
+  }
+  const cleanup = () => {
+    detach();
     proxy.end();
   };
   return { stdin: proxy, cleanup };

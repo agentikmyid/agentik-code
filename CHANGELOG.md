@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - 2026-12-20
+
+### Fixed
+- Fixed Windows classic `cmd.exe`/`conhost` stdin raw-mode race in `createMouseFilteringStdin` by deferring the TTY `data` listener until `setRawMode(true)` is enabled by Ink.
+- Fixed streaming Markdown flag in `Timeline` (`state.busy`) and reserved 4 columns for `paddingX` + scrollbar gutter to prevent right-edge text clipping.
+- Improved ANSI state preservation across wrapped lines and cleaned up Markdown bullet (`•`) and code block header (`┌─ <lang>`) rendering in `src/tui/text.js`.
+
 ## [2.0.3] - 2026-12-19
 
 ### Fixed

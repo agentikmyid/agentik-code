@@ -81,13 +81,27 @@ export function buildTimelineLines(state, contentWidth) {
     entryLineOffsets.set(i, lines.length);
 
     if (entry.kind === "user") {
-      lines.push({ text: "▸ YOU", tone: "goldBright", bold: true });
-      if (Array.isArray(entry.attached) && entry.attached.length > 0) {
-        lines.push({ text: `  📎 ${entry.attached.join(", ")}`, tone: "cyan" });
-      }
+      let firstUserLine = true;
       for (const rawLine of String(entry.text || "").split(/\r?\n/)) {
         for (const w of wrapPlainText(rawLine, width - 2)) {
-          lines.push({ text: `  ${w}`, tone: "text" });
+          if (firstUserLine) {
+            lines.push({ prefix: "❯ ", prefixTone: "goldBright", text: w, tone: "text" });
+            firstUserLine = false;
+          } else {
+            lines.push({ text: `  ${w}`, tone: "text" });
+          }
+        }
+      }
+      if (Array.isArray(entry.attached) && entry.attached.length > 0) {
+        if (firstUserLine) {
+          lines.push({
+            prefix: "❯ ",
+            prefixTone: "goldBright",
+            text: `📎 ${entry.attached.join(", ")}`,
+            tone: "cyan",
+          });
+        } else {
+          lines.push({ text: `  📎 ${entry.attached.join(", ")}`, tone: "cyan" });
         }
       }
       lines.push({ text: "", tone: "text" });
@@ -96,11 +110,6 @@ export function buildTimelineLines(state, contentWidth) {
 
     if (entry.kind === "assistant") {
       const modelLabel = entry.model || state.config?.model || "assistant";
-      lines.push({
-        text: `■ ASSISTANT · ${modelLabel}`,
-        tone: "cyan",
-        bold: true,
-      });
       if (verbose && entry.telemetry) {
         const t = entry.telemetry;
         const parts = [];
@@ -134,9 +143,15 @@ export function buildTimelineLines(state, contentWidth) {
       }
 
       if (entry.text) {
-        const mdLines = renderMarkdownLines(entry.text, width - 2);
-        for (const ml of mdLines) {
-          lines.push({ text: `  ${ml}`, rawAnsi: true });
+        const isStreaming = Boolean(entry.streaming || (state.busy && i === timeline.length - 1));
+        const mdLines = renderMarkdownLines(entry.text, width - 2, { streaming: isStreaming });
+        for (let m = 0; m < mdLines.length; m++) {
+          const ml = mdLines[m];
+          if (m === 0) {
+            lines.push({ prefix: "● ", prefixTone: "cyan", text: ml, rawAnsi: true });
+          } else {
+            lines.push({ text: `  ${ml}`, rawAnsi: true });
+          }
         }
       }
       lines.push({ text: "", tone: "text" });
@@ -280,7 +295,8 @@ function WelcomeScreen({ state, palette }) {
 
 export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
-  const textWidth = Math.max(20, contentWidth - 2);
+  // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
+  const textWidth = Math.max(20, contentWidth - 4);
   const { lines, entryLineOffsets } = isEmpty
     ? { lines: [], entryLineOffsets: new Map() }
     : buildTimelineLines(state, textWidth);
@@ -331,8 +347,26 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
       h(
         Box,
         { flexDirection: "column", flexGrow: 1 },
-        ...visible.map((line, idx) =>
-          line.rawAnsi
+        ...visible.map((line, idx) => {
+          if (line.prefix) {
+            return h(
+              Text,
+              { key: `ln-${startIdx + idx}` },
+              h(Text, { color: palette[line.prefixTone] ?? palette.text, bold: true }, line.prefix),
+              line.rawAnsi
+                ? line.text
+                : h(
+                    Text,
+                    {
+                      color: palette[line.tone] ?? palette.text,
+                      bold: Boolean(line.bold),
+                      dimColor: Boolean(line.dimColor),
+                    },
+                    line.text || ""
+                  )
+            );
+          }
+          return line.rawAnsi
             ? h(Text, { key: `ln-${startIdx + idx}` }, line.text)
             : h(
                 Text,
@@ -343,8 +377,8 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
                   dimColor: Boolean(line.dimColor),
                 },
                 line.text || " "
-              )
-        )
+              );
+        })
       ),
       scrollbarChars
         ? h(

@@ -41,8 +41,8 @@ test("TUI text utilities handle ANSI, emoji width, wrapping, and markdown", () =
   const md = renderMarkdownLines("# Judul\n- item **penting** dengan `kode`\n```js\nconst x = 1;\n```", 60);
   const plainMd = md.map(stripAnsi).join("\n");
   assert.match(plainMd, /Judul/);
-  assert.match(plainMd, /■ item penting dengan  kode/);
-  assert.match(plainMd, /┌─ ■ js/);
+  assert.match(plainMd, /• item penting dengan kode/);
+  assert.match(plainMd, /┌─ js/);
   assert.match(plainMd, /const x = 1;/);
 });
 
@@ -231,7 +231,7 @@ test("TUI supports /copy extraction, assistant header, unread banner, full diff 
   assert.match(narrowWelcome, /Sidebar auto-hide \(<104 kol\)/);
   assert.match(narrowWelcome, /Shift\+Enter \/ Ctrl\+J baris baru/);
 
-  // 1.3 Assistant header + 2.2 Unread banner when scrolled up
+  // 1.3 Minimal inline user/assistant markers (❯ / ●) + 2.2 Unread banner when scrolled up
   const scrolledPlain = stripAnsi(
     renderTuiFrame(
       {
@@ -244,7 +244,9 @@ test("TUI supports /copy extraction, assistant header, unread banner, full diff 
       28
     ).frame
   );
-  assert.match(scrolledPlain, /■ ASSISTANT · gemini-4-neon/);
+  assert.match(scrolledPlain, /❯ buat fungsi/);
+  assert.match(scrolledPlain, /● Ini contohnya:/);
+  assert.doesNotMatch(scrolledPlain, /▸ YOU|■ ASSISTANT/);
   assert.match(scrolledPlain, /↓ Ada pesan baru · tekan End \/ Ctrl\+↓/);
 
   // 2.3 Full diff expand in SAFE confirmation mode
@@ -439,6 +441,32 @@ test("TUI mouse wheel filtering proxy, visual scrollbar, and scroll banner work 
 
   assert.deepEqual(wheelEvents, ["up", "down", "up"]);
   assert.equal(forwarded.join(""), "abcdef");
+
+  // On a real TTY stream, data listener must wait until setRawMode(true) is called
+  const ttyRaw = new PassThrough();
+  const order = [];
+  ttyRaw.isTTY = true;
+  ttyRaw.isRaw = false;
+  ttyRaw.setRawMode = (mode) => {
+    order.push(`raw:${mode}`);
+    ttyRaw.isRaw = mode;
+    return ttyRaw;
+  };
+  const origOn = ttyRaw.on.bind(ttyRaw);
+  ttyRaw.on = (ev, fn) => {
+    if (ev === "data") order.push("attach:data");
+    return origOn(ev, fn);
+  };
+  const ttyForwarded = [];
+  const ttyProxy = createMouseFilteringStdin(ttyRaw, () => {});
+  ttyProxy.stdin.on("data", (buf) => ttyForwarded.push(buf.toString("utf8")));
+  assert.deepEqual(order, []);
+  ttyProxy.stdin.setRawMode(true);
+  ttyRaw.write("ok");
+  ttyProxy.stdin.setRawMode(false);
+  ttyProxy.cleanup();
+  assert.deepEqual(order, ["raw:true", "attach:data", "raw:false"]);
+  assert.equal(ttyForwarded.join(""), "ok");
 
   // Visual scrollbar & scroll percentage banner appear when timeline overflows and scrollOffset > 0
   const longTimeline = Array.from({ length: 20 }, (_, i) => ({

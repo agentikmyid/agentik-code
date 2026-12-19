@@ -29,6 +29,8 @@ export function createTheme(mode = detectColorMode()) {
       bold: "",
       dim: "",
       italic: "",
+      underline: "",
+      strikethrough: "",
       goldBright: "",
       gold: "",
       amber: "",
@@ -68,6 +70,8 @@ export function createTheme(mode = detectColorMode()) {
       bold: "\x1b[1m",
       dim: "\x1b[2m",
       italic: "\x1b[3m",
+      underline: "\x1b[4m",
+      strikethrough: "\x1b[9m",
       goldBright: "\x1b[93m",
       gold: "\x1b[33m",
       amber: "\x1b[33m",
@@ -106,6 +110,8 @@ export function createTheme(mode = detectColorMode()) {
     bold: "\x1b[1m",
     dim: "\x1b[2m",
     italic: "\x1b[3m",
+    underline: "\x1b[4m",
+    strikethrough: "\x1b[9m",
 
     // Official Agentik Executive Command Center Palette (agentik_cli.py)
     goldBright: fg(253, 230, 138), // #FDE68A
@@ -297,8 +303,159 @@ export function wrapPlainText(text, maxWidth) {
   return result;
 }
 
+function updateAnsiState(state, seq) {
+  if (!seq) return state;
+  ANSI_RE.lastIndex = 0;
+  let next = state;
+  let m;
+  while ((m = ANSI_RE.exec(seq)) !== null) {
+    const code = m[0];
+    if (code === "\x1b[0m" || code === "\x1b[m") {
+      next = "";
+    } else {
+      next += code;
+    }
+  }
+  return next;
+}
+
 /**
- * Render inline markdown (**bold**, *italic*, `code`, [label](url)) into styled ANSI text.
+ * ANSI-aware word wrapper. Preserves active SGR styles across wrapped lines
+ * and guarantees every returned line has visibleWidth(line) <= maxWidth.
+ */
+export function wrapAnsiText(ansiStr, maxWidth) {
+  const width = Math.max(maxWidth, 4);
+  const raw = expandTabs(String(ansiStr ?? "").replace(/\r\n/g, "\n"));
+  const inputLines = raw.split("\n");
+  const output = [];
+
+  for (const line of inputLines) {
+    // Tokenize into printable cells with attached leading ANSI sequences
+    const cells = [];
+    let pendingAnsi = "";
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === "\x1b") {
+        ANSI_RE.lastIndex = i;
+        const m = ANSI_RE.exec(line);
+        if (m && m.index === i) {
+          pendingAnsi += m[0];
+          i += m[0].length;
+          continue;
+        }
+      }
+      const cp = line.codePointAt(i);
+      const ch = String.fromCodePoint(cp);
+      cells.push({ ch, w: charWidth(ch), preAnsi: pendingAnsi });
+      pendingAnsi = "";
+      i += ch.length;
+    }
+    const trailingAnsi = pendingAnsi;
+
+    if (cells.length === 0) {
+      output.push("");
+      continue;
+    }
+
+    // Group cells into space and non-space tokens
+    const tokens = [];
+    let idx = 0;
+    while (idx < cells.length) {
+      const isSpace = cells[idx].ch === " ";
+      const start = idx;
+      if (isSpace) {
+        idx++;
+      } else {
+        while (idx < cells.length && cells[idx].ch !== " ") idx++;
+      }
+      const slice = cells.slice(start, idx);
+      const tokWidth = slice.reduce((acc, c) => acc + c.w, 0);
+      tokens.push({ isSpace, cells: slice, width: tokWidth });
+    }
+
+    let current = "";
+    let currentWidth = 0;
+    let activeAnsi = "";
+
+    const flushLine = () => {
+      const closed = activeAnsi ? `${current}${theme.reset}` : current;
+      output.push(closed);
+      current = activeAnsi;
+      currentWidth = 0;
+    };
+
+    for (let t = 0; t < tokens.length; t++) {
+      const tok = tokens[t];
+      if (tok.isSpace) {
+        const cell = tok.cells[0];
+        if (currentWidth === 0 && output.length > 0 && t > 0) {
+          // Skip leading break space on wrapped continuation lines, but keep ANSI state
+          activeAnsi = updateAnsiState(activeAnsi, cell.preAnsi);
+          current = activeAnsi;
+          continue;
+        }
+        if (currentWidth + cell.w > width) {
+          activeAnsi = updateAnsiState(activeAnsi, cell.preAnsi);
+          flushLine();
+          continue;
+        }
+        current += cell.preAnsi + cell.ch;
+        activeAnsi = updateAnsiState(activeAnsi, cell.preAnsi);
+        currentWidth += cell.w;
+        continue;
+      }
+
+      if (currentWidth > 0 && currentWidth + tok.width > width) {
+        flushLine();
+      }
+
+      if (tok.width <= width) {
+        for (const c of tok.cells) {
+          current += c.preAnsi + c.ch;
+          activeAnsi = updateAnsiState(activeAnsi, c.preAnsi);
+          currentWidth += c.w;
+        }
+      } else {
+        // Hard-wrap single ultra-long token (e.g. URL/hash) cleanly
+        for (const c of tok.cells) {
+          if (currentWidth + c.w > width && currentWidth > 0) {
+            flushLine();
+          }
+          current += c.preAnsi + c.ch;
+          activeAnsi = updateAnsiState(activeAnsi, c.preAnsi);
+          currentWidth += c.w;
+        }
+      }
+    }
+
+    if (trailingAnsi) {
+      current += trailingAnsi;
+      activeAnsi = updateAnsiState(activeAnsi, trailingAnsi);
+    }
+    const finalLine = activeAnsi ? `${current}${theme.reset}` : current;
+    output.push(finalLine);
+  }
+
+  return output;
+}
+
+function repairStreamingLine(line) {
+  let s = String(line ?? "");
+  // Close unclosed inline backtick
+  const backticks = (s.match(/`/g) || []).length;
+  if (backticks % 2 === 1) s += "`";
+  // Close unclosed **bold**
+  const bolds = (s.match(/\*\*/g) || []).length;
+  if (bolds % 2 === 1) s += "**";
+  // Close unclosed ~~strike~~
+  const strikes = (s.match(/~~/g) || []).length;
+  if (strikes % 2 === 1) s += "~~";
+  return s;
+}
+
+/**
+ * Render inline markdown (**bold**, __bold__, *italic*, _italic_, ~~strike~~, `code`, [label](url))
+ * into styled ANSI text.
  */
 export function renderInlineMarkdown(line, baseColor = theme.silver) {
   let out = "";
@@ -306,11 +463,17 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
   const s = expandTabs(line);
 
   while (i < s.length) {
+    // Escaped markdown characters
+    if (s[i] === "\\" && i + 1 < s.length && "*`_~[]\\".includes(s[i + 1])) {
+      out += s[i + 1];
+      i += 2;
+      continue;
+    }
     if (s[i] === "`") {
       const end = s.indexOf("`", i + 1);
       if (end !== -1) {
         const code = s.slice(i + 1, end);
-        out += `${theme.bgCode}${theme.cyan} ${code} ${theme.reset}${baseColor}`;
+        out += `${theme.bgCode}${theme.cyan}${code}${theme.reset}${baseColor}`;
         i = end + 1;
         continue;
       }
@@ -324,9 +487,9 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
           const url = s.slice(closeBracket + 2, closeParen);
           if (label && url && !label.includes("\n") && !url.includes("\n")) {
             if (label === url) {
-              out += `${theme.cyan}${url}${theme.reset}${baseColor}`;
+              out += `${theme.underline}${theme.cyan}${url}${theme.reset}${baseColor}`;
             } else {
-              out += `${theme.cyan}${label}${theme.reset}${theme.muted} (${url})${theme.reset}${baseColor}`;
+              out += `${theme.underline}${theme.cyan}${label}${theme.reset}${theme.muted} (${url})${theme.reset}${baseColor}`;
             }
             i = closeParen + 1;
             continue;
@@ -334,11 +497,22 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
         }
       }
     }
-    if (s[i] === "*" && s[i + 1] === "*") {
-      const end = s.indexOf("**", i + 2);
-      if (end !== -1) {
-        const boldText = s.slice(i + 2, end);
-        out += `${theme.bold}${theme.platinum}${boldText}${theme.reset}${baseColor}`;
+    if ((s[i] === "*" && s[i + 1] === "*") || (s[i] === "_" && s[i + 1] === "_")) {
+      const marker = s.slice(i, i + 2);
+      const end = s.indexOf(marker, i + 2);
+      if (end > i + 2) {
+        const inner = s.slice(i + 2, end);
+        const styledInner = renderInlineMarkdown(inner, `${theme.bold}${theme.platinum}`);
+        out += `${styledInner}${baseColor}`;
+        i = end + 2;
+        continue;
+      }
+    }
+    if (s[i] === "~" && s[i + 1] === "~") {
+      const end = s.indexOf("~~", i + 2);
+      if (end > i + 2) {
+        const strikeText = s.slice(i + 2, end);
+        out += `${theme.strikethrough}${theme.muted}${strikeText}${theme.reset}${baseColor}`;
         i = end + 2;
         continue;
       }
@@ -352,11 +526,113 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
         continue;
       }
     }
+    if (s[i] === "_" && s[i + 1] !== "_" && s[i + 1] !== " ") {
+      const prev = i > 0 ? s[i - 1] : " ";
+      if (!/[A-Za-z0-9]/.test(prev)) {
+        const end = s.indexOf("_", i + 1);
+        const after = end !== -1 && end + 1 < s.length ? s[end + 1] : " ";
+        if (end > i + 1 && s[end - 1] !== " " && !/[A-Za-z0-9]/.test(after)) {
+          const italicText = s.slice(i + 1, end);
+          out += `${theme.italic}${theme.platinum}${italicText}${theme.reset}${baseColor}`;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
     out += s[i];
     i++;
   }
 
   return `${baseColor}${out}${theme.reset}`;
+}
+
+const CODE_KEYWORDS = new Set([
+  "const", "let", "var", "function", "return", "import", "export", "from", "default",
+  "async", "await", "if", "else", "for", "while", "do", "switch", "case", "break",
+  "continue", "class", "extends", "new", "try", "catch", "finally", "throw", "typeof",
+  "instanceof", "in", "of", "true", "false", "null", "undefined", "void", "this",
+  "interface", "type", "enum", "implements", "public", "private", "readonly",
+  "def", "elif", "pass", "lambda", "with", "as", "yield", "None", "True", "False",
+  "and", "or", "not", "is", "raise", "except", "struct", "fn", "pub", "mut", "impl",
+  "match", "use", "mod", "package", "func", "go", "defer", "chan", "select", "range",
+  "SELECT", "FROM", "WHERE", "INSERT", "INTO", "UPDATE", "DELETE", "CREATE", "TABLE",
+  "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "ORDER", "BY", "LIMIT", "AS",
+  "echo", "cd", "export", "fi", "then", "done", "esac",
+]);
+
+/**
+ * Zero-dependency lightweight syntax highlighter for fenced code blocks.
+ */
+export function highlightCodeLine(line, lang = "") {
+  const s = expandTabs(String(line ?? ""));
+  if (!s) return "";
+  const l = String(lang || "").toLowerCase();
+  const isHashComment = ["py", "python", "sh", "bash", "shell", "zsh", "yaml", "yml", "toml", "ruby", "rb"].includes(l);
+  const isSql = l === "sql";
+  const isJson = l === "json" || l === "jsonc";
+
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    // Line comments
+    if (
+      (s[i] === "/" && s[i + 1] === "/") ||
+      (isHashComment && s[i] === "#") ||
+      (isSql && s[i] === "-" && s[i + 1] === "-")
+    ) {
+      out += `${theme.muted}${theme.italic}${s.slice(i)}${theme.reset}`;
+      break;
+    }
+    // Strings
+    if (s[i] === '"' || s[i] === "'" || s[i] === "`") {
+      const quote = s[i];
+      let j = i + 1;
+      while (j < s.length) {
+        if (s[j] === "\\" && j + 1 < s.length) {
+          j += 2;
+          continue;
+        }
+        if (s[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      const strLit = s.slice(i, j);
+      const restTrimmed = s.slice(j).trimStart();
+      const isJsonKey = isJson && quote === '"' && restTrimmed.startsWith(":");
+      const col = isJsonKey ? theme.cyan : theme.emerald;
+      out += `${col}${strLit}${theme.reset}`;
+      i = j;
+      continue;
+    }
+    // Numbers
+    if (/[0-9]/.test(s[i]) && (i === 0 || !/[A-Za-z0-9_$]/.test(s[i - 1]))) {
+      let j = i;
+      while (j < s.length && /[0-9._xXa-fA-F]/.test(s[j])) j++;
+      out += `${theme.amber}${s.slice(i, j)}${theme.reset}`;
+      i = j;
+      continue;
+    }
+    // Identifiers / keywords
+    if (/[A-Za-z_$]/.test(s[i])) {
+      let j = i;
+      while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      const word = s.slice(i, j);
+      if (CODE_KEYWORDS.has(word)) {
+        out += `${theme.violet}${theme.bold}${word}${theme.reset}`;
+      } else if (s[j] === "(") {
+        out += `${theme.cyan}${word}${theme.reset}`;
+      } else {
+        out += `${theme.platinum}${word}${theme.reset}`;
+      }
+      i = j;
+      continue;
+    }
+    out += `${theme.silver}${s[i]}${theme.reset}`;
+    i++;
+  }
+  return out;
 }
 
 function parseTableCells(row) {
@@ -426,8 +702,8 @@ function renderMarkdownTable(tableLines, maxWidth) {
     }
   }
 
-  const alignCell = (rendered, colWidth, align) => {
-    const clipped = truncateVisible(rendered, colWidth);
+  const alignCellLine = (rendered, colWidth, align) => {
+    const clipped = visibleWidth(rendered) > colWidth ? truncateVisible(rendered, colWidth) : rendered;
     const w = visibleWidth(clipped);
     const pad = Math.max(colWidth - w, 0);
     if (align === "right") return `${" ".repeat(pad)}${clipped}`;
@@ -443,65 +719,88 @@ function renderMarkdownTable(tableLines, maxWidth) {
 
   const renderRow = (cells, isHeader) => {
     const baseColor = isHeader ? `${theme.bold}${theme.goldBright}` : theme.silver;
-    const parts = cells.map((cell, idx) => {
-      const styled = isHeader
-        ? `${baseColor}${expandTabs(cell)}${theme.reset}`
-        : renderInlineMarkdown(cell, theme.silver);
-      return ` ${alignCell(styled, colWidths[idx], alignments[idx] || "left")} `;
+    const wrappedCols = cells.map((cell, idx) => {
+      const styled = renderInlineMarkdown(cell || "", baseColor);
+      return wrapAnsiText(styled, colWidths[idx]);
     });
-    return `${theme.border}│${theme.reset}${parts.join(`${theme.border}│${theme.reset}`)}${theme.border}│${theme.reset}`;
+    const rowHeight = Math.max(1, ...wrappedCols.map((c) => c.length));
+    const rowOut = [];
+    for (let r = 0; r < rowHeight; r++) {
+      const parts = wrappedCols.map((linesCol, idx) => {
+        const seg = linesCol[r] || "";
+        return ` ${alignCellLine(seg, colWidths[idx], alignments[idx] || "left")} `;
+      });
+      rowOut.push(
+        `${theme.border}│${theme.reset}${parts.join(`${theme.border}│${theme.reset}`)}${theme.border}│${theme.reset}`
+      );
+    }
+    return rowOut;
   };
 
-  const out = [makeRule("┌", "┬", "┐"), renderRow(headers, true), makeRule("├", "┼", "┤")];
+  const out = [makeRule("┌", "┬", "┐"), ...renderRow(headers, true), makeRule("├", "┼", "┤")];
   for (const r of bodyRows) {
-    out.push(renderRow(r, false));
+    out.push(...renderRow(r, false));
   }
   out.push(makeRule("└", "┴", "┘"));
   return out;
 }
 
 /**
- * Render markdown text into wrapped ANSI lines fitting within `maxWidth`.
- * Uses crisp Command Center sharp box frames (┌─ ■ lang ──┐).
+ * Render markdown text into ANSI-wrapped lines fitting strictly within `maxWidth`.
+ * Supports ANSI-aware word wrapping, streaming syntax repair, multi-line tables,
+ * heading hierarchy, nested lists, task checkboxes, and lightweight code highlighting.
  */
-export function renderMarkdownLines(text, maxWidth) {
+export function renderMarkdownLines(text, maxWidth, options = {}) {
   const width = Math.max(maxWidth, 12);
+  const streaming = Boolean(options?.streaming);
   const rawLines = expandTabs(String(text ?? "").replace(/\r\n/g, "\n")).split("\n");
   const out = [];
   let inCode = false;
+  let codeLang = "";
+
+  const pushBlankIfNeeded = () => {
+    if (out.length > 0 && out[out.length - 1] !== "") {
+      out.push("");
+    }
+  };
 
   for (let i = 0; i < rawLines.length; i++) {
+    const isLastLine = i === rawLines.length - 1;
     const raw = rawLines[i];
     const fence = raw.match(/^\s*```(\S*)/);
     if (fence) {
       if (!inCode) {
+        pushBlankIfNeeded();
         inCode = true;
-        const codeLang = fence[1] || "code";
-        const label = ` ■ ${codeLang} `;
+        codeLang = fence[1] || "code";
+        const label = ` ${codeLang} `;
         const barLen = Math.max(width - visibleWidth(label) - 2, 2);
         out.push(
           `${theme.border}┌─${theme.bold}${theme.gold}${label}${theme.reset}${theme.border}${"─".repeat(barLen)}${theme.reset}`
         );
       } else {
         inCode = false;
+        codeLang = "";
         out.push(`${theme.border}└${"─".repeat(Math.max(width - 1, 2))}${theme.reset}`);
       }
       continue;
     }
 
     if (inCode) {
-      const wrapped = wrapPlainText(raw, Math.max(width - 4, 8));
+      const highlighted = highlightCodeLine(raw, codeLang);
+      const wrapped = wrapAnsiText(highlighted, Math.max(width - 2, 8));
       for (const wl of wrapped) {
-        out.push(
-          `${theme.border}│ ${theme.bgCode}${theme.platinum}${padVisible(wl, Math.max(width - 3, 6), theme.bgCode)}${theme.reset}`
-        );
+        out.push(`${theme.border}│${theme.reset} ${wl}`);
       }
       continue;
     }
 
+    const effectiveRaw = streaming && isLastLine ? repairStreamingLine(raw) : raw;
+
     // Markdown table block
-    if (raw.includes("|") && i + 1 < rawLines.length && isTableSeparatorRow(rawLines[i + 1])) {
-      const tableLines = [raw, rawLines[i + 1]];
+    if (effectiveRaw.includes("|") && i + 1 < rawLines.length && isTableSeparatorRow(rawLines[i + 1])) {
+      pushBlankIfNeeded();
+      const tableLines = [effectiveRaw, rawLines[i + 1]];
       let j = i + 2;
       while (j < rawLines.length && rawLines[j].trim() !== "" && rawLines[j].includes("|")) {
         tableLines.push(rawLines[j]);
@@ -513,62 +812,96 @@ export function renderMarkdownLines(text, maxWidth) {
     }
 
     // Horizontal rule (---, ***, ___)
-    if (/^\s*(?:[-*_]\s*){3,}$/.test(raw)) {
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(effectiveRaw)) {
       out.push(`${theme.border}${"─".repeat(width)}${theme.reset}`);
       continue;
     }
 
     // Blockquote (> text)
-    const quote = raw.match(/^\s*>\s?(.*)$/);
+    const quote = effectiveRaw.match(/^\s*>\s?(.*)$/);
     if (quote) {
-      const wrapped = wrapPlainText(quote[1], Math.max(width - 3, 8));
+      const styledQuote = renderInlineMarkdown(quote[1], `${theme.italic}${theme.muted}`);
+      const wrapped = wrapAnsiText(styledQuote, Math.max(width - 2, 8));
       for (const wl of wrapped) {
-        out.push(`${theme.borderGold}│${theme.reset} ${theme.italic}${renderInlineMarkdown(wl, theme.muted)}`);
+        out.push(`${theme.borderGold}│${theme.reset} ${wl}`);
       }
       continue;
     }
 
-    const heading = raw.match(/^(#{1,6})\s+(.*)$/);
+    // Headings (#, ##, ###, ...)
+    const heading = effectiveRaw.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
-      const wrapped = wrapPlainText(heading[2], width);
+      pushBlankIfNeeded();
+      const level = heading[1].length;
+      const hColor =
+        level === 1
+          ? `${theme.bold}${theme.goldBright}`
+          : level === 2
+            ? `${theme.bold}${theme.gold}`
+            : level === 3
+              ? `${theme.bold}${theme.cyan}`
+              : `${theme.bold}${theme.platinum}`;
+      const styledHeading = renderInlineMarkdown(heading[2], hColor);
+      const wrapped = wrapAnsiText(styledHeading, width);
+      let maxW = 0;
       for (const wl of wrapped) {
-        out.push(`${theme.bold}${theme.goldBright}${wl}${theme.reset}`);
+        maxW = Math.max(maxW, visibleWidth(wl));
+        out.push(wl);
+      }
+      if (level === 1 && maxW > 0) {
+        out.push(`${theme.borderGold}${"─".repeat(Math.min(width, maxW))}${theme.reset}`);
       }
       continue;
     }
 
-    const bullet = raw.match(/^(\s*)[-*]\s+(.*)$/);
+    // Task list & unordered bullets (-, *, +)
+    const bullet = effectiveRaw.match(/^(\s*)[-*+]\s+(.*)$/);
     if (bullet) {
-      const indent = " ".repeat(Math.min(bullet[1].length, 4));
-      const wrapped = wrapPlainText(bullet[2], Math.max(width - indent.length - 2, 8));
+      const depth = Math.min(Math.floor(bullet[1].length / 2), 2);
+      const indent = "  ".repeat(depth);
+      let body = bullet[2];
+      let marker = depth === 0 ? `${theme.gold}•${theme.reset} ` : depth === 1 ? `${theme.cyan}◦${theme.reset} ` : `${theme.muted}▪${theme.reset} `;
+      const taskMatch = body.match(/^\[([ xX])\]\s+(.*)$/);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === "x";
+        marker = checked ? `${theme.emerald}✓${theme.reset} ` : `${theme.muted}☐${theme.reset} `;
+        body = taskMatch[2];
+      }
+      const styled = renderInlineMarkdown(body, theme.silver);
+      const wrapped = wrapAnsiText(styled, Math.max(width - indent.length - 2, 8));
       wrapped.forEach((wl, idx) => {
-        const prefix = idx === 0 ? `${indent}${theme.gold}■${theme.reset} ` : `${indent}  `;
-        out.push(`${prefix}${renderInlineMarkdown(wl)}`);
+        const prefix = idx === 0 ? `${indent}${marker}` : `${indent}  `;
+        out.push(`${prefix}${wl}`);
       });
       continue;
     }
 
-    const numbered = raw.match(/^(\s*)(\d+\.)\s+(.*)$/);
+    // Numbered list (1., 2., ...)
+    const numbered = effectiveRaw.match(/^(\s*)(\d+\.)\s+(.*)$/);
     if (numbered) {
-      const indent = " ".repeat(Math.min(numbered[1].length, 4));
+      const depth = Math.min(Math.floor(numbered[1].length / 2), 2);
+      const indent = "  ".repeat(depth);
       const numLabel = numbered[2];
       const hangPad = " ".repeat(numLabel.length + 1);
-      const wrapped = wrapPlainText(numbered[3], Math.max(width - indent.length - numLabel.length - 1, 8));
+      const styled = renderInlineMarkdown(numbered[3], theme.silver);
+      const wrapped = wrapAnsiText(styled, Math.max(width - indent.length - numLabel.length - 1, 8));
       wrapped.forEach((wl, idx) => {
         const prefix = idx === 0 ? `${indent}${theme.gold}${numLabel}${theme.reset} ` : `${indent}${hangPad}`;
-        out.push(`${prefix}${renderInlineMarkdown(wl)}`);
+        out.push(`${prefix}${wl}`);
       });
       continue;
     }
 
-    if (raw.trim() === "") {
-      out.push("");
+    // Collapse consecutive blank lines
+    if (effectiveRaw.trim() === "") {
+      pushBlankIfNeeded();
       continue;
     }
 
-    const wrapped = wrapPlainText(raw, width);
+    const styledPara = renderInlineMarkdown(effectiveRaw, theme.silver);
+    const wrapped = wrapAnsiText(styledPara, width);
     for (const wl of wrapped) {
-      out.push(renderInlineMarkdown(wl));
+      out.push(wl);
     }
   }
 
