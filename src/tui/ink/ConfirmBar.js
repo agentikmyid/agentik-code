@@ -10,25 +10,29 @@ export function ConfirmBar({ pendingConfirm, palette }) {
   const selectedIdx = (pendingConfirm.selectedIdx ?? 0) % options.length;
   const activeOpt = options[selectedIdx];
   const toolTitle = String(pendingConfirm.toolName || "TOOL").toUpperCase();
+  const cleanSummary = String(pendingConfirm.summary || pendingConfirm.toolName || "")
+    .replace(/\s+/g, " ")
+    .trim();
 
   return h(
     Box,
     {
       flexDirection: "column",
+      flexShrink: 0,
       borderStyle: "round",
       borderColor: palette.goldBright,
       paddingX: 1,
       width: "100%",
     },
     h(
-      Box,
-      { flexDirection: "row" },
+      Text,
+      { wrap: "truncate-end" },
       h(Text, { color: palette.goldBright, bold: true }, `■ KONFIRMASI: ${toolTitle}`),
-      h(Text, { color: palette.muted }, ` — ${pendingConfirm.summary || pendingConfirm.toolName}`)
+      h(Text, { color: palette.muted }, ` — ${cleanSummary}`)
     ),
     h(
       Box,
-      { flexDirection: "row", flexWrap: "wrap", gap: 2, marginTop: 0 },
+      { flexDirection: "row", flexWrap: "wrap", columnGap: 1, marginTop: 0 },
       ...options.map((opt, idx) => {
         const isSel = idx === selectedIdx;
         const color =
@@ -42,21 +46,25 @@ export function ConfirmBar({ pendingConfirm, palette }) {
                   ? palette.cyan
                   : palette.muted;
         return h(
-          Text,
-          {
-            key: opt.action,
-            color: isSel ? palette.goldBright : color,
-            bold: isSel,
-            inverse: isSel,
-          },
-          isSel ? ` » ${opt.label} ` : ` ${opt.label} `
+          Box,
+          { key: opt.action, flexShrink: 0 },
+          h(
+            Text,
+            {
+              color: isSel ? palette.goldBright : color,
+              bold: isSel,
+              inverse: isSel,
+              wrap: "truncate-end",
+            },
+            isSel ? ` » ${opt.label} ` : ` ${opt.label} `
+          )
         );
       })
     ),
     activeOpt
       ? h(
           Text,
-          { color: palette.muted, dimColor: true },
+          { color: palette.muted, dimColor: true, wrap: "truncate-end" },
           `${activeOpt.desc} · ←/→/Tab pilih · Enter konfirmasi`
         )
       : null

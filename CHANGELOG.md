@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-19
+
+### Fixed
+- Fixed `ConfirmBar` layout overflow on narrow terminals by collapsing multi-line tool summaries into a single `truncate-end` header line and locking confirmation pills with `flexShrink: 0`.
+- Fixed TUI viewport height calculation while `ConfirmBar` is active and kept mouse wheel scrolling enabled during tool confirmation.
+- Wrapped long/multi-line tool labels in `Timeline` and prevented `Header` badge overlap on 80-column terminals.
+
 ## [2.0.2] - 2026-12-19
 
 ### Added

@@ -479,4 +479,54 @@ test("TUI mouse wheel filtering proxy, visual scrollbar, and scroll banner work 
   const plain = stripAnsi(rendered.frame);
   assert.match(plain, /┃/);
   assert.match(plain, /↕ Scroll \d+%/);
+
+  // ConfirmBar & Header stay single-line and unbroken on narrow 80-col terminals with multi-line summaries
+  const confirmRendered = renderTuiFrame(
+    {
+      workspaceName: "demo",
+      gitBranch: "main",
+      workspaceFiles: [],
+      gitChangedFiles: [],
+      undoCount: 0,
+      sidebarOpen: true,
+      config: { model: "gemini-4-neon", autoApprove: false, showThinking: true, verbose: false },
+      usageTotals: { prompt: 100, completion: 50, total: 150 },
+      timeline: [
+        {
+          kind: "tool",
+          id: "t1",
+          name: "run_command",
+          status: "confirm",
+          summary: "npm install express cors dotenv helmet\n&& node server.js --port=3000",
+        },
+      ],
+      input: "",
+      cursor: 0,
+      scrollOffset: 0,
+      hasUnreadBelow: false,
+      busy: true,
+      busyStartedAt: Date.now(),
+      statusText: "Menunggu izin",
+      spinnerFrame: 0,
+      modal: null,
+      modalIdx: 0,
+      sessionList: [],
+      slashIdx: 0,
+      fileIdx: 0,
+      pendingConfirm: {
+        toolId: "t1",
+        toolName: "run_command",
+        summary: "npm install express cors dotenv helmet\n&& node server.js --port=3000",
+        selectedIdx: 0,
+        showFullDiff: false,
+      },
+      toast: "",
+    },
+    80,
+    24
+  );
+  const confirmPlain = stripAnsi(confirmRendered.frame);
+  assert.match(confirmPlain, /■ KONFIRMASI: RUN_COMMAND — /);
+  assert.match(confirmPlain, /» \[Y\] IZINKAN/);
+  assert.match(confirmPlain, /Sidebar auto-hide \(<104 kol\) │ SAFE/);
 });

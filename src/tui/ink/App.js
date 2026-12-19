@@ -68,7 +68,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const sidebarWidth = showSidebar ? 34 : 0;
   const contentWidth = Math.max(36, cols - sidebarWidth - 4);
   const inputLines = Math.max(1, String(state.input || "").split("\n").length);
-  const confirmHeight = state.pendingConfirm ? 5 : 0;
+  const confirmHeight = state.pendingConfirm ? (cols < 96 ? 6 : 5) : 0;
   const slashPopupCount = !state.modal && !state.pendingConfirm ? getSlashSuggestions(state.input).slice(0, 6).length : 0;
   const filePopupCount =
     !state.modal && !state.pendingConfirm && slashPopupCount === 0
@@ -77,7 +77,8 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
   const headerHeight = 3;
   const inputBoxHeight = Math.min(inputLines, 6) + 3;
-  const viewportHeight = Math.max(5, rows - headerHeight - inputBoxHeight - confirmHeight - popupHeight - 2);
+  const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
+  const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
   return h(
     Box,
@@ -869,7 +870,7 @@ export function AgentikTuiApp({
     if (!mouseEmitter || typeof mouseEmitter.on !== "function") return undefined;
     const onWheel = (direction) => {
       const st = stateRef.current;
-      if (st.modal || st.pendingConfirm) return;
+      if (st.modal) return;
       const maxScroll = layoutRef.current.maxScroll || 0;
       if (direction === "up") {
         st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);

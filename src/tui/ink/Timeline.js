@@ -161,19 +161,23 @@ export function buildTimelineLines(state, contentWidth) {
       }
 
       const dur = typeof entry.durationMs === "number" ? ` (${entry.durationMs} ms)` : "";
-      const label = entry.summary || entry.name || "tool";
+      const label = String(entry.summary || entry.name || "tool").replace(/\s+/g, " ").trim();
       const isCompleted = entry.status === "ok" || entry.status === "declined" || entry.status === "aborted";
 
       if (collapsed && isCompleted) {
-        lines.push({
-          text: `${icon} ${label}${dur} · ringkas`,
-          tone,
-          dimColor: true,
-        });
+        for (const w of wrapPlainText(`${icon} ${label}${dur} · ringkas`, width)) {
+          lines.push({
+            text: w,
+            tone,
+            dimColor: true,
+          });
+        }
         continue;
       }
 
-      lines.push({ text: `${icon} ${label}${dur}`, tone, bold: true });
+      for (const w of wrapPlainText(`${icon} ${label}${dur}`, width)) {
+        lines.push({ text: w, tone, bold: true });
+      }
 
       const showFullDiff =
         Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
