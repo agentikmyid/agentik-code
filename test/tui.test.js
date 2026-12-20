@@ -361,7 +361,7 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
 
   const wideResult = renderTuiFrame(baseState, 120, 34);
   const widePlain = stripAnsi(wideResult.frame);
-  assert.match(widePlain, /673\.0k \(↑661\.0k ↓12\.0k\)/);
+  assert.match(widePlain, /673\.0k \(in 661\.0k out 12\.0k\)/);
   assert.match(widePlain, /Ctx\s+[█░]+\s+5%/);
   assert.doesNotMatch(widePlain, /Ctx\s+[█░]+\s+100%/);
   assert.match(widePlain, /■ TRAJECTORY \(4 · Ctrl\+T\)/);

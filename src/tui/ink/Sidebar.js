@@ -96,7 +96,7 @@ function SidebarBase({ state, palette }) {
       h(
         Text,
         { color: palette.text, wrap: "truncate-end" },
-        `${formatTokens(usage.total)} (↑${formatTokens(usage.prompt)} ↓${formatTokens(usage.completion)})`
+        `${formatTokens(usage.total)} (in ${formatTokens(usage.prompt)} out ${formatTokens(usage.completion)})`
       ),
       h(
         Box,
