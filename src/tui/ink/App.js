@@ -195,6 +195,8 @@ export function AgentikTuiApp({
 
   const activeControllerRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const streamBumpTimerRef = useRef(null);
+  const lastBumpAtRef = useRef(0);
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
   const layoutRef = useRef({ entryLineOffsets: new Map(), totalContentLines: 0, viewportHeight: 1, maxScroll: 0 });
@@ -263,12 +265,34 @@ export function AgentikTuiApp({
     };
   }
 
+  const STREAM_BUMP_INTERVAL_MS = 140;
   const [, setTick] = useState(0);
   const bump = useCallback(() => {
+    if (streamBumpTimerRef.current) {
+      clearTimeout(streamBumpTimerRef.current);
+      streamBumpTimerRef.current = null;
+    }
     if (!cleanedUpRef.current) {
+      lastBumpAtRef.current = Date.now();
       setTick((t) => (t + 1) % 1_000_000);
     }
   }, []);
+
+  const bumpStream = useCallback(() => {
+    if (cleanedUpRef.current) return;
+    const elapsed = Date.now() - lastBumpAtRef.current;
+    if (elapsed >= STREAM_BUMP_INTERVAL_MS) {
+      bump();
+      return;
+    }
+    if (!streamBumpTimerRef.current) {
+      streamBumpTimerRef.current = setTimeout(() => {
+        streamBumpTimerRef.current = null;
+        bump();
+      }, Math.max(16, STREAM_BUMP_INTERVAL_MS - elapsed));
+      streamBumpTimerRef.current.unref?.();
+    }
+  }, [bump]);
 
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
@@ -291,6 +315,8 @@ export function AgentikTuiApp({
       if (cleanedUpRef.current) return;
       cleanedUpRef.current = true;
       clearTimeout(toastTimerRef.current);
+      clearTimeout(streamBumpTimerRef.current);
+      streamBumpTimerRef.current = null;
       if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
         activeControllerRef.current.abort();
       }
@@ -311,6 +337,8 @@ export function AgentikTuiApp({
       tick++;
       if (!revealing && tick % 3 !== 0) return;
       st.spinnerFrame = (st.spinnerFrame + 1) % 1000;
+      // Skip redundant render if streaming already refreshed recently
+      if (!revealing && Date.now() - lastBumpAtRef.current < STREAM_BUMP_INTERVAL_MS) return;
       bump();
     }, 140);
     timer.unref?.();
@@ -328,6 +356,8 @@ export function AgentikTuiApp({
       .catch(() => {});
     return () => {
       clearTimeout(toastTimerRef.current);
+      clearTimeout(streamBumpTimerRef.current);
+      streamBumpTimerRef.current = null;
     };
   }, [showToast]);
 
@@ -918,6 +948,7 @@ export function AgentikTuiApp({
           signal: activeControllerRef.current.signal,
           io: { log: () => {}, error: () => {}, write: () => {} },
           onEvent: (ev) => {
+            let isHighFreqDelta = false;
             switch (ev.type) {
               case "step_start":
                 st.currentStep = ev.step || (st.currentStep || 0) + 1;
@@ -940,6 +971,7 @@ export function AgentikTuiApp({
                 st.statusText = `Koneksi/limit (${ev.reason}), coba ulang ${ev.attempt}/${ev.maxRetries}...`;
                 break;
               case "reasoning_delta":
+                isHighFreqDelta = true;
                 if (currentAssistant) {
                   if (!st.timeline.includes(currentAssistant)) st.timeline.push(currentAssistant);
                   currentAssistant.reasoning += ev.chunk;
@@ -948,6 +980,7 @@ export function AgentikTuiApp({
                 }
                 break;
               case "text_delta":
+                isHighFreqDelta = true;
                 if (currentAssistant) {
                   if (!st.timeline.includes(currentAssistant)) st.timeline.push(currentAssistant);
                   currentAssistant.text += ev.chunk;
@@ -956,23 +989,38 @@ export function AgentikTuiApp({
                 }
                 break;
               case "tool_call_delta": {
+                isHighFreqDelta = true;
                 if (!Array.isArray(st.streamingTools)) st.streamingTools = [];
-                const existing = st.streamingTools.find((t) => t.index === ev.index);
-                if (existing) {
-                  if (ev.id) existing.id = ev.id;
-                  if (ev.name) existing.name = ev.name;
-                  existing.rawArgs = ev.argumentsSoFar ?? existing.rawArgs;
+                let targetTool = st.streamingTools.find((t) => t.index === ev.index);
+                if (targetTool) {
+                  if (ev.id) targetTool.id = ev.id;
+                  if (ev.name) targetTool.name = ev.name;
+                  targetTool.rawArgs = ev.argumentsSoFar ?? targetTool.rawArgs;
                 } else {
-                  st.streamingTools.push({
+                  targetTool = {
                     index: ev.index,
                     id: ev.id,
                     name: ev.name || "tool",
                     rawArgs: ev.argumentsSoFar || "",
+                    cachedPath: "",
                     startedAt: Date.now(),
-                  });
+                  };
+                  st.streamingTools.push(targetTool);
                 }
-                const tName = ev.name || existing?.name || "tool";
-                const tPath = extractPartialJsonString(ev.argumentsSoFar || "", "path")?.value || "";
+                const tName = ev.name || targetTool.name || "tool";
+                if (!targetTool.cachedPath && ev.argumentsSoFar) {
+                  const parsedPath = extractPartialJsonString(ev.argumentsSoFar, "path");
+                  if (parsedPath?.complete && parsedPath.value) {
+                    targetTool.cachedPath = parsedPath.value;
+                  } else if (parsedPath?.value) {
+                    targetTool.cachedPath = "";
+                  }
+                }
+                const tPath =
+                  targetTool.cachedPath ||
+                  (ev.argumentsSoFar && ev.argumentsSoFar.length < 256
+                    ? extractPartialJsonString(ev.argumentsSoFar, "path")?.value || ""
+                    : "");
                 if (tName === "write_file") {
                   st.statusText = tPath ? `Menulis kode ${tPath}...` : "Menulis kode...";
                 } else if (tName === "edit_file") {
@@ -1027,6 +1075,7 @@ export function AgentikTuiApp({
                 break;
               }
               case "tool_output_delta": {
+                isHighFreqDelta = true;
                 const entry = toolEntries.get(ev.id);
                 if (entry) {
                   const next = (entry.liveOutput || "") + String(ev.chunk || "");
@@ -1067,7 +1116,11 @@ export function AgentikTuiApp({
                 pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
                 break;
             }
-            bump();
+            if (isHighFreqDelta) {
+              bumpStream();
+            } else {
+              bump();
+            }
           },
         });
       } catch (err) {
@@ -1124,7 +1177,7 @@ export function AgentikTuiApp({
         }
       }
     },
-    [bump, config, confirmAction, handleSlashCommand, pushSystem, showToast, usageTotals]
+    [bump, bumpStream, config, confirmAction, handleSlashCommand, pushSystem, showToast, usageTotals]
   );
 
   const handleSigintKey = useCallback(() => {

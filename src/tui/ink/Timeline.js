@@ -885,7 +885,15 @@ function styleAnsiSpan(text, colorVal, bold, dimColor, colorMode) {
   return open ? `${open}${str}\x1b[0m` : str;
 }
 
+const renderedAnsiLineCache = new WeakMap();
+
 function renderTimelineLineAnsi(line, palette) {
+  if (line && typeof line === "object") {
+    const cached = renderedAnsiLineCache.get(line);
+    if (cached && cached.palette === palette) {
+      return cached.ansi;
+    }
+  }
   const mode = palette?.mode || "truecolor";
   const renderSegments = (segments) =>
     segments
@@ -899,6 +907,7 @@ function renderTimelineLineAnsi(line, palette) {
         )
       )
       .join("");
+  let ansi;
   if (line.prefix) {
     const prefixStr = styleAnsiSpan(line.prefix, palette[line.prefixTone] ?? palette.text, true, false, mode);
     const bodyStr =
@@ -907,17 +916,19 @@ function renderTimelineLineAnsi(line, palette) {
         : line.rawAnsi
           ? String(line.text || "")
           : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
-    return `${prefixStr}${bodyStr}`;
+    ansi = `${prefixStr}${bodyStr}`;
+  } else if (Array.isArray(line.segments) && line.segments.length > 0) {
+    ansi = renderSegments(line.segments);
+  } else if (line.rawAnsi) {
+    ansi = String(line.text || " ");
+  } else {
+    const raw = line.text || " ";
+    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
   }
-  if (Array.isArray(line.segments) && line.segments.length > 0) {
-    return renderSegments(line.segments);
+  if (line && typeof line === "object") {
+    renderedAnsiLineCache.set(line, { palette, ansi });
   }
-  if (line.rawAnsi) {
-    return String(line.text || " ");
-  }
-  const raw = line.text || " ";
-  if (raw === " ") return " ";
-  return styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
+  return ansi;
 }
 
 export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
@@ -981,8 +992,8 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
       { flexDirection: "row", flexGrow: 1 },
       h(
         Box,
-        { flexDirection: "column", flexGrow: 1 },
-        h(Text, { wrap: "truncate-end" }, timelineText)
+        { flexDirection: "column", flexGrow: 1, overflowX: "hidden" },
+        h(Text, { wrap: "none" }, timelineText)
       ),
       scrollbarText
         ? h(
