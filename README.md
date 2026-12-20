@@ -1,35 +1,39 @@
-# ⚡ Agentik Code (`agentikcode`)
+# Agentik Code (`agentikcode`)
 
-[![Website](https://img.shields.io/badge/Gateway-agentik.my.id-0070f3?style=flat-square&logo=cloudflare&logoColor=white)](https://agentik.my.id)
-[![Models](https://img.shields.io/badge/Models-Gemini%204%20%7C%20DeepSeek%20V4.1%20%7C%20GLM%205.3-00A67E?style=flat-square)](https://agentik.my.id/models)
-[![Payment](https://img.shields.io/badge/Pembayaran-QRIS%20Mulai%20Rp10K-E31E24?style=flat-square)](https://agentik.my.id/dashboard)
-[![Node](https://img.shields.io/badge/Node.js-%3E%3D18%20Zero--Deps-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[[https://img.shields.io/npm/v/agentikcode?style=flat-square&color=10B981&label=npm]](https://www.npmjs.com/package/agentikcode)
+[[https://img.shields.io/github/actions/workflow/status/agentikmyid/agentik-code/ci.yml?style=flat-square&label=CI]](https://github.com/agentikmyid/agentik-code/actions/workflows/ci.yml)
+[[https://img.shields.io/badge/Gateway-agentik.my.id-6366F1?style=flat-square&logo=cloudflare&logoColor=white]](https://agentik.my.id)
+[[https://img.shields.io/badge/Models-Gemini%204%20%7C%20DeepSeek%20V4.1%20%7C%20GLM%205.3-10B981?style=flat-square]](https://agentik.my.id/models)
+[[https://img.shields.io/badge/QRIS-Mulai%20Rp5K-E31E24?style=flat-square]](https://agentik.my.id/dashboard)
+[[https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=node.js&logoColor=white]](package.json)
+[[https://img.shields.io/badge/License-MIT-blue?style=flat-square]](LICENSE)
 
-**Autonomous AI Coding Agent CLI** berbasis terminal (alternatif ringan mirip Claude Code / OpenCode) yang langsung terhubung ke **[Agentik.my.id](https://agentik.my.id)** — bayar prabayar pakai **QRIS mulai Rp 10.000** tanpa kartu kredit USD.
+**Autonomous AI Coding Agent CLI** berbasis terminal (alternatif ringan mirip Claude Code / OpenCode) yang langsung terhubung ke **[Agentik.my.id](https://agentik.my.id)** — bayar prabayar pakai **QRIS mulai Rp 5.000** tanpa kartu kredit USD.
 
-*Zero-dependency Node.js 18+ terminal coding agent with multi-step tool calling, SSE streaming, safe diff confirmation, and instant model switching across Gemini 4, DeepSeek V4.1, and GLM 5.3.*
-
----
-
-## ✨ Kenapa Pakai Agentik Code?
-
-Dirancang untuk **pemula sampai profesional** (*Progressive Disclosure* — ramah di permukaan, dalam & cepat untuk workflow serius):
-
-- **Full-Screen TUI Bergaya OpenCode + Sidebar Kanan:** Begitu menjalankan `acode`, terminal berubah menjadi aplikasi coding agent khusus bernuansa **Obsidian + Champagne Gold** lengkap dengan sidebar real-time (model, token, context bar, file termodifikasi `git status`, dan status `/undo`), Markdown rendering, dan mouse-wheel / `PgUp`/`PgDn` scroll.
-- **Ramah Pemula Sejak Detik Pertama:** Belum punya config? Jalankan `acode` langsung masuk **Onboarding Wizard 30 detik**, pesan error berbahasa Indonesia dengan solusi jelas, mode `SAFE` dengan pilihan navigasi panah (`↑/↓` + `Enter` atau shortcut `Y/N/A/Esc`), serta **`/undo`** untuk membatalkan edit file terakhir tanpa harus paham Git.
-- **Workflow Profesional Cepat:**
-  - **`@file` Mention + Autocomplete:** Ketik `@src/...` untuk langsung melampirkan konteks file ke prompt.
-  - **Pindah Workspace On-the-Fly (`Ctrl+O` / `/cd` / `-C`):** Jelajahi folder atau lompat ke recent workspace tanpa keluar sesi.
-  - **Model Picker Interaktif (`Ctrl+P` / `/model`):** Ganti seketika antara 8 model AI (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) lengkap dengan dukungan streaming `reasoning_content`.
-  - **Sesi Persistent & Hemat Token:** Auto-save sesi (`/sessions`, `--resume`), riwayat panah `↑/↓` tersimpan, `/compact`, `/verbose`, auto-retry 429/5xx, dan **pipe stdin** di one-shot mode (`git diff | acode -p "review diff ini"`).
-- **Zero Dependencies & Windows-First Reliability:** Cukup Node.js 18+ tanpa install ratusan paket; CRLF-safe `edit_file`, proteksi symlink & path traversal, non-blocking `run_command` dengan `Ctrl+C` turn-abort, dan otomatis membaca `AGENTS.md` / `CLAUDE.md`.
+*Lightweight Node.js 22+ terminal coding agent (Ink v8 + React 19, pure ESM without build step) with parallel read tools, SSE streaming, safe diff confirmation, external image attachments, trajectory inspection, and instant model switching across Gemini 4, DeepSeek V4.1, and GLM 5.3.*
 
 ---
 
-## 🚀 Instalasi & Quickstart
+## Fitur Utama
 
-### 1. Install Global via npm (Paling Cepat)
+Dirancang untuk **pemula sampai profesional** (*Progressive Disclosure* — langsung jalan tanpa konfigurasi rumit, lengkap untuk workflow serius):
+
+- **Full-Screen TUI (Ink v8 + React 19):** Tampilan **Obsidian Dark (`#08090A`)** dengan sidebar real-time (model aktif, token `in`/`out`, context gauge, `git status`, status `/undo`, dan mini-trajectory), Markdown rendering, mouse wheel + draggable scrollbar (`/mouse`), serta throttle render streaming `140 ms` + ANSI line caching agar CPU tetap rendah saat streaming panjang.
+- **Ramah Pemula & Aman Secara Default:** Belum punya config? Jalankan `acode` untuk masuk **Onboarding Wizard 30 detik**, pesan error berbahasa Indonesia dengan solusi jelas, mode `SAFE` granular dengan preview diff penuh (`[D]`) & badge diff berwarna (`+added` / `-removed`), serta **`/undo`** untuk membatalkan edit file terakhir tanpa harus paham Git.
+- **Workflow Coding Profesional:**
+  - **`@file` Mention & Lampiran Gambar:** Ketik `@src/...` untuk autocomplete file proyek, atau lampirkan screenshot/gambar dari luar workspace via `@path`, drag-and-drop, atau `/attach`.
+  - **Eksekusi Cepat & Terstruktur:** Parallel read-only tools (`read_file`, `search_files`, `list_files`), filter `.gitignore` otomatis, `post_edit` hooks, batas default **50 langkah** (`--max-steps`), auto-compact riwayat panjang, dan auto-retry 429/5xx.
+  - **Observabilitas & Navigasi:** Fase thinking kontekstual, live preview kode saat tool-call berjalan, **Trajectory Inspector** (`Ctrl+T`), salin jawaban/kode ke clipboard (`/copy` / `Ctrl+Y`), dan `/collapse` (`Ctrl+E`).
+  - **Sesi Persistent & Workspace Switcher:** Auto-save sesi, kotak resume cepat di Welcome Screen (`Ctrl+R`), kelola/hapus sesi (`/sessions`), pindah folder on-the-fly (`Ctrl+O` / `/cd` / `-C`), dan **pipe stdin** di one-shot mode (`git diff | acode -p "review diff ini"`).
+- **Auto-Update & Windows-First Reliability:** Perintah `acode update` dengan detail tarball/shasum transparan & startup auto-update opsional; CRLF-safe `edit_file`, proteksi symlink & path traversal, non-blocking `run_command` dengan `Ctrl+C` turn-abort, dan otomatis membaca `AGENTS.md` / `CLAUDE.md`.
+
+---
+
+## Instalasi & Quickstart
+
+**Prasyarat:** Node.js `>=22.0.0` (hanya 2 runtime dependency ringan: `ink` v8 & `react` v19, pure JavaScript ESM tanpa langkah compile).
+
+### 1. Install Global via npm
 ```bash
 npm install -g agentikcode
 ```
@@ -39,21 +43,21 @@ npx agentikcode
 ```
 Setelah terpasang, perintah **`agentikcode`** dan **`acode`** bisa dipanggil dari folder project mana saja.
 
-*(Untuk kontributor / development dari source: `git clone https://github.com/agentikmyid/agentik-code.git && cd agentik-code && npm link`.)*
+*(Untuk development dari source: `git clone https://github.com/agentikmyid/agentik-code.git && cd agentik-code && npm install && npm link`.)*
 
 ### 2. Mulai Coding (Auto Onboarding Wizard)
-Cukup jalankan di folder project kamu:
+Jalankan di folder project kamu:
 ```bash
 cd /path/ke/project-kamu
-agentikcode
+acode
 ```
-Jika belum punya API Key, **Agentik Code** otomatis membuka **Setup Wizard 30 detik** (buat API Key prabayar QRIS mulai Rp 10.000 di **[Client Portal Agentik.my.id](https://agentik.my.id/dashboard)** — disarankan pakai **[Virtual Child Key + Spend Limit](https://agentik.my.id/artikel/kontrol-api-key-mandiri-roll-key-spend-limit)**).
+Jika belum punya API Key, **Agentik Code** otomatis membuka **Setup Wizard 30 detik** (buat API Key prabayar QRIS mulai **Rp 5.000** di **[Client Portal Agentik.my.id](https://agentik.my.id/dashboard)** — disarankan pakai **[Virtual Child Key + Spend Limit](https://agentik.my.id/artikel/kontrol-api-key-mandiri-roll-key-spend-limit)**).
 
-Kamu juga bisa login manual kapan saja lewat `agentikcode login` (tersimpan di `~/.agentik-code/config.json`, atau via env `AGENTIK_API_KEY`).
+Kamu juga bisa login manual kapan saja lewat `acode login` (tersimpan di `~/.agentik-code/config.json`, atau via env `AGENTIK_API_KEY`).
 
 ---
 
-## 💻 Contoh Penggunaan
+## Contoh Penggunaan
 
 ### Sesi Interaktif Full-Screen TUI (Default)
 ```bash
@@ -63,6 +67,7 @@ acode
 # Langsung mulai di folder project tertentu atau lanjutkan sesi terakhir
 acode -C ./project-lain
 acode --resume
+acode -c
 
 # Langsung pakai Gemini 4 Neon, DeepSeek V4.1, atau mode detail (--verbose)
 acode -m neon
@@ -87,48 +92,59 @@ acode --auto -m neon -p "Jalankan npm test, perbaiki test yang gagal, lalu verif
 
 ### Utilitas Bawaan
 ```bash
-acode login    # Setup / ubah API Key Agentik & model default
-acode models   # Tampilkan 8 model terverifikasi & alias cepat
-acode doctor   # Cek konektivitas ke api.agentik.my.id
-acode help     # Bantuan lengkap
+acode login                     # Setup / ubah API Key Agentik & model default
+acode models                    # Tampilkan 8 model terverifikasi & alias cepat
+acode doctor                    # Cek konektivitas ke api.agentik.my.id
+acode update                    # Update ke versi terbaru di npm (--check | -y | --auto-on | --auto-off)
+acode help                      # Bantuan lengkap semua opsi CLI
 ```
 
 ---
 
-## ⌨️ Shortcut & Slash Commands di Dalam Sesi
+## Shortcut & Slash Commands di Dalam Sesi
 
 ### Shortcut Keyboard TUI
 | Shortcut | Fungsi |
 | :--- | :--- |
 | `Ctrl+P` | Buka **Model Picker** interaktif (8 model AI Agentik) |
 | `Ctrl+O` | Buka **Workspace Picker** (jelajah folder & recent workspaces) |
+| `Ctrl+R` | Lanjutkan sesi terakhir workspace (dari Welcome Screen) |
+| `Ctrl+T` | Buka **Trajectory Inspector** (ringkasan turn & lompat langkah) |
 | `Ctrl+B` | Tampilkan / sembunyikan **Sidebar kanan** |
-| `Ctrl+J` / `Shift+Enter` | Baris baru (input multiline; paste panjang otomatis aman) |
-| `PgUp` / `PgDn` / Mouse Wheel | Scroll riwayat percakapan |
-| `Ctrl+C` | Batalkan giliran aktif (tanpa keluar sesi) · 2x di prompt kosong untuk keluar |
-| `↑/↓` / `←/→` + `Enter` | Pilih opsi konfirmasi `SAFE MODE` (`Y` / `N` / `Always` / `Esc`) |
+| `Ctrl+Y` | Salin jawaban terakhir ke clipboard (`/copy`) |
+| `Ctrl+E` | Ringkas / buka blok thinking & tool (saat input kosong) |
+| `Ctrl+J` / `Shift+Enter` | Baris baru (input multiline; bracketed paste otomatis aman) |
+| `PgUp` / `PgDn` / Mouse Wheel | Scroll riwayat percakapan (`End` / `Ctrl+↓` ke bawah) |
+| `Ctrl+C` | Batalkan giliran aktif (tanpa keluar sesi) · 2× di prompt kosong untuk keluar |
+| `↑/↓` / `←/→` + `Enter` | Pilih opsi konfirmasi `SAFE MODE` (`Y` / `N` / `A` / `Esc` / `D` diff penuh) |
 
 ### Slash Commands
 | Perintah | Fungsi |
 | :--- | :--- |
 | `/model [id\|alias]` | Buka Model Picker atau ganti model langsung (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) |
-| `/models` | Buka interactive Model Picker (`Ctrl+P`) |
 | `/workspace [path]` / `/cd <path>` | Buka Workspace Picker atau pindah langsung ke folder lain (`..`, `~`, path relatif/absolut) |
-| `/sessions` | Pilih & lanjutkan sesi percakapan tersimpan |
-| `/undo` | Batalkan perubahan file terakhir yang dilakukan agent (rollback aman tanpa perlu paham Git) |
+| `/sessions [delete <id>\|clear]` | Lanjutkan, hapus satu sesi, atau bersihkan semua sesi tersimpan |
+| `/attach <path\|clear>` | Lampirkan foto/gambar (mendukung path di luar workspace) atau bersihkan lampiran |
+| `/undo` | Batalkan perubahan file terakhir yang dilakukan agent |
 | `/compact` | Ringkas riwayat percakapan panjang agar hemat token |
-| `/verbose` | Toggle mode detail (latency ms, token per step, argumen & output tool lengkap) |
+| `/copy [code]` | Salin jawaban terakhir (atau blok kode terakhir) ke clipboard |
+| `/trajectory` | Buka Trajectory Inspector & lompat ke langkah tertentu (`Ctrl+T`) |
+| `/collapse` | Ringkas / buka blok thinking & output tool |
+| `/verbose` | Toggle mode detail (latency ms, token per step, argumen & output tool) |
 | `/sidebar` | Toggle sidebar kanan (`Ctrl+B`) |
+| `/mouse` | Toggle scroll mouse & drag slider vs select/paste native terminal |
 | `/thinking` | Toggle tampilan reasoning/thinking model |
 | `/auto` | Toggle mode `SAFE` vs `AUTO-APPROVE` |
-| `/tokens` | Cek total pemakaian token sesi |
+| `/tokens` | Cek total pemakaian token sesi (`in`/`out`) |
 | `/diff` | Lihat ringkasan `git diff --stat` hasil edit agent |
+| `/update` | Cek versi terbaru `agentikcode` di npm |
 | `/clear` | Reset riwayat percakapan (mulai sesi baru) |
+| `/help` | Tampilkan panduan shortcut & perintah |
 | `/exit` | Keluar dari sesi |
 
 ---
 
-## 🧠 Daftar Model & Alias Cepat
+## Daftar Model & Alias Cepat
 
 Lihat katalog lengkap & status real-time di **[agentik.my.id/models](https://agentik.my.id/models)**:
 
@@ -145,23 +161,26 @@ Lihat katalog lengkap & status real-time di **[agentik.my.id/models](https://age
 
 ---
 
-## 🧪 Pengembangan & Pengujian
+## Pengembangan, Arsitektur & Pengujian
 
 ```bash
 npm test
 ```
 
-Suite test (18 test) mencakup proteksi path traversal & symlink, CRLF-safe `edit_file`, async `run_command` + `AbortSignal`, SSE streaming + `reasoning_content`, retry HTTP 429, `/undo`, `@file` mention, session save/resume, `/compact`, `/verbose`, workspace switcher, dan renderer TUI full-screen + sidebar.
+Suite test (**45 test**, Node built-in `node:test`) mencakup proteksi path traversal & symlink, `.gitignore` filtering, CRLF-safe `edit_file`, async `run_command` + `AbortSignal`, parallel read-only tools, granular SAFE permissions, `post_edit` hooks, SSE streaming + `reasoning_content` + `<think>` parser, retry HTTP 429, `/undo`, `@file` & lampiran gambar eksternal, session save/resume/delete, `/compact`, `/verbose`, auto-update, dan TUI Ink v8 (keyboard, mouse proxy, scrollbar, diff badge berwarna, serta Welcome Screen).
+
+- Dokumentasi arsitektur internal: **[ARCHITECTURE.md](ARCHITECTURE.md)**
+- Riwayat rilis lengkap: **[CHANGELOG.md](CHANGELOG.md)**
 
 ---
 
-## 🌐 Ekosistem Repositori Agentik Lainnya
+## Ekosistem Repositori Agentik Lainnya
 
-- 🛠️ **[agentik-cli](https://github.com/agentikmyid/agentik-cli)** — CLI utilitas untuk cek gateway, benchmark latency, dan auto-generate config Cursor, Claude Code CLI, Codex, OpenCode, & n8n.
-- ⚡ **[cara-pakai-claude-cursor-tanpa-kartu-kredit](https://github.com/agentikmyid/cara-pakai-claude-cursor-tanpa-kartu-kredit)** — Panduan lengkap & folder `configs/` siap pakai untuk IDE, CLI, dan workflow AI.
-- 🏛️ **[financial-ai-agent-architectures](https://github.com/agentikmyid/financial-ai-agent-architectures)** — 12 bab arsitektur & kode Python Multi-Agent Trading System dan Agentic RAG Keuangan.
-- 🏠 **[Profil Resmi @agentikmyid](https://github.com/agentikmyid)** — Ringkasan ekosistem dan tautan resmi.
+- **[agentik-cli](https://github.com/agentikmyid/agentik-cli)** — CLI utilitas untuk cek gateway, benchmark latency, dan auto-generate config Cursor, Claude Code CLI, Codex, OpenCode, & n8n.
+- **[cara-pakai-claude-cursor-tanpa-kartu-kredit](https://github.com/agentikmyid/cara-pakai-claude-cursor-tanpa-kartu-kredit)** — Panduan lengkap & folder `configs/` siap pakai untuk IDE, CLI, dan workflow AI.
+- **[financial-ai-agent-architectures](https://github.com/agentikmyid/financial-ai-agent-architectures)** — 12 bab arsitektur & kode Python Multi-Agent Trading System dan Agentic RAG Keuangan.
+- **[Profil Resmi @agentikmyid](https://github.com/agentikmyid)** — Ringkasan ekosistem dan tautan resmi.
 
 ---
 
-Mulai tanpa kartu kredit (QRIS mulai Rp 10.000): **[Daftar di Agentik.my.id](https://agentik.my.id/login#register)** · Status Layanan: **[agentik.my.id/status](https://agentik.my.id/status)** · Telegram: **[@agentikmyid](https://t.me/agentikmyid)**.
+Mulai tanpa kartu kredit (QRIS mulai Rp 5.000): **[Daftar di Agentik.my.id](https://agentik.my.id/login#register)** · Status Layanan: **[agentik.my.id/status](https://agentik.my.id/status)** · Telegram: **[@agentikmyid](https://t.me/agentikmyid)**.
