@@ -2,12 +2,17 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 
-const IGNORED_DIRS = new Set([
+export const IGNORED_DIRS = new Set([
   ".git",
   "node_modules",
   "dist",
   "build",
   ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  "out",
+  "target",
   "__pycache__",
   ".venv",
   "venv",
@@ -15,6 +20,147 @@ const IGNORED_DIRS = new Set([
 ]);
 
 export const MUTATING_TOOLS = new Set(["write_file", "edit_file", "run_command"]);
+
+const DANGEROUS_COMMAND_PATTERNS = [
+  /(?:^|[;&|]\s*)rm\s+[^\n]*-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)/i,
+  /(?:^|[;&|]\s*)rm\s+-rf\b/i,
+  /(?:^|[;&|]\s*)(?:del|erase)\s+[^\n]*\/[fqs]/i,
+  /(?:^|[;&|]\s*)(?:rmdir|rd)\s+[^\n]*\/s/i,
+  /(?:^|[;&|]\s*)git\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b)/i,
+  /(?:^|[;&|]\s*)git\s+reset\s+--hard\b/i,
+  /(?:^|[;&|]\s*)git\s+clean\s+[^\n]*-[a-z]*f/i,
+  /(?:^|[;&|]\s*)(?:format|mkfs|fdisk|diskpart)\b/i,
+  /(?:^|[;&|]\s*)dd\s+if=/i,
+  /(?:^|[;&|]\s*)(?:shutdown|reboot|halt|poweroff)\b/i,
+  /\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b/i,
+  /\bTRUNCATE\s+TABLE\b/i,
+];
+
+export function isDangerousCommand(command) { 
+  const text = String(command || "").trim();
+  if (!text) return false;
+  return DANGEROUS_COMMAND_PATTERNS.some((re) => re.test(text));
+}
+
+export function getCommandPrefix(command) {
+  const tokens = String(command || "").trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return "";
+  if (tokens.length === 1) return tokens[0];
+  const twoWordCmds = new Set(["git", "npm", "npx", "pnpm", "yarn", "node", "python", "python3", "cargo", "go", "docker"]);
+  if (twoWordCmds.has(tokens[0].toLowerCase()) && !tokens[1].startsWith("-")) {
+    return `${tokens[0]} ${tokens[1]}`;
+  }
+  return tokens[0];
+}
+
+export function globToRegExp(pattern) {
+  const normalized = String(pattern || "").trim().replace(/\\/g, "/");
+  let regexStr = "^";
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === "*") {
+      if (normalized[i + 1] === "*") {
+        i++;
+        if (normalized[i + 1] === "/") {
+          i++;
+          regexStr += "(?:.*/)?";
+        } else {
+          regexStr += ".*";
+        }
+      } else {
+        regexStr += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regexStr += "[^/]";
+    } else if ("/.+^${}()|[]\\".includes(ch)) {
+      regexStr += "\\" + ch;
+    } else {
+      regexStr += ch;
+    }
+  }
+  regexStr += "$";
+  return new RegExp(regexStr, "i");
+}
+
+export function matchGlob(relPath, pattern) {
+  if (!pattern) return true;
+  const normPath = String(relPath || "").replace(/\\/g, "/");
+  const rawPattern = String(pattern).trim().replace(/\\/g, "/");
+  if (!rawPattern) return true;
+  const re = globToRegExp(rawPattern);
+  if (re.test(normPath)) return true;
+  // If pattern has no slash (e.g. '*.js'), also match basename
+  if (!rawPattern.includes("/")) {
+    const base = normPath.split("/").pop() || "";
+    return re.test(base);
+  }
+  return false;
+}
+
+export function loadGitignoreMatcher(workspaceRoot) {
+  const gitignorePath = resolve(workspaceRoot, ".gitignore");
+  if (!existsSync(gitignorePath)) {
+    return () => false;
+  }
+  let raw = "";
+  try {
+    raw = readFileSync(gitignorePath, "utf8");
+  } catch {
+    return () => false;
+  }
+
+  const rules = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    let negated = false;
+    let pattern = trimmed;
+    if (pattern.startsWith("!")) {
+      negated = true;
+      pattern = pattern.slice(1);
+    }
+    const dirOnly = pattern.endsWith("/");
+    if (dirOnly) pattern = pattern.slice(0, -1);
+    const anchored = pattern.startsWith("/");
+    if (anchored) pattern = pattern.slice(1);
+    if (!pattern) continue;
+    const hasSlash = pattern.includes("/");
+    const regex = globToRegExp(pattern);
+    rules.push({ negated, dirOnly, anchored, hasSlash, regex });
+  }
+
+  if (rules.length === 0) return () => false;
+
+  return (relPath, isDirectory = false) => {
+    const norm = String(relPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!norm) return false;
+    const parts = norm.split("/");
+    const baseName = parts[parts.length - 1];
+    let ignored = false;
+    for (const rule of rules) {
+      if (rule.dirOnly && !isDirectory) continue;
+      let matched = false;
+      if (rule.anchored || rule.hasSlash) {
+        matched = rule.regex.test(norm);
+      } else {
+        matched = rule.regex.test(baseName) || rule.regex.test(norm);
+      }
+      if (matched) {
+        ignored = !rule.negated;
+      }
+    }
+    return ignored;
+  };
+}
+
+export function truncateCommandOutput(text, maxChars = 12000) {
+  const str = String(text || "");
+  if (str.length <= maxChars) return str;
+  const headSize = Math.floor(maxChars * 0.25);
+  const tailSize = Math.max(maxChars - headSize - 80, 500);
+  const omitted = str.length - headSize - tailSize;
+  return `${str.slice(0, headSize)}\n... [dipotong ${omitted} karakter] ...\n${str.slice(str.length - tailSize)}`;
+}
 
 export const TOOL_SCHEMAS = Object.freeze([
   {
@@ -41,6 +187,7 @@ export const TOOL_SCHEMAS = Object.freeze([
         properties: {
           query: { type: "string", description: "Search text or regular expression." },
           path: { type: "string", description: "Optional relative subdirectory to search." },
+          file_glob: { type: "string", description: "Optional file glob filter (e.g., '*.js', 'src/**/*.test.js')." },
           max_results: { type: "integer", description: "Max matches to return (default 40)." },
         },
         required: ["query"],
@@ -89,6 +236,7 @@ export const TOOL_SCHEMAS = Object.freeze([
           path: { type: "string", description: "Relative path to edit." },
           target: { type: "string", description: "Exact existing text to replace." },
           replacement: { type: "string", description: "Replacement text." },
+          replace_all: { type: "boolean", description: "Replace all occurrences instead of requiring a unique match (default false)." },
         },
         required: ["path", "target", "replacement"],
       },
@@ -150,6 +298,7 @@ export function listDirTool(workspaceRoot, args = {}) {
   const maxDepth = Math.min(Math.max(Number(args.max_depth) || 2, 1), 4);
   if (!existsSync(base)) throw new Error(`Direktori tidak ditemukan: ${args.path}`);
 
+  const isGitignored = loadGitignoreMatcher(workspaceRoot);
   const entries = [];
   function walk(dir, depth) {
     if (entries.length >= 200) return;
@@ -158,7 +307,9 @@ export function listDirTool(workspaceRoot, args = {}) {
       if (IGNORED_DIRS.has(item.name)) continue;
       const full = resolve(dir, item.name);
       const rel = relative(workspaceRoot, full).replace(/\\/g, "/");
-      if (item.isDirectory()) {
+      const isDir = item.isDirectory();
+      if (isGitignored(rel, isDir)) continue;
+      if (isDir) {
         entries.push(`${rel}/`);
         if (depth < maxDepth) walk(full, depth + 1);
       } else {
@@ -176,6 +327,8 @@ export function searchFilesTool(workspaceRoot, args = {}) {
   if (!args.query) throw new Error("Parameter query wajib diisi.");
   const base = resolveInsideWorkspace(workspaceRoot, args.path || ".");
   const maxResults = Math.min(Math.max(Number(args.max_results) || 40, 1), 100);
+  const fileGlob = typeof args.file_glob === "string" ? args.file_glob.trim() : "";
+  const isGitignored = loadGitignoreMatcher(workspaceRoot);
   let regex;
   try {
     regex = new RegExp(args.query, "i");
@@ -189,16 +342,19 @@ export function searchFilesTool(workspaceRoot, args = {}) {
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (IGNORED_DIRS.has(item.name)) continue;
       const full = resolve(dir, item.name);
-      if (item.isDirectory()) {
+      const rel = relative(workspaceRoot, full).replace(/\\/g, "/");
+      const isDir = item.isDirectory();
+      if (isGitignored(rel, isDir)) continue;
+      if (isDir) {
         walk(full);
       } else {
+        if (fileGlob && !matchGlob(rel, fileGlob)) continue;
         try {
           const st = statSync(full);
           if (st.size > 512 * 1024) continue;
           const content = readFileSync(full, "utf8");
           if (content.includes("\0")) continue;
           const lines = content.split(/\r?\n/);
-          const rel = relative(workspaceRoot, full).replace(/\\/g, "/");
           for (let i = 0; i < lines.length; i++) {
             if (regex.test(lines[i])) {
               hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 160)}`);
@@ -268,6 +424,33 @@ function findNormalizedRange(source, target) {
   };
 }
 
+function findAllNormalizedRanges(source, target) {
+  const normTarget = target.replace(/\r\n/g, "\n");
+  const map = [];
+  let norm = "";
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\r" && source[i + 1] === "\n") {
+      map.push(i);
+      norm += "\n";
+      i++;
+    } else {
+      map.push(i);
+      norm += source[i];
+    }
+  }
+  map.push(source.length);
+
+  const ranges = [];
+  let pos = 0;
+  while (pos <= norm.length) {
+    const idx = norm.indexOf(normTarget, pos);
+    if (idx === -1) break;
+    ranges.push({ start: map[idx], end: map[idx + normTarget.length] });
+    pos = idx + normTarget.length;
+  }
+  return ranges;
+}
+
 export function editFileTool(workspaceRoot, args = {}) {
   if (!args.path) throw new Error("Parameter path wajib diisi.");
   if (typeof args.target !== "string" || args.target.length === 0) {
@@ -277,15 +460,23 @@ export function editFileTool(workspaceRoot, args = {}) {
     throw new Error("Parameter replacement harus string.");
   }
 
+  const replaceAll = Boolean(args.replace_all);
   const full = resolveInsideWorkspace(workspaceRoot, args.path);
   if (!existsSync(full)) throw new Error(`File tidak ditemukan: ${args.path}`);
 
   const current = readFileSync(full, "utf8");
   const idx = current.indexOf(args.target);
   if (idx !== -1) {
+    if (replaceAll) {
+      const parts = current.split(args.target);
+      const count = parts.length - 1;
+      const updated = parts.join(args.replacement);
+      writeFileSync(full, updated, "utf8");
+      return `File berhasil di-edit: ${args.path} (${count} penggantian)`;
+    }
     const secondIdx = current.indexOf(args.target, idx + args.target.length);
     if (secondIdx !== -1) {
-      throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang.`);
+      throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
     }
     const updated = current.slice(0, idx) + args.replacement + current.slice(idx + args.target.length);
     writeFileSync(full, updated, "utf8");
@@ -293,12 +484,30 @@ export function editFileTool(workspaceRoot, args = {}) {
   }
 
   // Fallback: CRLF/LF normalized matching while preserving the file's original line endings
+  if (replaceAll) {
+    const ranges = findAllNormalizedRanges(current, args.target);
+    if (ranges.length === 0) {
+      throw new Error(`Target teks tidak ditemukan di ${args.path}. Pastikan whitespace cocok persis.`);
+    }
+    const preferredEol = current.includes("\r\n") ? "\r\n" : "\n";
+    const formattedReplacement = args.replacement.replace(/\r\n/g, "\n").replace(/\n/g, preferredEol);
+    let updated = "";
+    let cursor = 0;
+    for (const r of ranges) {
+      updated += current.slice(cursor, r.start) + formattedReplacement;
+      cursor = r.end;
+    }
+    updated += current.slice(cursor);
+    writeFileSync(full, updated, "utf8");
+    return `File berhasil di-edit: ${args.path} (${ranges.length} penggantian)`;
+  }
+
   const match = findNormalizedRange(current, args.target);
   if (!match.found) {
     throw new Error(`Target teks tidak ditemukan di ${args.path}. Pastikan whitespace cocok persis.`);
   }
   if (match.ambiguous) {
-    throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang.`);
+    throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
   }
 
   const matchedSlice = current.slice(match.start, match.end);
@@ -328,9 +537,14 @@ function killProcessTree(child) {
     return;
   }
   try {
-    child.kill("SIGTERM");
+    // Kill entire POSIX process group when spawned with detached: true
+    process.kill(-child.pid, "SIGTERM");
   } catch {
-    // ignore
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -349,6 +563,7 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
     const child = spawn(args.command, {
       cwd: workspaceRoot,
       shell: true,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -424,7 +639,7 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
         rejectPromise(err);
         return;
       }
-      const combined = [stdout, stderr].filter(Boolean).join("\n").slice(0, 12000);
+      const combined = truncateCommandOutput([stdout, stderr].filter(Boolean).join("\n"), 12000);
       if (timedOut) {
         const tail = combined ? `\n${combined}` : "";
         resolvePromise(`Exit code: 124\nCommand timed out after ${timeout} ms.${tail}`);

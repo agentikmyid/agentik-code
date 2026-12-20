@@ -9,19 +9,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { resolveInsideWorkspace } from "./tools.js";
-
-const IGNORED_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  "build",
-  ".next",
-  "__pycache__",
-  ".venv",
-  "venv",
-  "coverage",
-]);
+import { VERIFIED_MODELS } from "./config.js";
+import { IGNORED_DIRS, loadGitignoreMatcher, resolveInsideWorkspace } from "./tools.js";
 
 function getBaseDir(home = homedir()) {
   return join(home, ".agentik-code");
@@ -142,6 +131,14 @@ export function listSessions(home = homedir(), limit = 20) {
     .slice(0, limit);
 }
 
+export function getLatestSessionSummary(workspaceRoot = "", home = homedir()) {
+  const all = listSessions(home, 50);
+  if (!all.length) return null;
+  const normalizedWs = workspaceRoot ? resolve(workspaceRoot).toLowerCase() : "";
+  if (!normalizedWs) return all[0];
+  return all.find((s) => s.workspaceRoot && resolve(s.workspaceRoot).toLowerCase() === normalizedWs) || null;
+}
+
 export function getLatestSession(workspaceRoot = "", home = homedir()) {
   const all = listSessions(home, 50);
   if (!all.length) return null;
@@ -208,6 +205,10 @@ export function createUndoManager(workspaceRoot) {
       }
     },
 
+    discardLast() {
+      return stack.pop() || null;
+    },
+
     count() {
       return stack.length;
     },
@@ -219,6 +220,7 @@ export function createUndoManager(workspaceRoot) {
 // ============================================================================
 export function collectWorkspaceFiles(workspaceRoot, maxFiles = 400) {
   const results = [];
+  const isGitignored = loadGitignoreMatcher(workspaceRoot);
   function walk(dir) {
     if (results.length >= maxFiles) return;
     let items;
@@ -230,10 +232,13 @@ export function collectWorkspaceFiles(workspaceRoot, maxFiles = 400) {
     for (const item of items) {
       if (IGNORED_DIRS.has(item.name)) continue;
       const full = resolve(dir, item.name);
-      if (item.isDirectory()) {
+      const rel = relative(workspaceRoot, full).replace(/\\/g, "/");
+      const isDir = item.isDirectory();
+      if (isGitignored(rel, isDir)) continue;
+      if (isDir) {
         walk(full);
       } else {
-        results.push(relative(workspaceRoot, full).replace(/\\/g, "/"));
+        results.push(rel);
         if (results.length >= maxFiles) return;
       }
     }
@@ -342,6 +347,31 @@ export function compactConversation(messages, keepTail = 6) {
   };
 }
 
+export function getModelContextLimit(modelId) {
+  const info = VERIFIED_MODELS.find((m) => m.id === modelId || m.alias === modelId);
+  const raw = String(info?.context || "128K").trim().toUpperCase();
+  if (raw.endsWith("M")) return Math.round(parseFloat(raw) * 1_000_000);
+  if (raw.endsWith("K")) return Math.round(parseFloat(raw) * 1_000);
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : 128_000;
+}
+
+export function estimateMessagesTokens(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  let chars = 0;
+  for (const m of messages) {
+    chars += JSON.stringify(m).length;
+  }
+  return Math.ceil(chars / 4);
+}
+
+export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0) {
+  if (!Array.isArray(messages) || messages.length <= 8) return false;
+  const limit = limitOverride > 0 ? limitOverride : getModelContextLimit(modelId);
+  const ratio = Number(thresholdRatio) > 0 && Number(thresholdRatio) < 1 ? Number(thresholdRatio) : 0.8;
+  return estimateMessagesTokens(messages) >= Math.floor(limit * ratio);
+}
+
 // ============================================================================
 // Recent Workspaces & Interactive Directory Browser
 // ============================================================================
@@ -389,6 +419,28 @@ export function resolveWorkspaceTarget(currentRoot, rawInput, home = homedir()) 
     throw new Error(`Path bukan folder: ${rawInput}`);
   }
   return full;
+}
+
+export function resolveResumedWorkspaceRoot(currentRoot, session, opts = {}) {
+  const baseRoot = resolve(currentRoot);
+  if (opts.explicitCwd || !session?.workspaceRoot) {
+    return { workspaceRoot: baseRoot, switched: false, missingOriginal: false };
+  }
+  try {
+    const nextRoot = resolveWorkspaceTarget(baseRoot, session.workspaceRoot, opts.home);
+    if (!nextRoot) {
+      return { workspaceRoot: baseRoot, switched: false, missingOriginal: false };
+    }
+    const switched = nextRoot.toLowerCase() !== baseRoot.toLowerCase();
+    return { workspaceRoot: nextRoot, switched, missingOriginal: false };
+  } catch {
+    return {
+      workspaceRoot: baseRoot,
+      switched: false,
+      missingOriginal: true,
+      originalWorkspaceRoot: session.workspaceRoot,
+    };
+  }
 }
 
 export function listWorkspaceBrowserEntries(browseDir, currentWorkspaceRoot, recentWorkspaces = []) {

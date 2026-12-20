@@ -18,6 +18,7 @@ import {
   getLatestSession,
   loadSession,
   recordRecentWorkspace,
+  resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
 } from "./session.js";
 import { runTuiApp } from "./tui/app.js";
@@ -57,6 +58,8 @@ export function parseCliArgs(argv) {
       flags[token.slice(2)] = true;
     } else if (token === "-C" || token === "--cwd" || token === "--dir") {
       flags.cwd = argv[++i] || "";
+    } else if (token === "-c" || token === "--continue") {
+      flags.resume = true;
     } else if (token === "-r" || token === "--resume") {
       if (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
         flags.resume = argv[++i];
@@ -98,7 +101,8 @@ Opsi:
   -m, --model <id|alias>    Pilih model (default: ${DEFAULT_MODEL}; alias: fast, think, neon, deep, deepseek, glm)
   -C, --cwd <folder>        Langsung buka workspace di folder tertentu
   -p, --prompt <teks>       Jalankan 1 tugas langsung lalu keluar (mendukung @file dan stdin pipe)
-  -r, --resume [id]         Lanjutkan sesi sebelumnya
+  -c, --continue            Lanjutkan sesi terakhir di workspace ini
+  -r, --resume [id]         Lanjutkan sesi sebelumnya (atau ID tertentu)
   -y, --auto                Auto-approve edit file & eksekusi perintah shell tanpa konfirmasi
   --key <agtk_live_...>     API Key Agentik (default: env AGENTIK_API_KEY atau config tersimpan)
   --base-url <url>          Custom OpenAI-compatible Base URL (default: ${ENDPOINTS.openaiBaseUrl})
@@ -510,6 +514,21 @@ export async function runCli(
     if (!initialSession && typeof flags.resume === "string") {
       io.error(style.yellow(`[!] Sesi "${flags.resume}" tidak ditemukan. Memulai sesi baru.`));
     }
+    if (initialSession) {
+      const resumedWs = resolveResumedWorkspaceRoot(workspaceRoot, initialSession, {
+        explicitCwd: Boolean(flags.cwd),
+      });
+      if (resumedWs.switched) {
+        workspaceRoot = resumedWs.workspaceRoot;
+        try {
+          recordRecentWorkspace(workspaceRoot);
+        } catch {
+          // ignore disk errors
+        }
+      } else if (resumedWs.missingOriginal && (flags.plain || !process.stdin.isTTY || !process.stdout.isTTY)) {
+        io.error(style.yellow(`[!] Folder workspace sesi (${resumedWs.originalWorkspaceRoot}) tidak ditemukan, tetap di ${workspaceRoot}.`));
+      }
+    }
   }
 
   // One-shot headless mode (-p "...") with stdin pipe & @file mention support
@@ -593,14 +612,23 @@ export async function runCli(
 
   const confirmAction = async (toolName, args, opts = {}) => {
     const detail = toolName === "run_command" ? args.command : args.path;
+    const warnPrefix = opts.dangerous ? style.red("  ⚠ PERINTAH BERISIKO! ") : "  ";
+    const scopeHint =
+      opts.dangerous
+        ? "[y/N]"
+        : toolName === "run_command" && opts.commandPrefix
+          ? `[y/N/p=allow '${opts.commandPrefix}'/a=always]`
+          : "[y/N/e=allow edits/a=always]";
     const ans = (
-      await rl.question(style.yellow(`  Izinkan ${toolName} (${detail})? [y/N/a=always]: `), {
+      await rl.question(`${warnPrefix}${style.yellow(`Izinkan ${toolName} (${detail})? ${scopeHint}: `)}`, {
         signal: opts.signal,
       })
     )
       .trim()
       .toLowerCase();
-    if (ans === "a" || ans === "always") return "always";
+    if (!opts.dangerous && (ans === "a" || ans === "always")) return "always";
+    if (!opts.dangerous && (ans === "e" || ans === "edits")) return "always_edits";
+    if (!opts.dangerous && (ans === "p" || ans === "prefix")) return "always_prefix";
     return ans === "y" || ans === "yes";
   };
 

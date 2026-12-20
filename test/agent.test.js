@@ -319,7 +319,7 @@ test("runAgentTurn abort fills cancelled tool results to keep message history va
     assert.equal(toolMsgs[1].tool_call_id, "call_second");
   } finally {
     server.close();
-    rmSync(ws, { recursive: true, force: true });
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -446,6 +446,62 @@ test("formatApiError provides friendly Indonesian guidance and client retries HT
     assert.equal(attempts, 2);
     assert.equal(retries.length, 1);
     assert.equal(out.message.content, "Berhasil setelah retry");
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("createChatCompletion auto-retries premature SSE disconnect and formats mid-stream termination", async () => {
+  let reqCount = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      reqCount++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.flushHeaders();
+      if (reqCount === 1) {
+        setTimeout(() => res.socket.destroy(), 10);
+      } else if (reqCount === 2) {
+        res.write("data: " + JSON.stringify({ choices: [{ delta: { content: "Recovered!" } }] }) + "\n\n");
+        res.end("data: [DONE]\n\n");
+      } else {
+        res.write("data: " + JSON.stringify({ choices: [{ delta: { content: "Sebagian " } }] }) + "\n\n");
+        setTimeout(() => res.socket.destroy(), 10);
+      }
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const retries = [];
+    const res = await createChatCompletion({
+      baseUrl: "http://127.0.0.1:" + port,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-hydrogen",
+      messages: [{ role: "user", content: "hi" }],
+      stream: true,
+      maxRetries: 2,
+      retryBaseMs: 10,
+      onRetry: (info) => retries.push(info),
+    });
+    assert.equal(res.message.content, "Recovered!");
+    assert.equal(retries.length, 1);
+    assert.match(retries[0].reason, /Koneksi stream terputus/i);
+
+    await assert.rejects(
+      () => createChatCompletion({
+        baseUrl: "http://127.0.0.1:" + port,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        messages: [{ role: "user", content: "hi" }],
+        stream: true,
+        maxRetries: 2,
+        retryBaseMs: 10,
+      }),
+      /Koneksi stream ke gateway Agentik terputus/
+    );
+    assert.equal(reqCount, 3);
   } finally {
     server.close();
   }

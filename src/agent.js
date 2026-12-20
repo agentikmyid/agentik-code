@@ -3,7 +3,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createChatCompletion } from "./client.js";
-import { executeTool, listDirTool, MUTATING_TOOLS, resolveInsideWorkspace, TOOL_SCHEMAS } from "./tools.js";
+import { runPostEditHooks } from "./hooks.js";
+import { compactConversation, shouldAutoCompact } from "./session.js";
+import {
+  executeTool,
+  getCommandPrefix,
+  isDangerousCommand,
+  listDirTool,
+  MUTATING_TOOLS,
+  resolveInsideWorkspace,
+  TOOL_SCHEMAS,
+} from "./tools.js";
 import { createSpinner, renderSimpleDiff, style } from "./ui.js";
 
 export function readGitBranch(workspaceRoot) {
@@ -135,6 +145,46 @@ function fillCancelledToolCalls(messages, toolCalls, startIdx) {
   }
 }
 
+export function isToolPreApproved(toolName, parsedArgs, config) {
+  if (!MUTATING_TOOLS.has(toolName)) return true;
+  if (toolName === "run_command" && isDangerousCommand(parsedArgs?.command) && !config?.allowDangerous) {
+    return false;
+  }
+  if (config?.autoApprove) return true;
+  const scopes = config?.approvedScopes;
+  if (!scopes) return false;
+  if ((toolName === "edit_file" || toolName === "write_file") && scopes.fileEdits) {
+    return true;
+  }
+  if (toolName === "run_command" && scopes.commandPrefixes instanceof Set) {
+    const prefix = getCommandPrefix(parsedArgs?.command);
+    if (prefix && scopes.commandPrefixes.has(prefix)) return true;
+  }
+  return false;
+}
+
+function applyApprovalDecision(decision, toolName, parsedArgs, config) {
+  if (decision === "always") {
+    config.autoApprove = true;
+    return true;
+  }
+  if (decision === "always_edits") {
+    if (!config.approvedScopes) config.approvedScopes = { fileEdits: false, commandPrefixes: new Set() };
+    config.approvedScopes.fileEdits = true;
+    return true;
+  }
+  if (decision === "always_prefix") {
+    if (!config.approvedScopes) config.approvedScopes = { fileEdits: false, commandPrefixes: new Set() };
+    if (!(config.approvedScopes.commandPrefixes instanceof Set)) {
+      config.approvedScopes.commandPrefixes = new Set(config.approvedScopes.commandPrefixes || []);
+    }
+    const prefix = getCommandPrefix(parsedArgs?.command);
+    if (prefix) config.approvedScopes.commandPrefixes.add(prefix);
+    return true;
+  }
+  return Boolean(decision);
+}
+
 export async function runAgentTurn({
   workspaceRoot,
   messages,
@@ -157,6 +207,23 @@ export async function runAgentTurn({
       emit({ type: "turn_aborted", steps: step - 1 });
       if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
       return { finished: false, aborted: true, steps: step - 1, finalText: "" };
+    }
+
+    if (
+      config.autoCompact !== false &&
+      shouldAutoCompact(messages, config.model, config.autoCompactThreshold, config.autoCompactTokenLimit)
+    ) {
+      const compacted = compactConversation(messages);
+      if (compacted.compacted) {
+        emit({ type: "auto_compact", ...compacted });
+        if (!quiet) {
+          io.log(
+            style.dim(
+              `\n  ⚡ Auto-compact: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
+            )
+          );
+        }
+      }
     }
 
     emit({ type: "step_start", step, model: config.model });
@@ -266,6 +333,74 @@ export async function runAgentTurn({
       return { finished: true, aborted: false, steps: step, finalText: message.content || "" };
     }
 
+    const allReadOnly =
+      message.tool_calls.length > 1 &&
+      message.tool_calls.every((tc) => !MUTATING_TOOLS.has(tc.function?.name || ""));
+
+    if (allReadOnly) {
+      if (signal?.aborted) {
+        fillCancelledToolCalls(messages, message.tool_calls, 0);
+        emit({ type: "turn_aborted", steps: step });
+        if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+        return { finished: false, aborted: true, steps: step, finalText: "" };
+      }
+
+      const parallelResults = await Promise.all(
+        message.tool_calls.map(async (tc) => {
+          const toolName = tc.function?.name || "";
+          let parsedArgs = {};
+          try {
+            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch (err) {
+            return {
+              id: tc.id,
+              content: `Error parsing JSON arguments: ${err.message}`,
+            };
+          }
+
+          const summary = summarizeToolCall(toolName, parsedArgs);
+          emit({ type: "tool_start", id: tc.id, name: toolName, args: parsedArgs, summary, previousContent: null });
+          if (!quiet) {
+            io.log(`\n${style.cyan("▶")} ${style.bold(summary)}`);
+            if (config.verbose) {
+              io.log(style.dim(`  args: ${JSON.stringify(parsedArgs).slice(0, 600)}`));
+            }
+          }
+
+          const toolT0 = performance.now();
+          try {
+            const result = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+            const toolDurationMs = Math.round(performance.now() - toolT0);
+            emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
+            if (!quiet) {
+              if (config.verbose) {
+                const expanded = result.split(/\r?\n/).slice(0, 30).join("\n").slice(0, 3000);
+                io.log(style.gray(`  ✓ (${toolDurationMs} ms)\n${expanded}`));
+              } else {
+                const preview = result.split(/\r?\n/).slice(0, 4).join("\n");
+                io.log(style.gray(`  ✓ ${preview.slice(0, 240)}`));
+              }
+            }
+            return { id: tc.id, content: result };
+          } catch (err) {
+            const toolDurationMs = Math.round(performance.now() - toolT0);
+            emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, error: err.message, durationMs: toolDurationMs });
+            if (!quiet) io.log(style.red(`  ✗ (${toolDurationMs} ms) ${err.message}`));
+            return { id: tc.id, content: `Tool error: ${err.message}` };
+          }
+        })
+      );
+
+      for (const item of parallelResults) {
+        messages.push({
+          role: "tool",
+          tool_call_id: item.id,
+          content: item.content,
+        });
+      }
+      continue;
+    }
+
     for (let i = 0; i < message.tool_calls.length; i++) {
       const tc = message.tool_calls[i];
       if (signal?.aborted) {
@@ -314,16 +449,19 @@ export async function runAgentTurn({
         }
       }
 
-      let approved = true;
-      if (MUTATING_TOOLS.has(toolName) && !config.autoApprove) {
+      const dangerous = toolName === "run_command" && isDangerousCommand(parsedArgs.command);
+      const commandPrefix = toolName === "run_command" ? getCommandPrefix(parsedArgs.command) : "";
+      let approved = isToolPreApproved(toolName, parsedArgs, config);
+      if (!approved) {
         try {
-          const decision = await confirmAction(toolName, parsedArgs, { signal, id: tc.id, summary });
-          if (decision === "always") {
-            config.autoApprove = true;
-            approved = true;
-          } else {
-            approved = Boolean(decision);
-          }
+          const decision = await confirmAction(toolName, parsedArgs, {
+            signal,
+            id: tc.id,
+            summary,
+            dangerous,
+            commandPrefix,
+          });
+          approved = applyApprovalDecision(decision, toolName, parsedArgs, config);
         } catch (err) {
           if (isAbortError(err, signal)) {
             fillCancelledToolCalls(messages, message.tool_calls, i);
@@ -354,11 +492,31 @@ export async function runAgentTurn({
       cmdSpinner?.start();
 
       const toolT0 = performance.now();
+      let recordedUndo = false;
       try {
         if (undoManager && (toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
           undoManager.recordBeforeMutate(parsedArgs.path, toolName);
+          recordedUndo = true;
         }
-        const result = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+        let result = await executeTool(workspaceRoot, toolName, parsedArgs, {
+          signal,
+          onOutput: (chunk) => {
+            emit({ type: "tool_output_delta", id: tc.id, name: toolName, chunk });
+          },
+        });
+        if ((toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
+          const hookResults = await runPostEditHooks(workspaceRoot, parsedArgs.path, {
+            signal,
+            hooks: config.hooks,
+          });
+          if (hookResults.length > 0) {
+            emit({ type: "hook_result", id: tc.id, path: parsedArgs.path, results: hookResults });
+            const hookText = hookResults
+              .map((h) => `[hook ${h.ok ? "OK" : "FAIL"}: ${h.command}]\n${h.output}`)
+              .join("\n");
+            result = `${result}\n\n${hookText}`;
+          }
+        }
         const toolDurationMs = Math.round(performance.now() - toolT0);
         cmdSpinner?.stop();
         emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
@@ -377,6 +535,9 @@ export async function runAgentTurn({
           content: result,
         });
       } catch (err) {
+        if (recordedUndo) {
+          undoManager?.discardLast?.();
+        }
         const toolDurationMs = Math.round(performance.now() - toolT0);
         cmdSpinner?.stop();
         if (isAbortError(err, signal)) {
