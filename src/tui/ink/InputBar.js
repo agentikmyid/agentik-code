@@ -130,6 +130,21 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
         )
       : null,
 
+    // Queued image attachments preview (/attach)
+    Array.isArray(state.pendingAttachments) && state.pendingAttachments.length > 0
+      ? h(
+          Box,
+          { paddingX: 1, width: "100%" },
+          h(
+            Text,
+            { color: palette.cyan, bold: true },
+            `📎 Gambar siap kirim (${state.pendingAttachments.length}): ${state.pendingAttachments
+              .map((a) => a.label)
+              .join(", ")} · /attach clear untuk batal`
+          )
+        )
+      : null,
+
     // Main prompt box
     h(
       Box,

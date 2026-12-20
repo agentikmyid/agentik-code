@@ -4,7 +4,7 @@ import { VERSION } from "../../config.js";
 
 const h = React.createElement;
 
-export function Header({ state, palette, cols, showSidebar }) {
+function HeaderBase({ state, palette, cols, showSidebar }) {
   const model = state.config?.model || "gemini-4-hydrogen";
   const isAuto = Boolean(state.config?.autoApprove);
   const branch = state.gitBranch ? ` (${state.gitBranch})` : "";
@@ -61,3 +61,13 @@ export function Header({ state, palette, cols, showSidebar }) {
     )
   );
 }
+
+export const Header = React.memo(
+  HeaderBase,
+  (prev, next) =>
+    prev.renderKey !== undefined &&
+    prev.renderKey === next.renderKey &&
+    prev.palette === next.palette &&
+    prev.cols === next.cols &&
+    prev.showSidebar === next.showSidebar
+);

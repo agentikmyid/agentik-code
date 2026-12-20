@@ -19,6 +19,7 @@ import {
   expandFileMentions,
   getLatestSession,
   listSessions,
+  loadImageAttachment,
   loadSession,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
@@ -593,6 +594,7 @@ export async function runCli(
 
   let activeController = null;
   let lastIdleSigintAt = 0;
+  let pendingAttachments = [];
 
   const handleSigint = () => {
     if (activeController && !activeController.signal.aborted) {
@@ -656,9 +658,32 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
+              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
             );
             continue;
+          case "/attach": {
+            if (!arg) {
+              io.log(
+                pendingAttachments.length > 0
+                  ? style.cyan(`Gambar siap kirim (${pendingAttachments.length}): ${pendingAttachments.join(", ")}`)
+                  : style.dim("Gunakan: /attach <path-foto> (bisa path absolut di folder lain) atau /attach clear")
+              );
+            } else if (arg.toLowerCase() === "clear" || arg.toLowerCase() === "reset") {
+              pendingAttachments = [];
+              io.log(style.dim("Lampiran gambar dibersihkan."));
+            } else if (pendingAttachments.length >= 4) {
+              io.log(style.yellow("Maksimal 4 gambar per pesan."));
+            } else {
+              const res = loadImageAttachment(arg, workspaceRoot);
+              if (!res.ok) {
+                io.log(style.yellow(res.error));
+              } else {
+                pendingAttachments.push(res.path);
+                io.log(style.green(`📎 Gambar dilampirkan: ${res.label} (${Math.max(1, Math.round(res.size / 1024))} KB)`));
+              }
+            }
+            continue;
+          }
           case "/sessions": {
             const [subCmd = "", ...subRest] = arg.split(/\s+/).filter(Boolean);
             const subLower = subCmd.toLowerCase();
@@ -802,7 +827,12 @@ export async function runCli(
         }
       }
 
-      const expanded = expandFileMentions(input, workspaceRoot);
+      const queuedImages = pendingAttachments;
+      pendingAttachments = [];
+      const expanded = expandFileMentions(input, workspaceRoot, queuedImages);
+      if (expanded.warnings?.length > 0) {
+        for (const w of expanded.warnings) io.log(style.yellow(`  ⚠ ${w}`));
+      }
       if (expanded.attached.length > 0) {
         io.log(style.dim(`  📎 Melampirkan: ${expanded.attached.join(", ")}`));
       }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,12 +11,15 @@ import {
   compactConversation,
   createUndoManager,
   deleteSession,
+  estimateMessagesTokens,
   expandFileMentions,
   getLatestSession,
   listSessions,
   listWorkspaceBrowserEntries,
+  loadImageAttachment,
   loadPromptHistory,
   loadRecentWorkspaces,
+  loadSession,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
@@ -431,4 +434,105 @@ test("deleteSession, clearAllSessions, and sessions modal delete UI work safely"
     rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("expandFileMentions attaches external images via @path, drag-and-drop, and /attach, and sanitizes saved sessions", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-img-ws-"));
+  const extDir = mkdtempSync(join(tmpdir(), "acode-img-ext-"));
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-img-home-"));
+  try {
+    // Minimal 1x1 PNG bytes
+    const pngBuf = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const extImg1 = join(extDir, "screenshot bug.png");
+    const extImg2 = join(extDir, "mockup.jpg");
+    writeFileSync(extImg1, pngBuf);
+    writeFileSync(extImg2, pngBuf);
+    writeFileTool(ws, { path: "notes.txt", content: "catatan lokal\n" });
+
+    // 1. Direct loader accepts external image and rejects non-image
+    const loaded = loadImageAttachment(`"${extImg1}"`, ws);
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.mime, "image/png");
+    assert.ok(loaded.dataUrl.startsWith("data:image/png;base64,"));
+    assert.equal(loadImageAttachment(join(ws, "notes.txt"), ws).ok, false);
+
+    // 2. Drag-and-drop quoted external image + workspace @text + queued /attach external image
+    const expanded = expandFileMentions(
+      `Tolong cek error di "${extImg1}" dan baca @notes.txt`,
+      ws,
+      [extImg2]
+    );
+    assert.equal(Array.isArray(expanded.content), true);
+    assert.equal(expanded.images.length, 2);
+    assert.equal(expanded.content[0].type, "text");
+    assert.match(expanded.content[0].text, /catatan lokal/);
+    assert.equal(expanded.content[1].type, "image_url");
+    assert.equal(expanded.content[2].type, "image_url");
+    assert.ok(expanded.attached.includes("notes.txt"));
+    assert.ok(expanded.attached.includes("[gambar] screenshot bug.png"));
+    assert.ok(expanded.attached.includes("[gambar] mockup.jpg"));
+
+    // 3. Token estimator counts images cleanly (~1000 tokens each) without exploding on base64 length
+    const bigFakeDataUrl = "data:image/png;base64," + "A".repeat(200_000);
+    const est = estimateMessagesTokens([
+      { role: "user", content: [{ type: "text", text: "halo" }, { type: "image_url", image_url: { url: bigFakeDataUrl } }] },
+    ]);
+    assert.ok(est > 900 && est < 2000);
+
+    // 4. saveSession strips base64 dataUrl before writing JSON to disk
+    saveSession(
+      {
+        id: "img-sess",
+        workspaceRoot: ws,
+        model: "gemini-4-hydrogen",
+        title: "Cek screenshot",
+        messages: [{ role: "user", content: expanded.content }],
+      },
+      fakeHome
+    );
+    const reloaded = loadSession("img-sess", fakeHome);
+    assert.equal(typeof reloaded.messages[0].content, "string");
+    assert.doesNotMatch(reloaded.messages[0].content, /data:image\/png;base64/);
+    assert.match(reloaded.messages[0].content, /Lampiran 2 gambar/);
+
+    // 5. InputBar renders pendingAttachments pill
+    const frame = stripAnsi(
+      renderTuiFrame(
+        {
+          workspaceName: "demo",
+          gitBranch: "main",
+          workspaceFiles: [],
+          config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+          usageTotals: { prompt: 0, completion: 0, total: 0 },
+          timeline: [],
+          input: "",
+          cursor: 0,
+          scrollOffset: 0,
+          busy: false,
+          busyStartedAt: 0,
+          statusText: "",
+          spinnerFrame: 0,
+          modal: null,
+          modalIdx: 0,
+          sessionList: [],
+          pendingAttachments: [{ path: extImg1, label: "screenshot bug.png", size: pngBuf.length }],
+          slashIdx: 0,
+          fileIdx: 0,
+          pendingConfirm: null,
+          toast: "",
+        },
+        104,
+        26
+      ).frame
+    );
+    assert.match(frame, /Gambar siap kirim \(1\): screenshot bug\.png/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(extDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 

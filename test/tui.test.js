@@ -935,3 +935,95 @@ test("WelcomeScreen renders latest workspace session resume box only when presen
   assert.ok(withSession.includes("12 pesan"));
   assert.ok(withSession.includes("Ctrl+R"));
 });
+
+test("TUI renders permanent compact diff with stats badge, progressive reveal, tool category glyphs, and step rail", () => {
+  const now = Date.now();
+  const base = {
+    workspaceName: "demo",
+    workspaceRoot: "D:/demo",
+    model: "gemini-4-neon-thinking",
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    sidebarOpen: false,
+    config: { model: "gemini-4-neon-thinking", showThinking: true, verbose: false },
+  };
+
+  // 1. Progressive diff reveal while edit_file just completed (< 420ms)
+  const revealingFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        busy: true,
+        busyStartedAt: now - 3000,
+        spinnerFrame: 1,
+        currentStep: 3,
+        statusText: "Menunggu gemini-4-neon-thinking...",
+        timeline: [
+          { kind: "user", text: "Perbaiki fungsi login" },
+          { kind: "tool", id: "t1", name: "read_file", summary: "read_file(src/auth.js)", status: "ok", durationMs: 4 },
+          {
+            kind: "tool",
+            id: "t2",
+            name: "edit_file",
+            summary: "edit_file(src/auth.js)",
+            args: {
+              path: "src/auth.js",
+              target: "const ok = false;\nreturn null;",
+              replacement: "const ok = true;\nconst user = loadUser();\nreturn user;",
+            },
+            status: "ok",
+            durationMs: 3,
+            completedAt: now - 60,
+          },
+          { kind: "tool", id: "t3", name: "run_command", summary: "run_command(npm test)", status: "ok", durationMs: 120 },
+        ],
+      },
+      110,
+      32
+    ).frame
+  );
+  assert.ok(revealingFrame.includes("◇ read_file(src/auth.js)"), "read tool should display ◇ glyph");
+  assert.ok(revealingFrame.includes("✎ edit_file(src/auth.js) [+3 -2] (3 ms) · menerapkan patch..."), "revealing edit should show glyph, diff badge, and reveal status");
+  assert.ok(revealingFrame.includes("@@ edit · -2 / +3 baris @@"), "should display hunk header");
+  assert.ok(revealingFrame.includes("$ run_command(npm test)"), "shell tool should display $ glyph");
+  assert.match(revealingFrame, /\[Step 3 [●○]{3}\]/, "thinking phase should include step badge and progress rail");
+
+  // 2. Settled completed edit_file (> 420ms) shows full compact diff with numbered lines and divider
+  const settledRaw = renderTuiFrame(
+    {
+      ...base,
+      busy: false,
+      timeline: [
+        { kind: "user", text: "Perbaiki fungsi login" },
+        {
+          kind: "tool",
+          id: "t2",
+          name: "edit_file",
+          summary: "edit_file(src/auth.js)",
+          args: {
+            path: "src/auth.js",
+            target: "const ok = false;\nreturn null;",
+            replacement: "const ok = true;\nconst user = loadUser();\nreturn user;",
+          },
+          status: "ok",
+          durationMs: 3,
+          completedAt: now - 1500,
+          preview: "Edited src/auth.js",
+        },
+      ],
+    },
+    110,
+    28
+  ).frame;
+  const settledFrame = stripAnsi(settledRaw);
+  assert.ok(settledFrame.includes("✓ ✎ edit_file(src/auth.js) [+3 -2] (3 ms)"));
+  assert.ok(!settledFrame.includes("menerapkan patch..."));
+  assert.ok(settledFrame.includes("- 1 │ const ok = false;"));
+  assert.ok(settledFrame.includes("───"));
+  assert.ok(settledFrame.includes("+ 3 │ return user;"));
+  const plusSpan = /(\x1b\[[0-9;]+m)\+3/.exec(settledRaw);
+  const minusSpan = /(\x1b\[[0-9;]+m)-2/.exec(settledRaw);
+  assert.ok(plusSpan && minusSpan, "diff badge +3 and -2 should each have their own ANSI color span");
+  assert.notEqual(plusSpan[1], minusSpan[1], "minus count (-2) should be colored red/rose separately from +3");
+});

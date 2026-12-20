@@ -29,7 +29,7 @@ function formatChangedFile(entry) {
   return String(entry || "");
 }
 
-export function Sidebar({ state, palette }) {
+function SidebarBase({ state, palette }) {
   const model = state.config?.model || "gemini-4-hydrogen";
   const usage = state.usageTotals || { prompt: 0, completion: 0, total: 0 };
   const ctxLimit = getModelContextLimit(model);
@@ -144,3 +144,11 @@ export function Sidebar({ state, palette }) {
     )
   );
 }
+
+export const Sidebar = React.memo(
+  SidebarBase,
+  (prev, next) =>
+    prev.renderKey !== undefined &&
+    prev.renderKey === next.renderKey &&
+    prev.palette === next.palette
+);

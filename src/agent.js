@@ -96,8 +96,9 @@ export function buildSystemPrompt(workspaceRoot) {
     "Kamu adalah Agentik Code, autonomous AI coding agent berbasis terminal yang dijalankan melalui API Gateway Agentik.my.id.",
     "Aturan kerja:",
     "1. Selalu baca file atau cari codebase dengan tools sebelum membuat asumsi tentang kode.",
-    "2. Lakukan perubahan minimal, bersih, dan terverifikasi (jalankan test/lint bila relevan).",
-    "3. Jawab ringkas, jelas, dan langsung pada inti persoalan dalam bahasa yang sama dengan user.",
+    "2. Gunakan SELALU edit_file atau write_file untuk membuat/mengubah file — JANGAN gunakan run_command (seperti node -e, python -c, sed, atau PowerShell) untuk mengedit file agar preview diff, /undo, dan post_edit hooks tetap bekerja.",
+    "3. Lakukan perubahan minimal, bersih, dan terverifikasi (jalankan test/lint bila relevan).",
+    "4. Jawab ringkas, jelas, dan langsung pada inti persoalan dalam bahasa yang sama dengan user.",
     "",
     `Workspace Root: ${workspaceRoot}`,
     `Platform: ${process.platform}`,
@@ -112,22 +113,26 @@ export function buildSystemPrompt(workspaceRoot) {
     .join("\n");
 }
 
-function summarizeToolCall(name, args) {
+export function summarizeToolCall(name, args = {}) {
+  const clipText = (val, maxLen = 120) => {
+    const single = String(val || "").replace(/\s+/g, " ").trim();
+    return single.length > maxLen ? `${single.slice(0, maxLen - 1)}…` : single;
+  };
   switch (name) {
     case "read_file":
       return `read_file(${args.path}${args.start_line ? `:${args.start_line}-${args.end_line || ""}` : ""})`;
     case "list_dir":
       return `list_dir(${args.path || "."})`;
     case "search_files":
-      return `search_files("${args.query}")`;
+      return `search_files("${clipText(args.query, 80)}")`;
     case "write_file":
       return `write_file(${args.path}, ${String(args.content || "").length} chars)`;
     case "edit_file":
       return `edit_file(${args.path})`;
     case "run_command":
-      return `run_command("${args.command}")`;
+      return `run_command("${clipText(args.command, 110)}")`;
     default:
-      return `${name}(${JSON.stringify(args)})`;
+      return `${name}(${clipText(JSON.stringify(args), 110)})`;
   }
 }
 

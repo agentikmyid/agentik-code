@@ -240,6 +240,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/sidebar", desc: "Tampilkan/sembunyikan sidebar kanan (Ctrl+B)", args: "" },
   { cmd: "/mouse", desc: "Toggle scroll mouse & drag slider vs select/paste normal", args: "" },
   { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
+  { cmd: "/attach", desc: "Lampirkan foto/gambar (bisa dari folder luar workspace)", args: "<path|clear>" },
   { cmd: "/thinking", desc: "Toggle tampilan reasoning/thinking model", args: "" },
   { cmd: "/diff", desc: "Lihat ringkasan git diff workspace", args: "" },
   { cmd: "/tokens", desc: "Lihat detail pemakaian token sesi", args: "" },

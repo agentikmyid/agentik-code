@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { VERIFIED_MODELS } from "./config.js";
 import { IGNORED_DIRS, loadGitignoreMatcher, resolveInsideWorkspace } from "./tools.js";
 
@@ -69,6 +69,24 @@ export function createSessionId() {
   return `${stamp}-${rand}`;
 }
 
+export function sanitizeMessagesForPersistence(messages) {
+  if (!Array.isArray(messages)) return [];
+  return messages.map((msg) => {
+    if (!msg || !Array.isArray(msg.content)) return msg;
+    const textParts = [];
+    let imgCount = 0;
+    for (const part of msg.content) {
+      if (part?.type === "text" && typeof part.text === "string") {
+        textParts.push(part.text);
+      } else if (part?.type === "image_url") {
+        imgCount++;
+      }
+    }
+    const note = imgCount > 0 ? `\n[Lampiran ${imgCount} gambar tidak disimpan sebagai base64 di file sesi]` : "";
+    return { ...msg, content: `${textParts.join("\n")}${note}`.trim() };
+  });
+}
+
 export function saveSession(session, home = homedir()) {
   const dir = getSessionsDir(home);
   mkdirSync(dir, { recursive: true });
@@ -80,7 +98,7 @@ export function saveSession(session, home = homedir()) {
     title: session.title || "Sesi tanpa judul",
     updatedAt: new Date().toISOString(),
     usageTotals: session.usageTotals || { prompt: 0, completion: 0, total: 0 },
-    messages: Array.isArray(session.messages) ? session.messages : [],
+    messages: sanitizeMessagesForPersistence(session.messages),
     timeline: Array.isArray(session.timeline) ? session.timeline.slice(-120) : [],
   };
   const filePath = join(dir, `${id}.json`);
@@ -272,20 +290,125 @@ export function collectWorkspaceFiles(workspaceRoot, maxFiles = 400) {
   return results.sort();
 }
 
-export function expandFileMentions(prompt, workspaceRoot) {
-  const text = String(prompt || "");
-  const matches = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9_./\\-]+)/g)];
-  if (!matches.length) return { content: text, attached: [] };
+export const IMAGE_MIME_TYPES = Object.freeze({
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+});
 
-  const seen = new Set();
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_ATTACHMENTS = 4;
+
+export function resolveAttachmentPath(rawPath, workspaceRoot = process.cwd()) {
+  let cleaned = String(rawPath || "").trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  cleaned = cleaned.replace(/[.,;:!?)]+$/, "");
+  if (!cleaned) return "";
+  if (cleaned === "~" || cleaned.startsWith("~/") || cleaned.startsWith("~\\")) {
+    cleaned = join(homedir(), cleaned.slice(1));
+  }
+  return resolve(workspaceRoot || process.cwd(), cleaned);
+}
+
+export function isImageFilePath(filePath) {
+  const ext = extname(String(filePath || "").trim()).toLowerCase();
+  return Boolean(IMAGE_MIME_TYPES[ext]);
+}
+
+export function loadImageAttachment(rawPath, workspaceRoot = process.cwd()) {
+  const full = resolveAttachmentPath(rawPath, workspaceRoot);
+  if (!full) return { ok: false, error: "Path gambar kosong." };
+  const ext = extname(full).toLowerCase();
+  const mime = IMAGE_MIME_TYPES[ext];
+  if (!mime) {
+    return {
+      ok: false,
+      error: `Format gambar tidak didukung (${ext || "tanpa ekstensi"}). Gunakan: .png, .jpg, .jpeg, .webp, .gif.`,
+    };
+  }
+  if (!existsSync(full)) {
+    return { ok: false, error: `File gambar tidak ditemukan: ${rawPath}` };
+  }
+  let st;
+  try {
+    st = statSync(full);
+  } catch {
+    return { ok: false, error: `Gagal membaca file gambar: ${rawPath}` };
+  }
+  if (!st.isFile()) {
+    return { ok: false, error: `Path bukan file: ${rawPath}` };
+  }
+  if (st.size > MAX_IMAGE_BYTES) {
+    const mb = (st.size / (1024 * 1024)).toFixed(1);
+    return { ok: false, error: `Ukuran gambar terlalu besar (${mb} MB, maks 5 MB): ${basename(full)}` };
+  }
+  try {
+    const buf = readFileSync(full);
+    return {
+      ok: true,
+      path: full,
+      label: basename(full),
+      mime,
+      size: st.size,
+      dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+    };
+  } catch (err) {
+    return { ok: false, error: `Gagal memuat gambar ${basename(full)}: ${err.message}` };
+  }
+}
+
+export function expandFileMentions(prompt, workspaceRoot, extraImagePaths = []) {
+  const text = String(prompt || "");
+  const seenText = new Set();
+  const seenImages = new Set();
   const attached = [];
   const blocks = [];
+  const images = [];
+  const warnings = [];
 
-  for (const m of matches) {
-    if (attached.length >= 5) break;
-    const rawRel = m[1].replace(/\\/g, "/").replace(/[.,;:!?)]+$/, "");
-    if (!rawRel || seen.has(rawRel)) continue;
-    seen.add(rawRel);
+  const tryAttachImage = (rawCandidate) => {
+    if (images.length >= MAX_IMAGE_ATTACHMENTS) return false;
+    const full = resolveAttachmentPath(rawCandidate, workspaceRoot);
+    if (!full || !isImageFilePath(full)) return false;
+    const key = process.platform === "win32" ? full.toLowerCase() : full;
+    if (seenImages.has(key)) return true;
+    if (!existsSync(full)) return false;
+    const loaded = loadImageAttachment(full, workspaceRoot);
+    if (!loaded.ok) {
+      warnings.push(loaded.error);
+      return true;
+    }
+    seenImages.add(key);
+    images.push(loaded);
+    attached.push(`[gambar] ${loaded.label}`);
+    return true;
+  };
+
+  // 1. Explicit queued image attachments (from /attach)
+  for (const extraPath of Array.isArray(extraImagePaths) ? extraImagePaths : []) {
+    tryAttachImage(extraPath);
+  }
+
+  // 2. @"path with spaces", @'path with spaces', or @path (workspace text files OR external/workspace images)
+  const mentionRe = /(?:^|\s)@(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.:/\\~-]+))/g;
+  for (const m of text.matchAll(mentionRe)) {
+    const rawCandidate = (m[1] || m[2] || m[3] || "").trim();
+    if (!rawCandidate) continue;
+    if (isImageFilePath(rawCandidate.replace(/[.,;:!?)]+$/, ""))) {
+      tryAttachImage(rawCandidate);
+      continue;
+    }
+    if (blocks.length >= 5) continue;
+    const rawRel = rawCandidate.replace(/\\/g, "/").replace(/[.,;:!?)]+$/, "");
+    if (!rawRel || seenText.has(rawRel)) continue;
+    seenText.add(rawRel);
 
     try {
       const full = resolveInsideWorkspace(workspaceRoot, rawRel);
@@ -305,8 +428,26 @@ export function expandFileMentions(prompt, workspaceRoot) {
     }
   }
 
-  if (!attached.length) return { content: text, attached: [] };
-  return { content: `${text}${blocks.join("")}`, attached };
+  // 3. Drag-and-drop / standalone image paths in prompt (quoted or unquoted absolute/relative paths)
+  const quotedPathRe = /(?:"([^"\r\n]+\.(?:png|jpe?g|webp|gif))"|'([^'\r\n]+\.(?:png|jpe?g|webp|gif))')/gi;
+  for (const m of text.matchAll(quotedPathRe)) {
+    tryAttachImage(m[1] || m[2]);
+  }
+  const bareImagePathRe =
+    /(?:^|\s)((?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|\/)[^\s"'<>|]+?\.(?:png|jpe?g|webp|gif))(?=$|[\s.,;:!?)\]])/gi;
+  for (const m of text.matchAll(bareImagePathRe)) {
+    tryAttachImage(m[1]);
+  }
+
+  const textWithBlocks = blocks.length ? `${text}${blocks.join("")}` : text;
+  if (images.length > 0) {
+    const content = [
+      { type: "text", text: textWithBlocks },
+      ...images.map((img) => ({ type: "image_url", image_url: { url: img.dataUrl } })),
+    ];
+    return { content, attached, images, warnings };
+  }
+  return { content: textWithBlocks, attached, images: [], warnings };
 }
 
 // ============================================================================
@@ -333,8 +474,17 @@ export function compactConversation(messages, keepTail = 6) {
 
   const beforeChars = toCompress.reduce((acc, m) => acc + JSON.stringify(m).length, 0);
   const userTopics = toCompress
-    .filter((m) => m.role === "user" && typeof m.content === "string")
-    .map((m) => `- ${m.content.split(/\r?\n/)[0].slice(0, 120)}`)
+    .filter((m) => m.role === "user" && (typeof m.content === "string" || Array.isArray(m.content)))
+    .map((m) => {
+      const raw =
+        typeof m.content === "string"
+          ? m.content
+          : m.content
+              .filter((p) => p?.type === "text" && typeof p.text === "string")
+              .map((p) => p.text)
+              .join(" ");
+      return `- ${raw.split(/\r?\n/)[0].slice(0, 120)}`;
+    })
     .slice(-8);
 
   const editedFiles = new Set();
@@ -384,10 +534,22 @@ export function getModelContextLimit(modelId) {
 export function estimateMessagesTokens(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return 0;
   let chars = 0;
+  let imageTokens = 0;
   for (const m of messages) {
-    chars += JSON.stringify(m).length;
+    if (m && Array.isArray(m.content)) {
+      for (const part of m.content) {
+        if (part?.type === "image_url") {
+          imageTokens += 1000;
+        } else {
+          chars += JSON.stringify(part).length;
+        }
+      }
+      chars += 32;
+    } else {
+      chars += JSON.stringify(m).length;
+    }
   }
-  return Math.ceil(chars / 4);
+  return Math.ceil(chars / 4) + imageTokens;
 }
 
 export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0) {

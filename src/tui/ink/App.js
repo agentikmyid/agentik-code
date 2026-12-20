@@ -16,6 +16,7 @@ import {
   getLatestSessionSummary,
   listSessions,
   listWorkspaceBrowserEntries,
+  loadImageAttachment,
   loadPromptHistory,
   loadRecentWorkspaces,
   loadSession,
@@ -103,6 +104,42 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
   const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
+  const headerRenderKey = [
+    state.config?.model || "",
+    state.config?.autoApprove ? 1 : 0,
+    state.config?.verbose ? 1 : 0,
+    state.gitBranch || "",
+    state.workspaceName || "",
+    state.sidebarOpen ? 1 : 0,
+    state.collapsedBlocks ? 1 : 0,
+    state.updateInfo?.latestVersion || "",
+  ].join("|");
+
+  const lastTl = Array.isArray(state.timeline) && state.timeline.length > 0
+    ? state.timeline[state.timeline.length - 1]
+    : null;
+  const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
+  const usage = state.usageTotals || {};
+  const sidebarRenderKey = showSidebar
+    ? [
+        state.config?.model || "",
+        state.workspaceName || "",
+        state.gitBranch || "",
+        state.undoCount || 0,
+        Array.isArray(state.workspaceFiles) ? state.workspaceFiles.length : 0,
+        changed.length,
+        changed[0]?.file || changed[0] || "",
+        usage.total || 0,
+        usage.prompt || 0,
+        usage.completion || 0,
+        state.lastPromptTokens || 0,
+        Array.isArray(state.timeline) ? state.timeline.length : 0,
+        lastTl?.kind || "",
+        lastTl?.status || "",
+        lastTl?.reasoning ? 1 : 0,
+      ].join("|")
+    : "";
+
   return h(
     Box,
     {
@@ -110,7 +147,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
       width: cols,
       height: rows,
     },
-    h(Header, { state, palette, cols, showSidebar }),
+    h(Header, { state, palette, cols, showSidebar, renderKey: headerRenderKey }),
     h(
       Box,
       { flexDirection: "row", flexGrow: 1, width: "100%" },
@@ -121,7 +158,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
           ? h(ModalOverlay, { state, palette })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout })
       ),
-      showSidebar ? h(Sidebar, { state, palette }) : null
+      showSidebar ? h(Sidebar, { state, palette, renderKey: sidebarRenderKey }) : null
     ),
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
@@ -201,6 +238,7 @@ export function AgentikTuiApp({
       animatingUntil: 0,
       streamingTools: [],
       queuedPrompts: [],
+      pendingAttachments: [],
       statusText: "",
       spinnerFrame: 0,
       modal: null,
@@ -262,15 +300,18 @@ export function AgentikTuiApp({
     [exit, onExitCode]
   );
 
-  // Calm spinner ticker while busy (~7 FPS, easier on the eyes & lower CPU)
+  // Low-CPU spinner ticker: 420ms (~2.4 FPS) during normal busy wait, 140ms during brief 420ms diff reveal
   useEffect(() => {
+    let tick = 0;
     const timer = setInterval(() => {
       const st = stateRef.current;
       if (!st || cleanedUpRef.current) return;
-      if (st.busy) {
-        st.spinnerFrame = (st.spinnerFrame + 1) % 1000;
-        bump();
-      }
+      const revealing = hasActiveDiffReveal(st.timeline);
+      if (!st.busy && !revealing) return;
+      tick++;
+      if (!revealing && tick % 3 !== 0) return;
+      st.spinnerFrame = (st.spinnerFrame + 1) % 1000;
+      bump();
     }, 140);
     timer.unref?.();
     return () => clearInterval(timer);
@@ -563,6 +604,46 @@ export function AgentikTuiApp({
           pushSystem(undone.message, undone.ok ? "success" : "warn");
           return;
         }
+        case "/attach": {
+          if (!arg) {
+            if (st.pendingAttachments.length === 0) {
+              pushSystem(
+                "Gunakan: /attach <path-foto> (bisa path absolut di folder lain, mis. D:\\Foto\\bug.png) atau drag-and-drop file ke terminal.",
+                "info"
+              );
+            } else {
+              pushSystem(
+                `Gambar siap kirim (${st.pendingAttachments.length}): ${st.pendingAttachments.map((a) => a.path).join(", ")}\nKetik /attach clear untuk membatalkan.`,
+                "info"
+              );
+            }
+            return;
+          }
+          if (arg.toLowerCase() === "clear" || arg.toLowerCase() === "reset") {
+            const prev = st.pendingAttachments.length;
+            st.pendingAttachments = [];
+            showToast(prev > 0 ? `${prev} lampiran gambar dibatalkan.` : "Tidak ada lampiran gambar.", 2200);
+            return;
+          }
+          if (st.pendingAttachments.length >= 4) {
+            pushSystem("Maksimal 4 gambar per pesan. Kirim pesan dulu atau ketik /attach clear.", "warn");
+            return;
+          }
+          const res = loadImageAttachment(arg, workspaceRootRef.current);
+          if (!res.ok) {
+            pushSystem(res.error, "warn");
+            return;
+          }
+          const dupKey = process.platform === "win32" ? res.path.toLowerCase() : res.path;
+          const exists = st.pendingAttachments.some(
+            (a) => (process.platform === "win32" ? a.path.toLowerCase() : a.path) === dupKey
+          );
+          if (!exists) {
+            st.pendingAttachments.push({ path: res.path, label: res.label, size: res.size });
+          }
+          showToast(`Gambar dilampirkan: ${res.label} (${Math.max(1, Math.round(res.size / 1024))} KB)`, 2600);
+          return;
+        }
         case "/copy":
           copyLatestOutput(arg.toLowerCase() === "code" ? "code" : "all");
           return;
@@ -800,7 +881,12 @@ export function AgentikTuiApp({
         return;
       }
 
-      const expanded = expandFileMentions(trimmed, workspaceRootRef.current);
+      const queuedImages = st.pendingAttachments.map((a) => a.path);
+      st.pendingAttachments = [];
+      const expanded = expandFileMentions(trimmed, workspaceRootRef.current, queuedImages);
+      if (expanded.warnings?.length > 0) {
+        showToast(expanded.warnings[0], 3500);
+      }
       if (!sessionTitleRef.current) {
         sessionTitleRef.current = trimmed.split(/\r?\n/)[0].slice(0, 60);
       }
@@ -810,6 +896,7 @@ export function AgentikTuiApp({
       st.hasUnreadBelow = false;
       st.busy = true;
       st.busyStartedAt = Date.now();
+      st.currentStep = 0;
       st.statusText = `Menghubungi ${config.model}...`;
       bump();
 
@@ -833,9 +920,10 @@ export function AgentikTuiApp({
           onEvent: (ev) => {
             switch (ev.type) {
               case "step_start":
+                st.currentStep = ev.step || (st.currentStep || 0) + 1;
                 currentAssistant = {
                   kind: "assistant",
-                  step: ev.step,
+                  step: st.currentStep,
                   startedAt: Date.now(),
                   model: ev.model || config.model,
                   reasoning: "",
@@ -953,6 +1041,7 @@ export function AgentikTuiApp({
                   entry.durationMs = ev.durationMs;
                   if (ev.ok) {
                     entry.status = "ok";
+                    entry.completedAt = Date.now();
                     const fullText = String(ev.result || "");
                     entry.fullPreview = fullText.slice(0, 3000);
                     entry.preview = fullText.split(/\r?\n/).slice(0, 5).join("\n").slice(0, 400);

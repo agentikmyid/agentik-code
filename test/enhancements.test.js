@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isToolPreApproved, runAgentTurn } from "../src/agent.js";
+import { buildSystemPrompt, isToolPreApproved, runAgentTurn, summarizeToolCall } from "../src/agent.js";
 import { runPostEditHooks } from "../src/hooks.js";
 import {
   collectWorkspaceFiles,
@@ -289,4 +289,16 @@ test("runPostEditHooks returns empty array when no hooks file exists", async () 
   } finally {
     rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test("summarizeToolCall clips long run_command strings and buildSystemPrompt forbids shell file edits", () => {
+  const longCmd = `node -e "\nconst fs = require('fs');\n${"console.log('x');\n".repeat(30)}"`;
+  const summary = summarizeToolCall("run_command", { command: longCmd });
+  assert.ok(summary.length <= 130);
+  assert.ok(!summary.includes("\n"));
+  assert.ok(summary.endsWith('…")'));
+
+  const prompt = buildSystemPrompt(process.cwd());
+  assert.match(prompt, /edit_file atau write_file/);
+  assert.match(prompt, /JANGAN gunakan run_command/);
 });

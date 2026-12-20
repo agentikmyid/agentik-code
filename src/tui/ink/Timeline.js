@@ -13,52 +13,159 @@ import { renderMarkdownLines, wrapPlainText } from "../text.js";
 
 const h = React.createElement;
 
-function buildDiffLines(entry, showFullDiff, width) {
+export const DIFF_REVEAL_DURATION_MS = 420;
+
+export function getToolVisualMeta(toolName) {
+  const name = String(toolName || "").trim().toLowerCase();
+  if (name === "edit_file" || name === "write_file") {
+    return { category: "edit", glyph: "✎", accentTone: "emerald" };
+  }
+  if (name === "run_command") {
+    return { category: "exec", glyph: "$", accentTone: "amber" };
+  }
+  if (name === "read_file" || name === "search_files" || name === "list_files" || name === "find_files") {
+    return { category: "read", glyph: "◇", accentTone: "cyan" };
+  }
+  return { category: "other", glyph: "▪", accentTone: "emerald" };
+}
+
+export function computeDiffStats(entry) {
+  const args = entry?.args || {};
+  if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
+    const oldStr = String(args.target || "");
+    const newStr = String(args.replacement || "");
+    const removed = oldStr.length > 0 ? oldStr.split(/\r?\n/).length : 0;
+    const added = newStr.length > 0 ? newStr.split(/\r?\n/).length : 0;
+    const parts = [];
+    if (added > 0) parts.push(`+${added}`);
+    if (removed > 0) parts.push(`-${removed}`);
+    return { added, removed, badge: parts.length > 0 ? `[${parts.join(" ")}]` : "" };
+  }
+  if (entry?.name === "write_file" && args.content !== undefined) {
+    const contentStr = String(args.content || "");
+    const added = contentStr.length > 0 ? contentStr.split(/\r?\n/).length : 0;
+    return { added, removed: 0, badge: added > 0 ? `[+${added}]` : "" };
+  }
+  return { added: 0, removed: 0, badge: "" };
+}
+
+function colorizeDiffBadgeSegments(text, baseTone, bold = false, dimColor = false) {
+  const str = String(text || "");
+  const fullMatch = /\[(\+\d+)?(\s*)(-\d+)?\]/.exec(str);
+  if (fullMatch && (fullMatch[1] || fullMatch[3])) {
+    const segs = [];
+    const before = str.slice(0, fullMatch.index);
+    if (before) segs.push({ text: before, tone: baseTone, bold, dimColor });
+    segs.push({ text: "[", tone: "muted", bold, dimColor });
+    if (fullMatch[1]) segs.push({ text: fullMatch[1], tone: "emerald", bold, dimColor });
+    if (fullMatch[2]) segs.push({ text: fullMatch[2], tone: baseTone, bold, dimColor });
+    if (fullMatch[3]) segs.push({ text: fullMatch[3], tone: "rose", bold, dimColor });
+    segs.push({ text: "]", tone: "muted", bold, dimColor });
+    const after = str.slice(fullMatch.index + fullMatch[0].length);
+    if (after) segs.push({ text: after, tone: baseTone, bold, dimColor });
+    return segs;
+  }
+  const splitStart = /\[(\+\d+)$/.exec(str);
+  if (splitStart) {
+    const segs = [];
+    const before = str.slice(0, splitStart.index);
+    if (before) segs.push({ text: before, tone: baseTone, bold, dimColor });
+    segs.push({ text: "[", tone: "muted", bold, dimColor });
+    segs.push({ text: splitStart[1], tone: "emerald", bold, dimColor });
+    return segs;
+  }
+  const splitEnd = /^(\s*)(-\d+)\](.*)$/.exec(str);
+  if (splitEnd) {
+    const segs = [];
+    if (splitEnd[1]) segs.push({ text: splitEnd[1], tone: baseTone, bold, dimColor });
+    segs.push({ text: splitEnd[2], tone: "rose", bold, dimColor });
+    segs.push({ text: "]", tone: "muted", bold, dimColor });
+    if (splitEnd[3]) segs.push({ text: splitEnd[3], tone: baseTone, bold, dimColor });
+    return segs;
+  }
+  return null;
+}
+
+function buildDiffLines(entry, showFullDiff, width, opts = {}) {
   const lines = [];
   const args = entry.args || {};
+  const compact = Boolean(opts.compact) && !showFullDiff;
+  const isConfirm = entry.status === "confirm";
+
   if (entry.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
     const oldLines = String(args.target || "").split(/\r?\n/);
     const newLines = String(args.replacement || "").split(/\r?\n/);
-    const limit = showFullDiff ? Infinity : 6;
+    const limit = showFullDiff ? Infinity : compact ? 4 : 6;
     const oldShown = oldLines.slice(0, limit);
     const newShown = newLines.slice(0, limit);
+    const numWidth = String(Math.max(oldShown.length, newShown.length, 1)).length;
 
-    for (const l of oldShown) {
-      for (const w of wrapPlainText(`- ${l}`, Math.max(20, width - 2))) {
-        lines.push({ text: `  ${w}`, tone: "rose" });
+    lines.push({
+      text: `  @@ edit · -${oldLines.length} / +${newLines.length} baris @@`,
+      tone: "cyan",
+      dimColor: true,
+      segments: [
+        { text: "  @@ edit · ", tone: "cyan", dimColor: true },
+        { text: `-${oldLines.length}`, tone: "rose", bold: true },
+        { text: " / ", tone: "cyan", dimColor: true },
+        { text: `+${newLines.length}`, tone: "emerald", bold: true },
+        { text: " baris @@", tone: "cyan", dimColor: true },
+      ],
+    });
+
+    for (let idx = 0; idx < oldShown.length; idx++) {
+      const ln = String(idx + 1).padStart(numWidth, " ");
+      for (const w of wrapPlainText(`- ${ln} │ ${oldShown[idx]}`, Math.max(20, width - 4))) {
+        lines.push({ text: `  │ ${w}`, tone: "rose" });
       }
     }
     if (oldLines.length > oldShown.length) {
+      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
       lines.push({
-        text: `  … (${oldLines.length - oldShown.length} baris lama lainnya — tekan [D] untuk diff penuh)`,
+        text: `  │ … (${oldLines.length - oldShown.length} baris lama lainnya${hint})`,
         tone: "muted",
         dimColor: true,
       });
     }
-    for (const l of newShown) {
-      for (const w of wrapPlainText(`+ ${l}`, Math.max(20, width - 2))) {
-        lines.push({ text: `  ${w}`, tone: "emerald" });
+    if (oldShown.length > 0 && newShown.length > 0) {
+      lines.push({ text: "  │ ───", tone: "muted", dimColor: true });
+    }
+    for (let idx = 0; idx < newShown.length; idx++) {
+      const ln = String(idx + 1).padStart(numWidth, " ");
+      for (const w of wrapPlainText(`+ ${ln} │ ${newShown[idx]}`, Math.max(20, width - 4))) {
+        lines.push({ text: `  │ ${w}`, tone: "emerald" });
       }
     }
     if (newLines.length > newShown.length) {
+      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
       lines.push({
-        text: `  … (${newLines.length - newShown.length} baris baru lainnya — tekan [D] untuk diff penuh)`,
+        text: `  │ … (${newLines.length - newShown.length} baris baru lainnya${hint})`,
         tone: "muted",
         dimColor: true,
       });
     }
   } else if (entry.name === "write_file" && args.content !== undefined) {
     const contentLines = String(args.content || "").split(/\r?\n/);
-    const limit = showFullDiff ? Infinity : 8;
+    const limit = showFullDiff ? Infinity : compact ? 6 : 8;
     const shown = contentLines.slice(0, limit);
-    for (const l of shown) {
-      for (const w of wrapPlainText(`+ ${l}`, Math.max(20, width - 2))) {
-        lines.push({ text: `  ${w}`, tone: "emerald" });
+    const numWidth = String(Math.max(shown.length, 1)).length;
+
+    lines.push({
+      text: `  @@ tulis · +${contentLines.length} baris @@`,
+      tone: "cyan",
+      dimColor: true,
+    });
+
+    for (let idx = 0; idx < shown.length; idx++) {
+      const ln = String(idx + 1).padStart(numWidth, " ");
+      for (const w of wrapPlainText(`+ ${ln} │ ${shown[idx]}`, Math.max(20, width - 4))) {
+        lines.push({ text: `  │ ${w}`, tone: "emerald" });
       }
     }
     if (contentLines.length > shown.length) {
+      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
       lines.push({
-        text: `  … (${contentLines.length - shown.length} baris lainnya — tekan [D] untuk diff penuh)`,
+        text: `  │ … (${contentLines.length - shown.length} baris lainnya${hint})`,
         tone: "muted",
         dimColor: true,
       });
@@ -95,7 +202,7 @@ function getEntryCacheKey(entry, ctx) {
     const tLen = entry.text ? entry.text.length : 0;
     const rLen = entry.reasoning ? entry.reasoning.length : 0;
     const hasTel = entry.telemetry ? 1 : 0;
-    const animKey = isStreaming ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}` : "";
+    const animKey = isStreaming ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}|${ctx.currentStep}` : "";
     return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
   }
   if (entry.kind === "tool") {
@@ -106,9 +213,17 @@ function getEntryCacheKey(entry, ctx) {
       : "";
     const liveLen = entry.liveOutput ? entry.liveOutput.length : 0;
     const spinKey = entry.status === "running" ? `run|${ctx.spinnerFrame}|${runSec}|${liveLen}` : "";
+    const revealElapsed =
+      entry.status === "ok" && entry.completedAt && (entry.name === "edit_file" || entry.name === "write_file")
+        ? ctx.now - entry.completedAt
+        : DIFF_REVEAL_DURATION_MS;
+    const revealKey =
+      revealElapsed >= 0 && revealElapsed < DIFF_REVEAL_DURATION_MS
+        ? `rev|${Math.floor(revealElapsed / 70)}|${ctx.spinnerFrame}`
+        : "done";
     const pLen = entry.preview ? entry.preview.length : 0;
     const fpLen = entry.fullPreview ? entry.fullPreview.length : 0;
-    return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${pLen}|${fpLen}`;
+    return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${revealKey}|${pLen}|${fpLen}`;
   }
   if (entry.kind === "system") {
     return `s|${ctx.width}|${entry.level || ""}|${String(entry.text || "").length}`;
@@ -141,6 +256,7 @@ export function buildTimelineLines(state, contentWidth) {
     ? Math.max(0, Math.floor((now - state.busyStartedAt) / 1000))
     : 0;
   const statusText = state.statusText || "Sedang berpikir...";
+  const currentStep = Math.max(0, Math.floor(Number(state.currentStep) || 0));
 
   for (let i = 0; i < timeline.length; i++) {
     const entry = timeline[i];
@@ -158,6 +274,7 @@ export function buildTimelineLines(state, contentWidth) {
       spinnerFrame,
       elapsedSec,
       statusText,
+      currentStep,
       busy,
       hasStreamingTools,
       now,
@@ -292,9 +409,13 @@ export function buildTimelineLines(state, contentWidth) {
           tone: "indigo",
           bold: true,
         });
-        const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText });
+        const activeStep = entry.step || currentStep;
+        const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep: activeStep });
         if (phaseInfo.phase) {
-          const phaseLines = wrapPlainText(phaseInfo.phase, Math.max(20, width - 6));
+          const phaseText = phaseInfo.stepBadge
+            ? `[${phaseInfo.stepBadge} ${phaseInfo.rail}] ${phaseInfo.phase}`
+            : phaseInfo.phase;
+          const phaseLines = wrapPlainText(phaseText, Math.max(20, width - 6));
           for (let pi = 0; pi < phaseLines.length; pi++) {
             const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
             lines.push({
@@ -320,11 +441,18 @@ export function buildTimelineLines(state, contentWidth) {
       }
       lines.push({ text: "", tone: "text" });
     } else if (entry.kind === "tool") {
+      const toolMeta = getToolVisualMeta(entry.name);
+      const isFileEdit = entry.name === "edit_file" || entry.name === "write_file";
+      const diffStats = isFileEdit ? computeDiffStats(entry) : { added: 0, removed: 0, badge: "" };
+      const revealElapsed =
+        entry.status === "ok" && isFileEdit && entry.completedAt ? now - entry.completedAt : DIFF_REVEAL_DURATION_MS;
+      const isRevealingDiff = revealElapsed >= 0 && revealElapsed < DIFF_REVEAL_DURATION_MS;
+
       let icon = "✗";
       let tone = "rose";
       if (entry.status === "ok") {
-        icon = "✓";
-        tone = "emerald";
+        icon = isRevealingDiff ? spinner : "✓";
+        tone = toolMeta.accentTone;
       } else if (entry.status === "running") {
         icon = spinner;
         tone = "amber";
@@ -346,27 +474,73 @@ export function buildTimelineLines(state, contentWidth) {
           : runningSec !== null
             ? ` (${runningSec}s)`
             : "";
-      const label = String(entry.summary || entry.name || "tool").replace(/\s+/g, " ").trim();
+      const rawLabel = String(entry.summary || entry.name || "tool").replace(/\s+/g, " ").trim();
+      const maxLabelLen = verbose ? 200 : 140;
+      const label = rawLabel.length > maxLabelLen ? `${rawLabel.slice(0, maxLabelLen - 1)}…` : rawLabel;
       const isCompleted = entry.status === "ok" || entry.status === "declined" || entry.status === "aborted";
 
       if (collapsed && isCompleted) {
-        for (const w of wrapPlainText(`${icon} ${label}${dur} · ringkas`, width)) {
+        const badgeSuffix = diffStats.badge ? ` ${diffStats.badge}` : "";
+        for (const w of wrapPlainText(`${icon} ${label}${badgeSuffix}${dur} · ringkas`, width)) {
+          const segments = diffStats.badge ? colorizeDiffBadgeSegments(w, tone, false, true) : null;
           lines.push({
             text: w,
             tone,
             dimColor: true,
+            ...(segments ? { segments } : {}),
           });
         }
       } else {
-        for (const w of wrapPlainText(`${icon} ${label}${dur}`, width)) {
-          lines.push({ text: w, tone, bold: true });
+        const badgeSuffix = diffStats.badge ? ` ${diffStats.badge}` : "";
+        const revealTag = isRevealingDiff ? " · menerapkan patch..." : "";
+        const headerText = `${toolMeta.glyph} ${label}${badgeSuffix}${dur}${revealTag}`;
+        const wrappedHeader = wrapPlainText(headerText, Math.max(20, width - 2));
+        for (let hi = 0; hi < wrappedHeader.length; hi++) {
+          const lineText = hi === 0 ? wrappedHeader[hi] : `  ${wrappedHeader[hi]}`;
+          const segments = diffStats.badge ? colorizeDiffBadgeSegments(lineText, tone, true, false) : null;
+          if (hi === 0) {
+            lines.push({
+              prefix: `${icon} `,
+              prefixTone: entry.status === "ok" ? (isRevealingDiff ? "cyan" : "emerald") : tone,
+              text: lineText,
+              tone,
+              bold: true,
+              ...(segments ? { segments } : {}),
+            });
+          } else {
+            lines.push({
+              text: lineText,
+              tone,
+              bold: true,
+              ...(segments ? { segments } : {}),
+            });
+          }
         }
 
         const showFullDiff =
           Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
-        if (entry.status === "confirm" || showFullDiff) {
-          const diffLines = buildDiffLines(entry, showFullDiff, width);
-          lines.push(...diffLines);
+        const shouldRenderDiff =
+          isFileEdit && (entry.status === "confirm" || showFullDiff || entry.status === "ok");
+        let renderedDiffCount = 0;
+        if (shouldRenderDiff) {
+          const allDiffLines = buildDiffLines(entry, showFullDiff, width, {
+            compact: entry.status === "ok" && !showFullDiff,
+          });
+          renderedDiffCount = allDiffLines.length;
+          if (isRevealingDiff && allDiffLines.length > 0) {
+            const progress = Math.min(1, Math.max(0.2, revealElapsed / DIFF_REVEAL_DURATION_MS));
+            const visibleCount = Math.max(1, Math.ceil(allDiffLines.length * progress));
+            for (let di = 0; di < visibleCount; di++) {
+              const dl = allDiffLines[di];
+              if (di === visibleCount - 1) {
+                lines.push({ ...dl, text: `${dl.text}${anim.cursor}` });
+              } else {
+                lines.push(dl);
+              }
+            }
+          } else {
+            lines.push(...allDiffLines);
+          }
         }
 
         if (verbose && entry.args) {
@@ -401,15 +575,19 @@ export function buildTimelineLines(state, contentWidth) {
               lines.push({ text: `  │ ${wrappedLive[li]}${suffix}`, tone: "cyan" });
             }
           } else {
+            const actionHint = isFileEdit
+              ? `Menerapkan perubahan file...`
+              : `Menjalankan ${entry.name || "tool"}...`;
             lines.push({
-              text: `  │ Menjalankan ${entry.name || "tool"}...`,
+              text: `  │ ${actionHint}${anim.cursor}`,
               tone: "muted",
               dimColor: true,
             });
           }
         } else {
           const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
-          if (output && entry.status !== "confirm") {
+          const skipRedundantPreview = renderedDiffCount > 0 && entry.status === "ok" && !verbose;
+          if (output && entry.status !== "confirm" && !skipRedundantPreview) {
             const allOutLines = String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5);
             const wrappedOut = [];
             for (const ol of allOutLines) {
@@ -527,9 +705,12 @@ export function buildTimelineLines(state, contentWidth) {
         lines.push({ text: `    ${wrapped[wi]}`, tone: "indigo", bold: true });
       }
     }
-    const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText });
+    const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep });
     if (phaseInfo.phase) {
-      const phaseLines = wrapPlainText(phaseInfo.phase, Math.max(20, width - 6));
+      const phaseText = phaseInfo.stepBadge
+        ? `[${phaseInfo.stepBadge} ${phaseInfo.rail}] ${phaseInfo.phase}`
+        : phaseInfo.phase;
+      const phaseLines = wrapPlainText(phaseText, Math.max(20, width - 6));
       for (let pi = 0; pi < phaseLines.length; pi++) {
         const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
         lines.push({
@@ -651,6 +832,94 @@ function WelcomeScreen({ state, palette }) {
   );
 }
 
+const BASIC_ANSI_MAP = {
+  black: "\x1b[30m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  blue: "\x1b[34m",
+  magenta: "\x1b[35m",
+  cyan: "\x1b[36m",
+  white: "\x1b[37m",
+  gray: "\x1b[90m",
+  grey: "\x1b[90m",
+  redBright: "\x1b[91m",
+  greenBright: "\x1b[92m",
+  yellowBright: "\x1b[93m",
+  blueBright: "\x1b[94m",
+  magentaBright: "\x1b[95m",
+  cyanBright: "\x1b[96m",
+  whiteBright: "\x1b[97m",
+};
+
+const ansiColorCache = new Map();
+
+function colorToAnsi(colorVal) {
+  if (!colorVal) return "";
+  const cached = ansiColorCache.get(colorVal);
+  if (cached !== undefined) return cached;
+  let code = "";
+  if (BASIC_ANSI_MAP[colorVal]) {
+    code = BASIC_ANSI_MAP[colorVal];
+  } else if (typeof colorVal === "string" && colorVal[0] === "#" && colorVal.length === 7) {
+    const r = parseInt(colorVal.slice(1, 3), 16);
+    const g = parseInt(colorVal.slice(3, 5), 16);
+    const b = parseInt(colorVal.slice(5, 7), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      code = `\x1b[38;2;${r};${g};${b}m`;
+    }
+  }
+  ansiColorCache.set(colorVal, code);
+  return code;
+}
+
+function styleAnsiSpan(text, colorVal, bold, dimColor, colorMode) {
+  const str = String(text ?? "");
+  if (!str) return "";
+  if (colorMode === "none") return str;
+  let open = "";
+  if (bold) open += "\x1b[1m";
+  if (dimColor) open += "\x1b[2m";
+  const fgCode = colorToAnsi(colorVal);
+  if (fgCode) open += fgCode;
+  return open ? `${open}${str}\x1b[0m` : str;
+}
+
+function renderTimelineLineAnsi(line, palette) {
+  const mode = palette?.mode || "truecolor";
+  const renderSegments = (segments) =>
+    segments
+      .map((seg) =>
+        styleAnsiSpan(
+          seg.text || "",
+          palette[seg.tone] ?? palette.text,
+          Boolean(seg.bold),
+          Boolean(seg.dimColor),
+          mode
+        )
+      )
+      .join("");
+  if (line.prefix) {
+    const prefixStr = styleAnsiSpan(line.prefix, palette[line.prefixTone] ?? palette.text, true, false, mode);
+    const bodyStr =
+      Array.isArray(line.segments) && line.segments.length > 0
+        ? renderSegments(line.segments)
+        : line.rawAnsi
+          ? String(line.text || "")
+          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
+    return `${prefixStr}${bodyStr}`;
+  }
+  if (Array.isArray(line.segments) && line.segments.length > 0) {
+    return renderSegments(line.segments);
+  }
+  if (line.rawAnsi) {
+    return String(line.text || " ");
+  }
+  const raw = line.text || " ";
+  if (raw === " ") return " ";
+  return styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
+}
+
 export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
   // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
@@ -678,16 +947,24 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
   const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
 
+  // Pre-render visible lines into a single ANSI text block to avoid 30-60 Yoga <Text> nodes per frame
+  const timelineText = visible.map((line) => renderTimelineLineAnsi(line, palette)).join("\n");
+
   // Vertical scrollbar thumb calculation when content overflows viewport
-  let scrollbarChars = null;
+  let scrollbarText = null;
   if (maxScroll > 0 && visible.length > 0) {
     const trackLen = visible.length;
     const thumbSize = Math.max(1, Math.round((displayHeight / lines.length) * trackLen));
     const scrollRatio = (maxScroll - clampedOffset) / maxScroll; // 0 = top, 1 = bottom
     const thumbStart = Math.round(scrollRatio * Math.max(0, trackLen - thumbSize));
-    scrollbarChars = Array.from({ length: trackLen }, (_, i) =>
-      i >= thumbStart && i < thumbStart + thumbSize ? "┃" : "│"
-    );
+    const mode = palette?.mode || "truecolor";
+    const thumbGlyph = styleAnsiSpan("┃", palette.indigo, false, false, mode);
+    const trackGlyph = styleAnsiSpan("│", palette.border, false, true, mode);
+    const sbLines = new Array(trackLen);
+    for (let i = 0; i < trackLen; i++) {
+      sbLines[i] = i >= thumbStart && i < thumbStart + thumbSize ? thumbGlyph : trackGlyph;
+    }
+    scrollbarText = sbLines.join("\n");
   }
 
   const scrollPct = maxScroll > 0 ? Math.round(((maxScroll - clampedOffset) / maxScroll) * 100) : 100;
@@ -705,54 +982,13 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
       h(
         Box,
         { flexDirection: "column", flexGrow: 1 },
-        ...visible.map((line, idx) => {
-          if (line.prefix) {
-            return h(
-              Text,
-              { key: `ln-${startIdx + idx}` },
-              h(Text, { color: palette[line.prefixTone] ?? palette.text, bold: true }, line.prefix),
-              line.rawAnsi
-                ? line.text
-                : h(
-                    Text,
-                    {
-                      color: palette[line.tone] ?? palette.text,
-                      bold: Boolean(line.bold),
-                      dimColor: Boolean(line.dimColor),
-                    },
-                    line.text || ""
-                  )
-            );
-          }
-          return line.rawAnsi
-            ? h(Text, { key: `ln-${startIdx + idx}` }, line.text)
-            : h(
-                Text,
-                {
-                  key: `ln-${startIdx + idx}`,
-                  color: palette[line.tone] ?? palette.text,
-                  bold: Boolean(line.bold),
-                  dimColor: Boolean(line.dimColor),
-                },
-                line.text || " "
-              );
-        })
+        h(Text, { wrap: "truncate-end" }, timelineText)
       ),
-      scrollbarChars
+      scrollbarText
         ? h(
             Box,
             { flexDirection: "column", width: 1, marginLeft: 1, flexShrink: 0 },
-            ...scrollbarChars.map((ch, idx) =>
-              h(
-                Text,
-                {
-                  key: `sb-${idx}`,
-                  color: ch === "┃" ? palette.indigo : palette.border,
-                  dimColor: ch !== "┃",
-                },
-                ch
-              )
-            )
+            h(Text, null, scrollbarText)
           )
         : null
     ),
