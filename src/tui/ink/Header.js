@@ -44,14 +44,16 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
       state.updateInfo
         ? h(Text, { color: palette.goldBright, bold: true }, `↑ v${state.updateInfo.latestVersion} │ `)
         : null,
-      h(
-        Text,
-        {
-          color: isAuto ? palette.amber : palette.emerald,
-          bold: true,
-        },
-        isAuto ? "AUTO" : "SAFE"
-      ),
+      state.config?.planMode
+        ? h(Text, { color: palette.cyan, bold: true }, "PLAN")
+        : h(
+            Text,
+            {
+              color: isAuto ? palette.amber : palette.emerald,
+              bold: true,
+            },
+            isAuto ? "AUTO" : "SAFE"
+          ),
       state.config?.verbose
         ? h(Text, { color: palette.indigo, bold: true }, " · VERBOSE")
         : null,

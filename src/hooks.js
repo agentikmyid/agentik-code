@@ -1,8 +1,63 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { matchGlob, runCommandTool } from "./tools.js";
 
 const HOOKS_FILENAME = ".agentik-hooks.json";
+
+function getTrustedHooksPath(home = homedir()) {
+  return join(home, ".agentik-code", "trusted-hooks.json");
+}
+
+function readTrustedHooksStore(home = homedir()) {
+  const filePath = getTrustedHooksPath(home);
+  if (!existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeWorkspaceKey(workspaceRoot) {
+  const resolved = resolve(workspaceRoot || process.cwd());
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function getProjectHooksHash(workspaceRoot) {
+  if (!workspaceRoot) return "";
+  const filePath = join(workspaceRoot, HOOKS_FILENAME);
+  if (!existsSync(filePath)) return "";
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    return createHash("sha256").update(raw).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+export function isProjectHooksTrusted(workspaceRoot, home = homedir()) {
+  const hash = getProjectHooksHash(workspaceRoot);
+  if (!hash) return true;
+  const store = readTrustedHooksStore(home);
+  return store[normalizeWorkspaceKey(workspaceRoot)] === hash;
+}
+
+export function trustProjectHooks(workspaceRoot, home = homedir()) {
+  const hash = getProjectHooksHash(workspaceRoot);
+  if (!hash) return false;
+  const filePath = getTrustedHooksPath(home);
+  mkdirSync(join(home, ".agentik-code"), { recursive: true });
+  const store = readTrustedHooksStore(home);
+  store[normalizeWorkspaceKey(workspaceRoot)] = hash;
+  writeFileSync(filePath, JSON.stringify(store, null, 2) + "\n", {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  return true;
+}
 
 export function loadProjectHooks(workspaceRoot) {
   if (!workspaceRoot) return null;
@@ -34,6 +89,16 @@ function resolveHookEntries(hookConfig) {
   return [];
 }
 
+export function getMatchingPostEditCommands(workspaceRoot, relPath, hooksOverride = null) {
+  const hooks = hooksOverride || loadProjectHooks(workspaceRoot);
+  if (!hooks || !hooks.post_edit || !relPath) return [];
+  const entries = resolveHookEntries(hooks.post_edit);
+  const normalizedPath = String(relPath).replace(/\\/g, "/");
+  return entries
+    .filter((entry) => matchGlob(normalizedPath, entry.glob))
+    .map((entry) => entry.command.replace(/\{file\}/g, normalizedPath));
+}
+
 /**
  * Runs matching post_edit hooks from `.agentik-hooks.json` (or `config.hooks`).
  * Supports `{file}` placeholder in hook commands.
@@ -42,16 +107,13 @@ export async function runPostEditHooks(workspaceRoot, relPath, options = {}) {
   const hooks = options.hooks || loadProjectHooks(workspaceRoot);
   if (!hooks || !hooks.post_edit || !relPath) return [];
 
-  const entries = resolveHookEntries(hooks.post_edit);
-  const normalizedPath = String(relPath).replace(/\\/g, "/");
-  const matched = entries.filter((entry) => matchGlob(normalizedPath, entry.glob));
-  if (matched.length === 0) return [];
+  const commands = getMatchingPostEditCommands(workspaceRoot, relPath, hooks);
+  if (commands.length === 0) return [];
 
   const results = [];
   const timeoutMs = Number(hooks.timeout_ms) > 0 ? Number(hooks.timeout_ms) : 15000;
 
-  for (const entry of matched) {
-    const cmd = entry.command.replace(/\{file\}/g, normalizedPath);
+  for (const cmd of commands) {
     try {
       const output = await runCommandTool(
         workspaceRoot,

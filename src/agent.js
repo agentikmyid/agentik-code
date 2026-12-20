@@ -3,7 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createChatCompletion } from "./client.js";
-import { runPostEditHooks } from "./hooks.js";
+import {
+  getMatchingPostEditCommands,
+  getProjectHooksHash,
+  isProjectHooksTrusted,
+  runPostEditHooks,
+  trustProjectHooks,
+} from "./hooks.js";
 import { compactConversation, shouldAutoCompact } from "./session.js";
 import {
   executeTool,
@@ -206,6 +212,7 @@ export async function runAgentTurn({
     if (onEvent) onEvent(ev);
   };
   const quiet = Boolean(onEvent);
+  undoManager?.beginTurn?.();
 
   for (let step = 1; step <= config.maxSteps; step++) {
     if (signal?.aborted) {
@@ -246,7 +253,9 @@ export async function runAgentTurn({
         apiKey: config.apiKey,
         model: config.model,
         messages,
-        tools: TOOL_SCHEMAS,
+        tools: config.planMode
+          ? TOOL_SCHEMAS.filter((t) => !MUTATING_TOOLS.has(t.function?.name))
+          : TOOL_SCHEMAS,
         stream: config.stream,
         signal,
         onRetry: (info) => {
@@ -454,6 +463,17 @@ export async function runAgentTurn({
         }
       }
 
+      if (config.planMode && MUTATING_TOOLS.has(toolName)) {
+        emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, declined: true });
+        if (!quiet) io.log(style.yellow("  ⊘ Diblokir oleh Mode PLAN (read-only)."));
+        messages.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content: "Mode PLAN aktif (read-only). Jangan ubah file atau jalankan command; susun rencana saja dan tunggu user mematikan /plan.",
+        });
+        continue;
+      }
+
       const dangerous = toolName === "run_command" && isDangerousCommand(parsedArgs.command);
       const commandPrefix = toolName === "run_command" ? getCommandPrefix(parsedArgs.command) : "";
       let approved = isToolPreApproved(toolName, parsedArgs, config);
@@ -510,10 +530,52 @@ export async function runAgentTurn({
           },
         });
         if ((toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
-          const hookResults = await runPostEditHooks(workspaceRoot, parsedArgs.path, {
-            signal,
-            hooks: config.hooks,
-          });
+          const matchingHookCmds = getMatchingPostEditCommands(workspaceRoot, parsedArgs.path, config.hooks);
+          let allowHooks = matchingHookCmds.length > 0;
+          if (allowHooks && !config.hooks && !config.trustHooks) {
+            const hooksHash = getProjectHooksHash(workspaceRoot);
+            const trusted =
+              !hooksHash ||
+              config._trustedHooksHash === hooksHash ||
+              isProjectHooksTrusted(workspaceRoot, config.hooksTrustHome);
+            if (!trusted) {
+              if (config._declinedHooks) {
+                allowHooks = false;
+              } else if (typeof confirmAction === "function") {
+                const hookDecision = await confirmAction(
+                  "run_hooks",
+                  { path: ".agentik-hooks.json", commands: matchingHookCmds },
+                  {
+                    signal,
+                    id: `${tc.id}-hooks`,
+                    summary: `Izinkan .agentik-hooks.json (${matchingHookCmds[0]})`,
+                    dangerous: false,
+                  }
+                );
+                if (hookDecision === true || hookDecision === "always") {
+                  config._trustedHooksHash = hooksHash;
+                  if (config.persistHookTrust !== false) {
+                    try {
+                      trustProjectHooks(workspaceRoot, config.hooksTrustHome);
+                    } catch {
+                      // ignore persistence errors
+                    }
+                  }
+                } else {
+                  config._declinedHooks = true;
+                  allowHooks = false;
+                }
+              } else {
+                allowHooks = false;
+              }
+            }
+          }
+          const hookResults = allowHooks
+            ? await runPostEditHooks(workspaceRoot, parsedArgs.path, {
+                signal,
+                hooks: config.hooks,
+              })
+            : [];
           if (hookResults.length > 0) {
             emit({ type: "hook_result", id: tc.id, path: parsedArgs.path, results: hookResults });
             const hookText = hookResults

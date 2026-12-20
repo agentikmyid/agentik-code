@@ -51,6 +51,21 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
+export function parseRetryAfterMs(headerVal, maxMs = 15000) {
+  if (!headerVal) return 0;
+  const trimmed = String(headerVal).trim();
+  if (!trimmed) return 0;
+  const secs = Number(trimmed);
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.min(Math.round(secs * 1000), maxMs);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(Math.max(0, dateMs - Date.now()), maxMs);
+  }
+  return 0;
+}
+
 export async function createChatCompletion({
   baseUrl,
   apiKey,
@@ -64,19 +79,50 @@ export async function createChatCompletion({
   onRetry = null,
   maxRetries = 2,
   retryBaseMs = 600,
+  idleTimeoutMs = 90000,
   signal = undefined,
 }) {
   const isRetryableStreamError = (err) => {
     if (!err) return false;
     if (err instanceof TypeError) return true;
+    if (err.code === "STREAM_IDLE_TIMEOUT") return true;
     const msg = [err.message, err.cause?.message, err.cause?.code, err.code].filter(Boolean).join(" ");
-    return /terminated|socket|econnreset|etimedout|und_err|premature close|aborted|network/i.test(msg);
+    return /terminated|socket|econnreset|etimedout|und_err|premature close|aborted|network|idle timeout/i.test(msg);
   };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     let res = null;
     let emittedAny = false;
+    let timedOut = false;
+    let idleTimer = null;
+    const reqController = new AbortController();
+    const onCallerAbort = () => reqController.abort();
+    if (signal?.aborted) {
+      reqController.abort();
+    } else if (signal) {
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+    const armIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (Number(idleTimeoutMs) > 0) {
+        idleTimer = setTimeout(() => {
+          timedOut = true;
+          reqController.abort();
+        }, Number(idleTimeoutMs));
+      }
+    };
+    const clearTimers = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (signal) {
+        signal.removeEventListener("abort", onCallerAbort);
+      }
+    };
+
     try {
+      armIdleTimer();
       res = await fetch(baseUrl + "/chat/completions", {
         method: "POST",
         headers: {
@@ -91,13 +137,16 @@ export async function createChatCompletion({
           stream,
           stream_options: stream ? { include_usage: true } : undefined,
         }),
-        signal,
+        signal: reqController.signal,
       });
+      armIdleTimer();
 
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
         if (RETRYABLE_STATUS.has(res.status) && attempt < maxRetries) {
-          const delayMs = retryBaseMs * Math.pow(2, attempt);
+          const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+          const delayMs = retryAfterMs > 0 ? retryAfterMs : retryBaseMs * Math.pow(2, attempt);
+          clearTimers();
           if (onRetry) {
             onRetry({ attempt: attempt + 1, maxRetries, delayMs, reason: "HTTP " + res.status });
           }
@@ -146,33 +195,47 @@ export async function createChatCompletion({
           emittedAny = true;
           if (onToolCallDelta) onToolCallDelta(info);
         },
-        signal,
+        onActivity: armIdleTimer,
+        signal: reqController.signal,
       });
     } catch (err) {
+      if (timedOut && !signal?.aborted) {
+        const timeoutErr = new Error(
+          `Koneksi ke gateway Agentik tidak merespons selama ${Math.round(Number(idleTimeoutMs) / 1000)} detik (idle timeout).`
+        );
+        timeoutErr.code = "STREAM_IDLE_TIMEOUT";
+        err = timeoutErr;
+      }
       if (err?.name === "AbortError" || signal?.aborted) {
         throw err;
       }
       const retryable = !res || isRetryableStreamError(err);
       if (retryable && !emittedAny && attempt < maxRetries) {
         const delayMs = retryBaseMs * Math.pow(2, attempt);
+        clearTimers();
         if (onRetry) {
           onRetry({
             attempt: attempt + 1,
             maxRetries,
             delayMs,
-            reason: res ? "Koneksi stream terputus" : err.message,
+            reason: err.code === "STREAM_IDLE_TIMEOUT" ? "Stream idle timeout" : res ? "Koneksi stream terputus" : err.message,
           });
         }
         await sleepWithSignal(delayMs, signal);
         continue;
       }
       if (retryable) {
+        if (err.code === "STREAM_IDLE_TIMEOUT") {
+          throw err;
+        }
         if (!res) {
           throw new Error("Gagal terhubung ke gateway Agentik (" + baseUrl + "): " + err.message);
         }
         throw new Error("Koneksi stream ke gateway Agentik terputus (" + (err.message || "terminated") + "). Silakan kirim ulang pesan atau coba lagi.");
       }
       throw err;
+    } finally {
+      clearTimers();
     }
   }
 }
@@ -189,7 +252,13 @@ function extractReasoningField(obj) {
 
 export async function parseSseStream(body, callbacks = null) {
   const opts = typeof callbacks === "function" ? { onTextDelta: callbacks } : callbacks || {};
-  const { onTextDelta = null, onReasoningDelta = null, onToolCallDelta = null, signal = undefined } = opts;
+  const {
+    onTextDelta = null,
+    onReasoningDelta = null,
+    onToolCallDelta = null,
+    onActivity = null,
+    signal = undefined,
+  } = opts;
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -273,6 +342,7 @@ export async function parseSseStream(body, callbacks = null) {
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (onActivity) onActivity();
       if (signal?.aborted) {
         const err = new Error("Permintaan dibatalkan oleh user.");
         err.name = "AbortError";

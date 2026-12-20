@@ -207,13 +207,47 @@ export const CONFIRM_OPTIONS = [
 ];
 
 export function getConfirmOptions(pendingConfirm) {
+  if (!pendingConfirm) return CONFIRM_OPTIONS;
+  if (pendingConfirm.dangerous) {
+    return [
+      {
+        key: "y",
+        action: "allow",
+        label: "[Y] TETAP JALANKAN",
+        desc: "Perintah berisiko — izinkan sekali ini saja",
+        color: () => theme.rose,
+        pill: () => theme.pillDown,
+      },
+      CONFIRM_OPTIONS[1],
+      CONFIRM_OPTIONS[3],
+    ];
+  }
   const supportsDiff =
-    pendingConfirm && (pendingConfirm.toolName === "edit_file" || pendingConfirm.toolName === "write_file");
-  if (!supportsDiff) return CONFIRM_OPTIONS;
-  const expanded = Boolean(pendingConfirm.showFullDiff);
-  return [
-    ...CONFIRM_OPTIONS,
-    {
+    pendingConfirm.toolName === "edit_file" || pendingConfirm.toolName === "write_file";
+  const opts = [CONFIRM_OPTIONS[0], CONFIRM_OPTIONS[1], CONFIRM_OPTIONS[2]];
+  if (supportsDiff) {
+    opts.push({
+      key: "e",
+      action: "always_edits",
+      label: "[E] ALLOW EDITS",
+      desc: "Izinkan semua edit/tulis file di sesi ini (tetap konfirmasi run_command)",
+      color: () => theme.cyan,
+      pill: () => theme.pillBlue,
+    });
+  } else if (pendingConfirm.toolName === "run_command" && pendingConfirm.commandPrefix) {
+    opts.push({
+      key: "p",
+      action: "always_prefix",
+      label: `[P] ALLOW '${pendingConfirm.commandPrefix}'`,
+      desc: `Izinkan perintah berawalan '${pendingConfirm.commandPrefix}' di sesi ini`,
+      color: () => theme.cyan,
+      pill: () => theme.pillBlue,
+    });
+  }
+  opts.push(CONFIRM_OPTIONS[3]);
+  if (supportsDiff) {
+    const expanded = Boolean(pendingConfirm.showFullDiff);
+    opts.push({
       key: "d",
       action: "toggle_diff",
       label: expanded ? "[D] RINGKAS DIFF" : "[D] DIFF PENUH",
@@ -222,8 +256,9 @@ export function getConfirmOptions(pendingConfirm) {
         : "Perluas seluruh baris perubahan file di timeline",
       color: () => theme.cyan,
       pill: () => theme.pillBlue,
-    },
-  ];
+    });
+  }
+  return opts;
 }
 
 export const SLASH_COMMANDS = [
@@ -231,7 +266,10 @@ export const SLASH_COMMANDS = [
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/sessions", desc: "Lanjutkan atau hapus sesi percakapan tersimpan", args: "[delete <id>|clear]" },
+  { cmd: "/plan", desc: "Toggle mode PLAN (read-only: susun rencana tanpa edit file)", args: "" },
+  { cmd: "/init", desc: "Buat AGENTS.md otomatis dari struktur proyek", args: "[--force]" },
   { cmd: "/undo", desc: "Batalkan edit file terakhir oleh agent", args: "" },
+  { cmd: "/rewind", desc: "Batalkan seluruh perubahan file pada giliran terakhir", args: "" },
   { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
   { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
   { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },

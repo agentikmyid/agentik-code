@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
 import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
+import { initAgentsMd } from "../../init.js";
 import {
   appendPromptHistory,
   clearAllSessions,
@@ -634,6 +635,36 @@ export function AgentikTuiApp({
           pushSystem(undone.message, undone.ok ? "success" : "warn");
           return;
         }
+        case "/rewind": {
+          const rewound = undoManagerRef.current.rewindLastTurn();
+          st.undoCount = undoManagerRef.current.count();
+          st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
+          pushSystem(rewound.message, rewound.ok ? "success" : "warn");
+          return;
+        }
+        case "/plan":
+          config.planMode = !config.planMode;
+          pushSystem(
+            config.planMode
+              ? "Mode PLAN aktif (read-only) — agent hanya membaca kode & menyusun rencana tanpa mengedit file."
+              : "Mode PLAN dimatikan — agent kembali bisa mengedit file & menjalankan command.",
+            config.planMode ? "info" : "success"
+          );
+          bump();
+          return;
+        case "/init": {
+          const force = /--force|-f/i.test(arg);
+          const res = initAgentsMd(workspaceRootRef.current, { force });
+          if (res.created) {
+            st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+            st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
+            if (messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
+              messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current);
+            }
+          }
+          pushSystem(res.message, res.created ? "success" : "warn");
+          return;
+        }
         case "/attach": {
           if (!arg) {
             if (st.pendingAttachments.length === 0) {
@@ -840,6 +871,8 @@ export function AgentikTuiApp({
           toolName,
           args,
           summary: opts.summary || toolName,
+          dangerous: Boolean(opts.dangerous),
+          commandPrefix: opts.commandPrefix || "",
           selectedIdx: 0,
           showFullDiff: false,
           toggleDiff: () => {
@@ -854,7 +887,10 @@ export function AgentikTuiApp({
           resolve: (decision) => {
             opts.signal?.removeEventListener("abort", onAbort);
             st.pendingConfirm = null;
-            if (toolEntry && (decision === true || decision === "always")) {
+            if (
+              toolEntry &&
+              (decision === true || decision === "always" || decision === "always_edits" || decision === "always_prefix")
+            ) {
               toolEntry.status = "running";
             }
             bump();
@@ -1104,6 +1140,22 @@ export function AgentikTuiApp({
                   }
                 }
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
+              }
+              case "auto_compact":
+                st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+                showToast(
+                  `⚡ Auto-compact: ${ev.removedCount} pesan lama diringkas (hemat ~${Math.round((ev.savedChars || 0) / 4)} token).`,
+                  3200
+                );
+                break;
+              case "hook_result": {
+                const failed = (ev.results || []).filter((r) => !r.ok);
+                if (failed.length > 0) {
+                  showToast(`⚠ Hook gagal (${ev.path}): ${failed[0].command}`, 3500);
+                } else if (ev.results?.length > 0) {
+                  showToast(`✓ Post-edit hook OK (${ev.results.length}): ${ev.path}`, 2400);
+                }
                 break;
               }
               case "turn_aborted":
@@ -1480,6 +1532,13 @@ export function AgentikTuiApp({
         } else if (action === "always") {
           st.pendingConfirm.resolve("always");
           showToast("Mode AUTO-APPROVE aktif untuk sesi ini.");
+        } else if (action === "always_edits") {
+          st.pendingConfirm.resolve("always_edits");
+          showToast("Semua edit/tulis file diizinkan otomatis di sesi ini.");
+        } else if (action === "always_prefix") {
+          const pfx = st.pendingConfirm.commandPrefix || "command";
+          st.pendingConfirm.resolve("always_prefix");
+          showToast(`Perintah '${pfx}' diizinkan otomatis di sesi ini.`);
         } else if (action === "toggle_diff") {
           st.pendingConfirm.toggleDiff?.();
         } else if (action === "cancel") {
@@ -1504,7 +1563,11 @@ export function AgentikTuiApp({
         applyConfirmAction("allow");
       } else if (lower === "n") {
         applyConfirmAction("deny");
-      } else if (lower === "a") {
+      } else if (lower === "e" && confirmOptions.some((o) => o.action === "always_edits")) {
+        applyConfirmAction("always_edits");
+      } else if (lower === "p" && confirmOptions.some((o) => o.action === "always_prefix")) {
+        applyConfirmAction("always_prefix");
+      } else if (lower === "a" && confirmOptions.some((o) => o.action === "always")) {
         applyConfirmAction("always");
       } else if (lower === "d" && confirmOptions.some((o) => o.action === "toggle_diff")) {
         applyConfirmAction("toggle_diff");

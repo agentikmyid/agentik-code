@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { buildSystemPrompt, isToolPreApproved, runAgentTurn, summarizeToolCall } from "../src/agent.js";
-import { runPostEditHooks } from "../src/hooks.js";
+import { createChatCompletion, parseRetryAfterMs } from "../src/client.js";
+import { isProjectHooksTrusted, runPostEditHooks, trustProjectHooks } from "../src/hooks.js";
+import { initAgentsMd } from "../src/init.js";
+import { renderTuiFrame } from "../src/tui/app.js";
+import { stripAnsi } from "../src/tui/text.js";
 import {
   collectWorkspaceFiles,
   createUndoManager,
@@ -253,6 +257,7 @@ test("runAgentTurn discards undo snapshot on failed edit, runs read-only tools i
         maxSteps: 6,
         stream: false,
         autoCompactTokenLimit: 500,
+        persistHookTrust: false,
       },
       usageTotals: { prompt: 0, completion: 0, total: 0 },
       confirmAction: async () => true,
@@ -301,4 +306,239 @@ test("summarizeToolCall clips long run_command strings and buildSystemPrompt for
   const prompt = buildSystemPrompt(process.cwd());
   assert.match(prompt, /edit_file atau write_file/);
   assert.match(prompt, /JANGAN gunakan run_command/);
+});
+
+test("project hooks trust store verifies SHA-256 hash and invalidates on modification", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-hooktrust-ws-"));
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-hooktrust-home-"));
+  try {
+    // No hooks file -> trusted by default
+    assert.equal(isProjectHooksTrusted(ws, fakeHome), true);
+
+    writeFileTool(ws, {
+      path: ".agentik-hooks.json",
+      content: JSON.stringify({ post_edit: { "*.js": "node --check {file}" } }),
+    });
+    assert.equal(isProjectHooksTrusted(ws, fakeHome), false);
+    assert.equal(trustProjectHooks(ws, fakeHome), true);
+    assert.equal(isProjectHooksTrusted(ws, fakeHome), true);
+
+    // Tampering with .agentik-hooks.json invalidates trust
+    writeFileTool(ws, {
+      path: ".agentik-hooks.json",
+      content: JSON.stringify({ post_edit: { "*": "echo tampered" } }),
+    });
+    assert.equal(isProjectHooksTrusted(ws, fakeHome), false);
+  } finally {
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("parseRetryAfterMs and createChatCompletion idleTimeoutMs watchdog handle stalled streams", async () => {
+  assert.equal(parseRetryAfterMs("3"), 3000);
+  assert.equal(parseRetryAfterMs("999", 15000), 15000);
+  assert.equal(parseRetryAfterMs(""), 0);
+
+  // Server that hangs on attempt 1 and succeeds on attempt 2
+  let attempts = 0;
+  const server = createServer((req, res) => {
+    attempts++;
+    if (attempts === 1) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      // intentionally stall without sending chunks
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Pulih setelah timeout!" } }] }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  try {
+    const retries = [];
+    const res = await createChatCompletion({
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: "test",
+      model: "gemini-4-hydrogen",
+      messages: [{ role: "user", content: "halo" }],
+      stream: true,
+      idleTimeoutMs: 120,
+      retryBaseMs: 20,
+      maxRetries: 1,
+      onRetry: (info) => retries.push(info),
+    });
+    assert.equal(attempts, 2);
+    assert.equal(retries.length, 1);
+    assert.match(retries[0].reason, /idle timeout/i);
+    assert.equal(res.message.content, "Pulih setelah timeout!");
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("planMode restricts tools to read-only, initAgentsMd generates AGENTS.md, and rewindLastTurn rolls back a full turn", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-v22-ws-"));
+  try {
+    writeFileTool(ws, {
+      path: "package.json",
+      content: JSON.stringify({ name: "demo-app", description: "Aplikasi demo", scripts: { test: "node --test" }, dependencies: { react: "^19.0.0" } }),
+    });
+    writeFileTool(ws, { path: "a.js", content: "v1\n" });
+    writeFileTool(ws, { path: "b.js", content: "v1\n" });
+
+    // 1. /init generates AGENTS.md and guards overwrite unless --force
+    const firstInit = initAgentsMd(ws);
+    assert.equal(firstInit.created, true);
+    assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /demo-app/);
+    assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /npm run test/);
+    const secondInit = initAgentsMd(ws);
+    assert.equal(secondInit.created, false);
+    assert.equal(initAgentsMd(ws, { force: true }).created, true);
+
+    // 2. /rewind rolls back all edits from turn 2 while keeping turn 1 intact
+    const undo = createUndoManager(ws);
+    undo.beginTurn();
+    undo.recordBeforeMutate("a.js", "edit_file");
+    writeFileTool(ws, { path: "a.js", content: "turn1\n" });
+
+    undo.beginTurn();
+    undo.recordBeforeMutate("a.js", "edit_file");
+    writeFileTool(ws, { path: "a.js", content: "turn2\n" });
+    undo.recordBeforeMutate("b.js", "edit_file");
+    writeFileTool(ws, { path: "b.js", content: "turn2\n" });
+
+    const rewound = undo.rewindLastTurn();
+    assert.equal(rewound.ok, true);
+    assert.equal(rewound.count, 2);
+    assert.equal(readFileSync(join(ws, "a.js"), "utf8"), "turn1\n");
+    assert.equal(readFileSync(join(ws, "b.js"), "utf8"), "v1\n");
+
+    // 3. planMode passes only read-only tools and blocks mutating edit_file
+    let receivedToolNames = [];
+    let callNo = 0;
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        callNo++;
+        const parsed = JSON.parse(body);
+        if (callNo === 1) {
+          receivedToolNames = (parsed.tools || []).map((t) => t.function.name);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: null,
+                    tool_calls: [
+                      { id: "p1", type: "function", function: { name: "edit_file", arguments: JSON.stringify({ path: "a.js", target: "turn1", replacement: "hacked" }) } },
+                    ],
+                  },
+                },
+              ],
+            })
+          );
+        } else {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Rencana siap." } }] }));
+        }
+      });
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const msgs = [{ role: "system", content: "sys" }, { role: "user", content: "rencanakan" }];
+      await runAgentTurn({
+        workspaceRoot: ws,
+        messages: msgs,
+        config: {
+          baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+          apiKey: "test",
+          model: "gemini-4-hydrogen",
+          autoApprove: true,
+          planMode: true,
+          maxSteps: 3,
+          stream: false,
+        },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        confirmAction: async () => true,
+        io: { log: () => {}, error: () => {}, write: () => {} },
+      });
+      assert.ok(!receivedToolNames.includes("edit_file"));
+      assert.ok(!receivedToolNames.includes("run_command"));
+      assert.ok(receivedToolNames.includes("read_file"));
+      assert.equal(readFileSync(join(ws, "a.js"), "utf8"), "turn1\n");
+      const blockedToolMsg = msgs.find((m) => m.role === "tool" && m.tool_call_id === "p1");
+      assert.match(blockedToolMsg.content, /Mode PLAN aktif/);
+    } finally {
+      server.close();
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("TUI ConfirmBar renders dangerous warning & granular scope buttons, and Header shows PLAN badge", () => {
+  const baseState = {
+    workspaceName: "demo",
+    gitBranch: "main",
+    workspaceFiles: [],
+    config: { model: "gemini-4-hydrogen", autoApprove: false, planMode: true, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    timeline: [],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    modal: null,
+    modalIdx: 0,
+    sessionList: [],
+    slashIdx: 0,
+    fileIdx: 0,
+    toast: "",
+  };
+
+  const dangerousFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        pendingConfirm: {
+          toolName: "run_command",
+          summary: 'run_command("rm -rf ./tmp")',
+          dangerous: true,
+          commandPrefix: "rm",
+          selectedIdx: 0,
+        },
+      },
+      110,
+      26
+    ).frame
+  );
+  assert.match(dangerousFrame, /PLAN/);
+  assert.match(dangerousFrame, /PERINTAH BERISIKO: RUN_COMMAND/);
+  assert.match(dangerousFrame, /TETAP JALANKAN/);
+  assert.doesNotMatch(dangerousFrame, /ALWAYS \(SESI\)/);
+
+  const prefixFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        pendingConfirm: {
+          toolName: "run_command",
+          summary: 'run_command("npm test")',
+          dangerous: false,
+          commandPrefix: "npm test",
+          selectedIdx: 0,
+        },
+      },
+      110,
+      26
+    ).frame
+  );
+  assert.match(prefixFrame, /\[P\] ALLOW 'npm test'/);
 });

@@ -198,8 +198,34 @@ export function clearAllSessions(home = homedir()) {
 // ============================================================================
 export function createUndoManager(workspaceRoot) {
   const stack = [];
+  let currentTurnId = 0;
+
+  const restoreEntry = (entry) => {
+    if (entry.existed) {
+      mkdirSync(dirname(entry.full), { recursive: true });
+      writeFileSync(entry.full, entry.previousContent ?? "", "utf8");
+      return {
+        ok: true,
+        path: entry.path,
+        message: `Berhasil undo ${entry.toolName}: ${entry.path} dikembalikan ke kondisi sebelumnya.`,
+      };
+    }
+    if (existsSync(entry.full)) {
+      unlinkSync(entry.full);
+    }
+    return {
+      ok: true,
+      path: entry.path,
+      message: `Berhasil undo ${entry.toolName}: file baru ${entry.path} dihapus.`,
+    };
+  };
 
   return {
+    beginTurn() {
+      currentTurnId++;
+      return currentTurnId;
+    },
+
     recordBeforeMutate(relPath, toolName) {
       try {
         const full = resolveInsideWorkspace(workspaceRoot, relPath);
@@ -211,9 +237,10 @@ export function createUndoManager(workspaceRoot) {
           existed,
           previousContent,
           toolName,
+          turnId: currentTurnId,
           timestamp: Date.now(),
         });
-        if (stack.length > 40) stack.shift();
+        if (stack.length > 60) stack.shift();
         return previousContent;
       } catch {
         return null;
@@ -226,26 +253,39 @@ export function createUndoManager(workspaceRoot) {
       }
       const entry = stack.pop();
       try {
-        if (entry.existed) {
-          mkdirSync(dirname(entry.full), { recursive: true });
-          writeFileSync(entry.full, entry.previousContent ?? "", "utf8");
-          return {
-            ok: true,
-            path: entry.path,
-            message: `Berhasil undo ${entry.toolName}: ${entry.path} dikembalikan ke kondisi sebelumnya.`,
-          };
-        }
-        if (existsSync(entry.full)) {
-          unlinkSync(entry.full);
-        }
-        return {
-          ok: true,
-          path: entry.path,
-          message: `Berhasil undo ${entry.toolName}: file baru ${entry.path} dihapus.`,
-        };
+        return restoreEntry(entry);
       } catch (err) {
         return { ok: false, message: `Gagal undo ${entry.path}: ${err.message}` };
       }
+    },
+
+    rewindLastTurn() {
+      if (stack.length === 0) {
+        return { ok: false, count: 0, files: [], message: "Belum ada checkpoint giliran yang bisa di-rewind." };
+      }
+      const targetTurn = stack[stack.length - 1].turnId;
+      const restoredFiles = [];
+      const errors = [];
+      let count = 0;
+      while (stack.length > 0 && stack[stack.length - 1].turnId === targetTurn) {
+        const entry = stack.pop();
+        try {
+          restoreEntry(entry);
+          count++;
+          if (!restoredFiles.includes(entry.path)) restoredFiles.push(entry.path);
+        } catch (err) {
+          errors.push(`${entry.path}: ${err.message}`);
+        }
+      }
+      if (errors.length > 0 && count === 0) {
+        return { ok: false, count: 0, files: [], message: `Gagal rewind: ${errors.join("; ")}` };
+      }
+      return {
+        ok: true,
+        count,
+        files: restoredFiles,
+        message: `Berhasil rewind ${count} perubahan pada ${restoredFiles.length} file (${restoredFiles.join(", ")}).`,
+      };
     },
 
     discardLast() {

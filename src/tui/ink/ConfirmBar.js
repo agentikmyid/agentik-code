@@ -14,20 +14,27 @@ export function ConfirmBar({ pendingConfirm, palette }) {
     .replace(/\s+/g, " ")
     .trim();
 
+  const isDangerous = Boolean(pendingConfirm.dangerous);
+  const borderCol = isDangerous ? palette.rose : palette.goldBright;
+
   return h(
     Box,
     {
       flexDirection: "column",
       flexShrink: 0,
       borderStyle: "round",
-      borderColor: palette.goldBright,
+      borderColor: borderCol,
       paddingX: 1,
       width: "100%",
     },
     h(
       Text,
       { wrap: "truncate-end" },
-      h(Text, { color: palette.goldBright, bold: true }, `■ KONFIRMASI: ${toolTitle}`),
+      h(
+        Text,
+        { color: borderCol, bold: true },
+        isDangerous ? `⚠ PERINTAH BERISIKO: ${toolTitle}` : `■ KONFIRMASI: ${toolTitle}`
+      ),
       h(Text, { color: palette.muted }, ` — ${cleanSummary}`)
     ),
     h(
@@ -37,12 +44,14 @@ export function ConfirmBar({ pendingConfirm, palette }) {
         const isSel = idx === selectedIdx;
         const color =
           opt.action === "allow"
-            ? palette.emerald
+            ? isDangerous
+              ? palette.rose
+              : palette.emerald
             : opt.action === "deny"
               ? palette.rose
               : opt.action === "always"
                 ? palette.goldBright
-                : opt.action === "toggle_diff"
+                : opt.action === "always_edits" || opt.action === "always_prefix" || opt.action === "toggle_diff"
                   ? palette.cyan
                   : palette.muted;
         return h(

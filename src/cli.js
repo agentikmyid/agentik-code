@@ -2,6 +2,7 @@ import { execSync, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
+import { initAgentsMd } from "./init.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
@@ -658,9 +659,26 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
+              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /plan, /init [--force], /cd <path>, /workspace <path>, /undo, /rewind, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
             );
             continue;
+          case "/plan":
+            config.planMode = !config.planMode;
+            io.log(
+              config.planMode
+                ? style.cyan("Mode PLAN aktif (read-only: susun rencana tanpa mengubah file).")
+                : style.green("Mode PLAN dimatikan — agent kembali bisa mengedit file.")
+            );
+            continue;
+          case "/init": {
+            const force = /--force|-f/i.test(arg);
+            const res = initAgentsMd(workspaceRoot, { force });
+            if (res.created && messages.length > 0 && messages[0].role === "system") {
+              messages[0].content = buildSystemPrompt(workspaceRoot);
+            }
+            io.log(res.created ? style.green(res.message) : style.yellow(res.message));
+            continue;
+          }
           case "/attach": {
             if (!arg) {
               io.log(
@@ -758,6 +776,11 @@ export async function runCli(
           case "/undo": {
             const undone = undoManager.undoLast();
             io.log(undone.ok ? style.green(undone.message) : style.yellow(undone.message));
+            continue;
+          }
+          case "/rewind": {
+            const rewound = undoManager.rewindLastTurn();
+            io.log(rewound.ok ? style.green(rewound.message) : style.yellow(rewound.message));
             continue;
           }
           case "/compact": {

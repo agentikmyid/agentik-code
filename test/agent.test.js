@@ -319,7 +319,11 @@ test("runAgentTurn abort fills cancelled tool results to keep message history va
     assert.equal(toolMsgs[1].tool_call_id, "call_second");
   } finally {
     server.close();
-    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
