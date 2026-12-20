@@ -198,11 +198,14 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   applyClassicWindowsConsoleFont();
 
   // Enter alternate screen + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0).
-  // Mouse tracking starts OFF by default so native drag-highlight & right-click paste work cleanly;
-  // users can toggle wheel + draggable scrollbar anytime with /mouse.
+  // Mouse tracking starts ON by default for scroll wheel + draggable scrollbar;
+  // users can hold Shift for native select/paste or toggle OFF anytime with /mouse.
   stdout.write(
     "\x1b[?1049h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
   );
+  if (process.stdin.isTTY) {
+    setMouseTracking(true);
+  }
   process.on("exit", restoreTerminal);
 
   const mouseEmitter = new EventEmitter();
@@ -231,6 +234,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         ...(mouseProxy ? { stdin: mouseProxy.stdin } : {}),
         exitOnCtrlC: false,
         patchConsole: false,
+        incrementalRendering: true,
+        maxFps: 60,
       }
     );
     await instance.waitUntilExit();

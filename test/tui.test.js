@@ -568,3 +568,59 @@ test("TUI mouse wheel filtering proxy, visual scrollbar, and scroll banner work 
   assert.match(confirmPlain, /» \[Y\] IZINKAN/);
   assert.match(confirmPlain, /Sidebar auto-hide \(<104 kol\) │ SAFE/);
 });
+
+test("TUI renders animated thinking indicator while waiting and during active reasoning stream", () => {
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    config: { model: "gemini-4-neon-thinking", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 10, completion: 0, total: 10 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: Date.now() - 3000,
+    statusText: "gemini-4-neon-thinking sedang berpikir...",
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  // 1. Waiting for first token after user message
+  const waitF0 = stripAnsi(
+    renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }], spinnerFrame: 0 }, 96, 24).frame
+  );
+  const waitF2 = stripAnsi(
+    renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }], spinnerFrame: 2 }, 96, 24).frame
+  );
+  assert.match(waitF0, /⠋ ◇ THINKING\s+▰▱▱▱▱/);
+  assert.match(waitF2, /⠹ ◈ THINKING\s+▱▰▰▱▱/);
+
+  // 2. Actively streaming reasoning_delta (animates header + blinking cursor)
+  const reasoningEntry = { kind: "assistant", model: "gemini-4-neon-thinking", reasoning: "Menganalisis kode", text: "" };
+  const streamF0 = stripAnsi(
+    renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 0 }, 96, 24).frame
+  );
+  const streamF3 = stripAnsi(
+    renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 3 }, 96, 24).frame
+  );
+  assert.match(streamF0, /⠋ ◇ THINKING\s+▰▱▱▱▱/);
+  assert.match(streamF0, /│ Menganalisis kode▌/);
+  assert.match(streamF3, /⠸ ◈ THINKING\s+▱▱▰▰▱/);
+  assert.doesNotMatch(streamF3, /Menganalisis kode▌/);
+
+  // 3. Settled state once turn finishes
+  const doneFrame = stripAnsi(
+    renderTuiFrame(
+      { ...base, busy: false, statusText: "", timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 0 },
+      96,
+      24
+    ).frame
+  );
+  assert.match(doneFrame, /◈ THINKING/);
+  assert.doesNotMatch(doneFrame, /▰▱▱▱▱/);
+});
+

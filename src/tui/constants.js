@@ -2,6 +2,29 @@ import { VERIFIED_MODELS } from "../config.js";
 import { theme } from "./text.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+export const THINKING_PULSE_FRAMES = ["◇", "◈", "◆", "◈"];
+export const THINKING_WAVE_FRAMES = [
+  "▰▱▱▱▱",
+  "▰▰▱▱▱",
+  "▱▰▰▱▱",
+  "▱▱▰▰▱",
+  "▱▱▱▰▰",
+  "▱▱▱▱▰",
+  "▱▱▱▰▰",
+  "▱▱▰▰▱",
+  "▱▰▰▱▱",
+  "▰▰▱▱▱",
+];
+
+export function getThinkingAnimation(frame = 0) {
+  const idx = Math.max(0, Math.floor(Number(frame) || 0));
+  return {
+    spinner: SPINNER_FRAMES[idx % SPINNER_FRAMES.length],
+    pulse: THINKING_PULSE_FRAMES[Math.floor(idx / 2) % THINKING_PULSE_FRAMES.length],
+    wave: THINKING_WAVE_FRAMES[idx % THINKING_WAVE_FRAMES.length],
+    cursor: idx % 4 < 2 ? "▌" : " ",
+  };
+}
 
 export const CONFIRM_OPTIONS = [
   { key: "y", action: "allow", label: "[Y] IZINKAN", desc: "Izinkan aksi ini sekali saja", color: () => theme.emerald, pill: () => theme.pillOk },

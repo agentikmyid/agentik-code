@@ -28,6 +28,7 @@ export const VERIFIED_MODELS = Object.freeze([
 ]);
 
 export const DEFAULT_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_MAX_STEPS = 50;
 
 export function resolveModelAlias(input) {
   if (!input) return DEFAULT_MODEL;
@@ -71,7 +72,12 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
   const baseUrl = (flags["base-url"] || env.OPENAI_BASE_URL || saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
   const model = resolveModelAlias(flags.model || env.AGENTIK_MODEL || saved.model || DEFAULT_MODEL);
   const autoApprove = Boolean(flags.auto || flags.yes);
-  const maxSteps = Number(flags["max-steps"]) > 0 ? Number(flags["max-steps"]) : 15;
+  const maxSteps =
+    Number(flags["max-steps"]) > 0
+      ? Number(flags["max-steps"])
+      : Number(saved.maxSteps) > 0
+        ? Number(saved.maxSteps)
+        : DEFAULT_MAX_STEPS;
   const stream = flags["no-stream"] ? false : true;
   const showThinking = flags["no-thinking"] ? false : saved.showThinking !== false;
   const verbose = Boolean(flags.verbose || saved.verbose);

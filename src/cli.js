@@ -102,7 +102,7 @@ Opsi:
   -y, --auto                Auto-approve edit file & eksekusi perintah shell tanpa konfirmasi
   --key <agtk_live_...>     API Key Agentik (default: env AGENTIK_API_KEY atau config tersimpan)
   --base-url <url>          Custom OpenAI-compatible Base URL (default: ${ENDPOINTS.openaiBaseUrl})
-  --max-steps <n>           Batas langkah tool-calling per giliran (default: 15)
+  --max-steps <n>           Batas langkah tool-calling per giliran (default: 50)
   --no-stream               Matikan streaming SSE
   --no-thinking             Sembunyikan output reasoning/thinking model
   --verbose                 Mode detail (latency ms, token per step, argumen & output tool lengkap)
@@ -655,7 +655,12 @@ export async function runCli(
               io.log(`Model aktif: ${style.bold(config.model)} (ketik /models untuk daftar & alias)`);
             } else {
               config.model = resolveModelAlias(arg);
-              io.log(style.green(`Model diganti ke: ${config.model}`));
+              try {
+                saveConfig({ model: config.model });
+              } catch {
+                // ignore
+              }
+              io.log(style.green(`Model diganti & disimpan sebagai default: ${config.model}`));
             }
             continue;
           case "/undo": {

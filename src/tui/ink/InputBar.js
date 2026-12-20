@@ -3,7 +3,7 @@ import { Box, Spacer, Text } from "ink";
 import {
   getFileSuggestions,
   getSlashSuggestions,
-  SPINNER_FRAMES,
+  getThinkingAnimation,
 } from "../constants.js";
 
 const h = React.createElement;
@@ -51,11 +51,12 @@ function renderInputWithCursor(input, cursor, palette, isFocused) {
   return lines;
 }
 
-export function InputBar({ state, palette }) {
+export function InputBar({ state, palette, slashItems: precomputedSlash, filePopup: precomputedFile }) {
   const isFocused = !state.modal && !state.pendingConfirm;
-  const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, 6) : [];
-  const filePopup = isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] };
-  const spinner = SPINNER_FRAMES[(state.spinnerFrame || 0) % SPINNER_FRAMES.length];
+  const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, 6) : []);
+  const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
+  const anim = getThinkingAnimation(state.spinnerFrame || 0);
+  const spinner = anim.spinner;
   const elapsedSec = state.busy && state.busyStartedAt
     ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
     : 0;
@@ -141,7 +142,7 @@ export function InputBar({ state, palette }) {
         ? h(
             Text,
             { color: palette.amber, bold: true },
-            `${spinner} ${state.statusText || "Memproses..."} (${elapsedSec}s) · Ctrl+C batal`
+            `${spinner} ${anim.wave} ${state.statusText || "Memproses..."} (${elapsedSec}s) · Ctrl+C batal`
           )
         : state.toast
           ? h(Text, { color: palette.goldBright }, `ℹ ${state.toast}`)

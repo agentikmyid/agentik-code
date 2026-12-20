@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
 import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
-import { resolveModelAlias, VERIFIED_MODELS, VERSION } from "../../config.js";
+import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import {
   appendPromptHistory,
   collectWorkspaceFiles,
@@ -69,11 +69,11 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const contentWidth = Math.max(36, cols - sidebarWidth - 4);
   const inputLines = Math.max(1, String(state.input || "").split("\n").length);
   const confirmHeight = state.pendingConfirm ? (cols < 96 ? 6 : 5) : 0;
-  const slashPopupCount = !state.modal && !state.pendingConfirm ? getSlashSuggestions(state.input).slice(0, 6).length : 0;
-  const filePopupCount =
-    !state.modal && !state.pendingConfirm && slashPopupCount === 0
-      ? getFileSuggestions(state).items.length
-      : 0;
+  const isFocused = !state.modal && !state.pendingConfirm;
+  const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, 6) : [];
+  const filePopup = isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] };
+  const slashPopupCount = slashItems.length;
+  const filePopupCount = filePopup.items.length;
   const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
   const headerHeight = 3;
   const inputBoxHeight = Math.min(inputLines, 6) + 3;
@@ -102,7 +102,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     ),
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
-      : h(InputBar, { state, palette })
+      : h(InputBar, { state, palette, slashItems, filePopup })
   );
 }
 
@@ -156,7 +156,7 @@ export function AgentikTuiApp({
       workspaceFiles: collectWorkspaceFiles(initialWorkspaceRoot),
       undoCount: 0,
       sidebarOpen: true,
-      mouseMode: false,
+      mouseMode: true,
       browseDir: initialWorkspaceRoot,
       workspaceBrowser: [],
       config,
@@ -411,10 +411,15 @@ export function AgentikTuiApp({
             bump();
           } else {
             config.model = resolveModelAlias(arg);
-            if (st.timeline.length > 0) {
-              pushSystem(`Model aktif diganti ke: ${config.model}`, "success");
+            try {
+              saveConfig({ model: config.model });
+            } catch {
+              // ignore
             }
-            showToast(`Model aktif: ${config.model}`);
+            if (st.timeline.length > 0) {
+              pushSystem(`Model aktif diganti & disimpan sebagai default: ${config.model}`, "success");
+            }
+            showToast(`Model aktif & tersimpan: ${config.model}`);
           }
           return;
         case "/cd":
@@ -997,7 +1002,12 @@ export function AgentikTuiApp({
         const picked = VERIFIED_MODELS[st.modalIdx % VERIFIED_MODELS.length];
         if (picked) {
           config.model = picked.id;
-          showToast(`Model aktif: ${picked.id}`);
+          try {
+            saveConfig({ model: picked.id });
+          } catch {
+            // ignore
+          }
+          showToast(`Model aktif & tersimpan: ${picked.id}`);
         }
         st.modal = null;
       }

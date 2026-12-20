@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { CREST_BOT, CREST_TOP, SPINNER_FRAMES } from "../constants.js";
+import { CREST_BOT, CREST_TOP, getThinkingAnimation, SPINNER_FRAMES } from "../constants.js";
 import { renderMarkdownLines, wrapPlainText } from "../text.js";
 
 const h = React.createElement;
@@ -59,6 +59,36 @@ function buildDiffLines(entry, showFullDiff, width) {
   return lines;
 }
 
+const entryLinesCache = new WeakMap();
+
+function getEntryCacheKey(entry, ctx) {
+  if (entry.kind === "user") {
+    const att = Array.isArray(entry.attached) ? entry.attached.length : 0;
+    return `u|${ctx.width}|${String(entry.text || "").length}|${att}`;
+  }
+  if (entry.kind === "assistant") {
+    const isStreaming = Boolean(entry.streaming || (ctx.busy && ctx.isLast));
+    const isThinkingActive = Boolean(isStreaming && !entry.text);
+    const tLen = entry.text ? entry.text.length : 0;
+    const rLen = entry.reasoning ? entry.reasoning.length : 0;
+    const hasTel = entry.telemetry ? 1 : 0;
+    const animKey = isThinkingActive ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}` : "";
+    return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
+  }
+  if (entry.kind === "tool") {
+    const showFullDiff =
+      Boolean(entry.showFullDiff) || (ctx.pendingId && entry.id === ctx.pendingId && ctx.pendingFullDiff);
+    const spinKey = entry.status === "running" ? ctx.spinner : "";
+    const pLen = entry.preview ? entry.preview.length : 0;
+    const fpLen = entry.fullPreview ? entry.fullPreview.length : 0;
+    return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${pLen}|${fpLen}`;
+  }
+  if (entry.kind === "system") {
+    return `s|${ctx.width}|${entry.level || ""}|${String(entry.text || "").length}`;
+  }
+  return null;
+}
+
 /**
  * Convert state.timeline into flat renderable lines + entryLineOffsets map
  * for exact viewport slicing and Trajectory Inspector jumping.
@@ -73,12 +103,42 @@ export function buildTimelineLines(state, contentWidth) {
   const collapsed = Boolean(state.collapsedBlocks);
   const pendingId = state.pendingConfirm?.toolId;
   const pendingFullDiff = Boolean(state.pendingConfirm?.showFullDiff);
-  const spinner = SPINNER_FRAMES[(state.spinnerFrame || 0) % SPINNER_FRAMES.length];
+  const spinnerFrame = state.spinnerFrame || 0;
+  const anim = getThinkingAnimation(spinnerFrame);
+  const spinner = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
+  const busy = Boolean(state.busy);
+  const elapsedSec = busy && state.busyStartedAt
+    ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
+    : 0;
+  const statusText = state.statusText || "Sedang berpikir...";
 
   for (let i = 0; i < timeline.length; i++) {
     const entry = timeline[i];
     if (!entry) continue;
     entryLineOffsets.set(i, lines.length);
+
+    const cacheKey = getEntryCacheKey(entry, {
+      width,
+      verbose,
+      showThinking,
+      collapsed,
+      pendingId,
+      pendingFullDiff,
+      spinner,
+      spinnerFrame,
+      elapsedSec,
+      statusText,
+      busy,
+      isLast: i === timeline.length - 1,
+    });
+    if (cacheKey) {
+      const cached = entryLinesCache.get(entry);
+      if (cached && cached.key === cacheKey) {
+        for (let c = 0; c < cached.lines.length; c++) lines.push(cached.lines[c]);
+        continue;
+      }
+    }
+    const entryStart = lines.length;
 
     if (entry.kind === "user") {
       let firstUserLine = true;
@@ -105,10 +165,7 @@ export function buildTimelineLines(state, contentWidth) {
         }
       }
       lines.push({ text: "", tone: "text" });
-      continue;
-    }
-
-    if (entry.kind === "assistant") {
+    } else if (entry.kind === "assistant") {
       const modelLabel = entry.model || state.config?.model || "assistant";
       if (verbose && entry.telemetry) {
         const t = entry.telemetry;
@@ -124,26 +181,61 @@ export function buildTimelineLines(state, contentWidth) {
         });
       }
 
+      const isStreaming = Boolean(entry.streaming || (busy && i === timeline.length - 1));
+      const isThinkingActive = Boolean(isStreaming && !entry.text);
+
       if (entry.reasoning && showThinking) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
         if (collapsed) {
-          lines.push({
-            text: `  ▸ THINKING (${rLines.length} baris diringkas · /collapse untuk buka)`,
-            tone: "indigo",
-            dimColor: true,
-          });
+          if (isThinkingActive) {
+            lines.push({
+              prefix: `  ${anim.spinner} `,
+              prefixTone: "cyan",
+              text: `${anim.pulse} THINKING  ${anim.wave}  (${rLines.length} baris · ${elapsedSec}s · /collapse untuk buka)`,
+              tone: "indigo",
+              bold: true,
+            });
+          } else {
+            lines.push({
+              text: `  ▸ THINKING (${rLines.length} baris diringkas · /collapse untuk buka)`,
+              tone: "indigo",
+              dimColor: true,
+            });
+          }
         } else {
-          lines.push({ text: "  ◈ THINKING", tone: "indigo", bold: true });
+          if (isThinkingActive) {
+            lines.push({
+              prefix: `  ${anim.spinner} `,
+              prefixTone: "cyan",
+              text: `${anim.pulse} THINKING  ${anim.wave}  (${elapsedSec}s)`,
+              tone: "indigo",
+              bold: true,
+            });
+          } else {
+            lines.push({ text: "  ◈ THINKING", tone: "indigo", bold: true });
+          }
+          const wrappedReasoning = [];
           for (const rl of rLines) {
-            for (const w of wrapPlainText(rl, width - 4)) {
-              lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+            for (const w of wrapPlainText(rl, width - 5)) {
+              wrappedReasoning.push(w);
             }
           }
+          for (let rIdx = 0; rIdx < wrappedReasoning.length; rIdx++) {
+            const suffix = isThinkingActive && rIdx === wrappedReasoning.length - 1 ? anim.cursor : "";
+            lines.push({ text: `  │ ${wrappedReasoning[rIdx]}${suffix}`, tone: "muted", dimColor: true });
+          }
         }
+      } else if (isThinkingActive) {
+        lines.push({
+          prefix: `  ${anim.spinner} `,
+          prefixTone: "cyan",
+          text: `${anim.pulse} THINKING  ${anim.wave}  ${statusText} (${elapsedSec}s)`,
+          tone: "indigo",
+          bold: true,
+        });
       }
 
       if (entry.text) {
-        const isStreaming = Boolean(entry.streaming || (state.busy && i === timeline.length - 1));
         const mdLines = renderMarkdownLines(entry.text, width - 2, { streaming: isStreaming });
         for (let m = 0; m < mdLines.length; m++) {
           const ml = mdLines[m];
@@ -155,10 +247,7 @@ export function buildTimelineLines(state, contentWidth) {
         }
       }
       lines.push({ text: "", tone: "text" });
-      continue;
-    }
-
-    if (entry.kind === "tool") {
+    } else if (entry.kind === "tool") {
       let icon = "✗";
       let tone = "rose";
       if (entry.status === "ok") {
@@ -187,40 +276,36 @@ export function buildTimelineLines(state, contentWidth) {
             dimColor: true,
           });
         }
-        continue;
-      }
-
-      for (const w of wrapPlainText(`${icon} ${label}${dur}`, width)) {
-        lines.push({ text: w, tone, bold: true });
-      }
-
-      const showFullDiff =
-        Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
-      if (entry.status === "confirm" || showFullDiff) {
-        const diffLines = buildDiffLines(entry, showFullDiff, width);
-        lines.push(...diffLines);
-      }
-
-      if (verbose && entry.args) {
-        const argStr = JSON.stringify(entry.args);
-        for (const w of wrapPlainText(`args: ${argStr}`, width - 4)) {
-          lines.push({ text: `  ${w}`, tone: "muted", dimColor: true });
+      } else {
+        for (const w of wrapPlainText(`${icon} ${label}${dur}`, width)) {
+          lines.push({ text: w, tone, bold: true });
         }
-      }
 
-      const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
-      if (output && entry.status !== "confirm") {
-        for (const ol of String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5)) {
-          for (const w of wrapPlainText(ol, width - 4)) {
-            lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+        const showFullDiff =
+          Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
+        if (entry.status === "confirm" || showFullDiff) {
+          const diffLines = buildDiffLines(entry, showFullDiff, width);
+          lines.push(...diffLines);
+        }
+
+        if (verbose && entry.args) {
+          const argStr = JSON.stringify(entry.args);
+          for (const w of wrapPlainText(`args: ${argStr}`, width - 4)) {
+            lines.push({ text: `  ${w}`, tone: "muted", dimColor: true });
           }
         }
-      }
-      lines.push({ text: "", tone: "text" });
-      continue;
-    }
 
-    if (entry.kind === "system") {
+        const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
+        if (output && entry.status !== "confirm") {
+          for (const ol of String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5)) {
+            for (const w of wrapPlainText(ol, width - 4)) {
+              lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+            }
+          }
+        }
+        lines.push({ text: "", tone: "text" });
+      }
+    } else if (entry.kind === "system") {
       const tone =
         entry.level === "error"
           ? "rose"
@@ -236,6 +321,32 @@ export function buildTimelineLines(state, contentWidth) {
       }
       lines.push({ text: "", tone: "text" });
     }
+
+    if (cacheKey) {
+      entryLinesCache.set(entry, { key: cacheKey, lines: lines.slice(entryStart) });
+    }
+  }
+
+  const hasRunningTool = timeline.some((e) => e && e.kind === "tool" && e.status === "running");
+  const lastEntry = timeline[timeline.length - 1];
+  const lastIsActiveAssistant = lastEntry?.kind === "assistant" && Boolean(lastEntry.streaming || busy);
+  if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
+    const indicatorText = `${anim.pulse} THINKING  ${anim.wave}  ${statusText} (${elapsedSec}s)`;
+    const wrapped = wrapPlainText(indicatorText, Math.max(20, width - 4));
+    for (let wi = 0; wi < wrapped.length; wi++) {
+      if (wi === 0) {
+        lines.push({
+          prefix: `  ${anim.spinner} `,
+          prefixTone: "cyan",
+          text: wrapped[wi],
+          tone: "indigo",
+          bold: true,
+        });
+      } else {
+        lines.push({ text: `    ${wrapped[wi]}`, tone: "indigo", bold: true });
+      }
+    }
+    lines.push({ text: "", tone: "text" });
   }
 
   return { lines, entryLineOffsets };
