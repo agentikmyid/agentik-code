@@ -1,6 +1,6 @@
 # Arsitektur, Fungsi, dan Istilah — Agentik Code (`agentikcode`)
 
-Dokumen ini merangkum peta visual arsitektur, daftar modul dan fungsi utama, serta glosarium istilah pada **Agentik Code** (`agentikcode` / `acode` v2.0.5).
+Dokumen ini merangkum peta visual arsitektur, daftar modul dan fungsi utama, serta glosarium istilah pada **Agentik Code** (`agentikcode` / `acode` v2.1.0).
 
 ## 1. Bagan Visual Arsitektur & Alur Kerja
 
@@ -42,7 +42,8 @@ flowchart TD
 | `src/config.js` | `resolveRuntimeConfig`, `loadSavedConfig`, `saveConfig`, `resolveModelAlias` | Mengelola konfigurasi lokal, endpoint, daftar `VERIFIED_MODELS`, alias model, serta `DEFAULT_MODEL` dan batas langkah (`DEFAULT_MAX_STEPS`). |
 | `src/agent.js` | `runAgentTurn`, `buildSystemPrompt`, `readGitBranch`, `readGitChangedFiles` | Otak utama agent: menyusun system prompt beserta konteks Git, menjalankan loop berpikir-panggil-tool hingga jawaban selesai. |
 | `src/client.js` | `createChatCompletion`, `parseSseStream`, `formatApiError` | Komunikasi HTTP ke API Gateway, parsing respons streaming SSE secara real-time, dan menerjemahkan error API agar mudah dipahami. |
-| `src/tools.js` | `executeTool`, `resolveInsideWorkspace`, `listDirTool`, `searchFilesTool`, `readFileTool`, `writeFileTool`, `editFileTool`, `runCommandTool` | Menyediakan 6 tool lokal lengkap dengan validasi keamanan path workspace dan daftar `MUTATING_TOOLS`. |
+| `src/tools.js` | `executeTool`, `resolveInsideWorkspace`, `listDirTool`, `searchFilesTool`, `readFileTool`, `writeFileTool`, `editFileTool`, `runCommandTool` | Menyediakan 6 tool lokal lengkap dengan validasi keamanan path workspace, `.gitignore` filtering, eksekusi paralel read-only, dan daftar `MUTATING_TOOLS`. |
+| `src/hooks.js` | `runPostEditHooks` | Menjalankan hook otomatis `post_edit` (linter/formatter/test) setelah agent selesai mengedit file. |
 | `src/session.js` | `saveSession`, `loadSession`, `listSessions`, `createUndoManager`, `expandFileMentions`, `compactConversation`, `listWorkspaceBrowserEntries` | Persistensi sesi chat, riwayat prompt, snapshot rollback (`/undo`), ekspansi `@file`, kompresi konteks (`/compact`), dan perpindahan workspace. |
 | `src/tui/` & `src/tui/ink/` | `runTuiApp`, `AgentikTuiApp`, `Header`, `Sidebar`, `Timeline`, `InputBar`, `ConfirmBar`, `Modals`, `createInputParser`, `copyToClipboard` | Antarmuka layar penuh (React + Ink): animasi berpikir, streaming preview argumen tool, mouse scroll, slash command, dan clipboard. |
 | `src/ui.js` | `style` | Utilitas styling ANSI untuk mode non-TUI (`--plain`) dan output CLI standar. |

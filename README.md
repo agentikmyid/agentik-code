@@ -1,12 +1,14 @@
 # Agentik Code (`agentikcode`)
 
-[[https://img.shields.io/npm/v/agentikcode?style=flat-square&color=10B981&label=npm]](https://www.npmjs.com/package/agentikcode)
-[[https://img.shields.io/github/actions/workflow/status/agentikmyid/agentik-code/ci.yml?style=flat-square&label=CI]](https://github.com/agentikmyid/agentik-code/actions/workflows/ci.yml)
-[[https://img.shields.io/badge/Gateway-agentik.my.id-6366F1?style=flat-square&logo=cloudflare&logoColor=white]](https://agentik.my.id)
-[[https://img.shields.io/badge/Models-Gemini%204%20%7C%20DeepSeek%20V4.1%20%7C%20GLM%205.3-10B981?style=flat-square]](https://agentik.my.id/models)
-[[https://img.shields.io/badge/QRIS-Mulai%20Rp5K-E31E24?style=flat-square]](https://agentik.my.id/dashboard)
-[[https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=node.js&logoColor=white]](package.json)
-[[https://img.shields.io/badge/License-MIT-blue?style=flat-square]](LICENSE)
+<p>
+  <a href="https://www.npmjs.com/package/agentikcode"><img src="https://img.shields.io/npm/v/agentikcode?style=flat-square&color=10B981&label=npm" alt="npm" /></a>
+  <a href="https://github.com/agentikmyid/agentik-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/agentikmyid/agentik-code/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://agentik.my.id"><img src="https://img.shields.io/badge/Gateway-agentik.my.id-6366F1?style=flat-square&logo=cloudflare&logoColor=white" alt="Gateway" /></a>
+  <a href="https://agentik.my.id/models"><img src="https://img.shields.io/badge/Models-Gemini%204%20%7C%20DeepSeek%20V4.1%20%7C%20GLM%205.3-10B981?style=flat-square" alt="Models" /></a>
+  <a href="https://agentik.my.id/dashboard"><img src="https://img.shields.io/badge/QRIS-Mulai%20Rp5K-E31E24?style=flat-square" alt="QRIS" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" /></a>
+</p>
 
 **Autonomous AI Coding Agent CLI** berbasis terminal (alternatif ringan mirip Claude Code / OpenCode) yang langsung terhubung ke **[Agentik.my.id](https://agentik.my.id)** — bayar prabayar pakai **QRIS mulai Rp 5.000** tanpa kartu kredit USD.
 
