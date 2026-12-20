@@ -4,6 +4,21 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-21
+
+### Added
+- Parallel read-only tool execution, `.gitignore`-aware file listing/search, granular SAFE command permissions, automatic context compaction, and `post_edit` hooks.
+- Delete and clear saved sessions directly from the TUI `/sessions` modal and CLI.
+- External image attachments (`@path`, drag-and-drop, `/attach`), clipped tool summaries, and colored diff stats badges (`+added` emerald / `-removed` rose).
+- Contextual thinking phases, animated thinking indicator, live streaming tool-call code preview, running tool timer, calm verbose mode, and welcome screen session resume box (`Ctrl+R`).
+
+### Changed
+- Updated sidebar session token labels to explicit `in`/`out` labels for clarity.
+- Enabled default mouse mode, persisted selected model across sessions, and raised default `max-steps` to 50.
+
+### Performance
+- Throttled high-frequency streaming renders in `App.js` (`140 ms` leading/trailing cadence), cached per-line ANSI formatting in `Timeline.js`, and removed redundant Ink text re-wrapping — cutting active streaming CPU usage by ~71%.
+
 ## [2.0.5] - 2026-12-20
 
 ### Changed
