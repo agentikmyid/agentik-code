@@ -597,8 +597,9 @@ test("TUI renders animated thinking indicator while waiting and during active re
   const waitF2 = stripAnsi(
     renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }], spinnerFrame: 2 }, 96, 24).frame
   );
-  assert.match(waitF0, /⠋ ◇ THINKING\s+▰▱▱▱▱/);
-  assert.match(waitF2, /⠹ ◈ THINKING\s+▱▰▰▱▱/);
+  assert.match(waitF0, /⠋ THINKING · gemini-4-neon-thinking sedang berpikir\.\.\. \(\d+s\)/);
+  assert.match(waitF2, /⠹ THINKING · gemini-4-neon-thinking sedang berpikir\.\.\. \(\d+s\)/);
+  assert.doesNotMatch(waitF0, /▰▱▱▱▱/);
 
   // 2. Actively streaming reasoning_delta (animates header + blinking cursor)
   const reasoningEntry = { kind: "assistant", model: "gemini-4-neon-thinking", reasoning: "Menganalisis kode", text: "" };
@@ -608,9 +609,9 @@ test("TUI renders animated thinking indicator while waiting and during active re
   const streamF3 = stripAnsi(
     renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 3 }, 96, 24).frame
   );
-  assert.match(streamF0, /⠋ ◇ THINKING\s+▰▱▱▱▱/);
+  assert.match(streamF0, /⠋ THINKING \(\d+s\)/);
   assert.match(streamF0, /│ Menganalisis kode▌/);
-  assert.match(streamF3, /⠸ ◈ THINKING\s+▱▱▰▰▱/);
+  assert.match(streamF3, /⠸ THINKING \(\d+s\)/);
   assert.doesNotMatch(streamF3, /Menganalisis kode▌/);
 
   // 3. Settled state once turn finishes
@@ -785,4 +786,152 @@ test("TUI renders live streaming tool-call code preview, running tool timer, and
     ).frame
   );
   assert.match(runFrame, /run_command\(npm test\) \(3s\)/);
+});
+
+test("TUI renders calm verbose mode: live telemetry, streaming cursor, live command output, immediate logs, and summarized args", () => {
+  const now = Date.now();
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: true },
+    usageTotals: { prompt: 120, completion: 40, total: 160 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: now - 3500,
+    statusText: "Menulis jawaban...",
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+    streamingTools: [],
+  };
+
+  // 1. Live verbose telemetry (whole seconds, no wave noise) + streaming cursor on assistant text
+  const liveTelemetryFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        timeline: [
+          { kind: "user", text: "cek verbose" },
+          {
+            kind: "assistant",
+            step: 2,
+            startedAt: now - 2400,
+            model: "gemini-4-hydrogen",
+            reasoning: "",
+            text: "Sedang mengetik jawaban",
+            streaming: true,
+          },
+        ],
+        spinnerFrame: 0,
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.match(liveTelemetryFrame, /⠋ \[step 2 · gemini-4-hydrogen · \d+s · 23 ch\]/);
+  assert.doesNotMatch(liveTelemetryFrame, /▰▱▱▱▱/);
+  assert.ok(liveTelemetryFrame.includes("Sedang mengetik jawaban▌"));
+
+  // 2. Live streaming command output during running tool (single spinner, no wave bar)
+  const liveCmdFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        timeline: [
+          { kind: "user", text: "run test" },
+          {
+            kind: "tool",
+            id: "cmd_1",
+            name: "run_command",
+            summary: "run_command(npm test)",
+            status: "running",
+            startedAt: now - 2000,
+            liveOutput: "Running suite 1\nok 1 - test passed",
+          },
+        ],
+        spinnerFrame: 0,
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.match(liveCmdFrame, /run_command\(npm test\) \(2s\)/);
+  assert.doesNotMatch(liveCmdFrame, /▰▱▱▱▱/);
+  assert.ok(liveCmdFrame.includes("│ Running suite 1"));
+  assert.ok(liveCmdFrame.includes("│ ok 1 - test passed▌"));
+
+  // 3. Completed verbose tool renders full log immediately (no layout-jumping reveal) & summarizes large args
+  const tenLines = Array.from({ length: 10 }, (_, idx) => `baris-${idx + 1}`).join("\n");
+  const doneFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        busy: false,
+        timeline: [
+          { kind: "user", text: "baca file" },
+          {
+            kind: "tool",
+            id: "read_1",
+            name: "write_file",
+            summary: "write_file(README.md)",
+            args: { path: "README.md", content: "line1\nline2\nline3\nline4" },
+            status: "ok",
+            durationMs: 25,
+            preview: "baris-1\nbaris-2",
+            fullPreview: tenLines,
+          },
+        ],
+        spinnerFrame: 0,
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.doesNotMatch(doneFrame, /memuat log verbose/);
+  assert.ok(doneFrame.includes("baris-1"));
+  assert.ok(doneFrame.includes("baris-10"));
+  assert.match(doneFrame, /args: .*<4 baris, \d+ ch>/);
+});
+
+test("WelcomeScreen renders latest workspace session resume box only when present", () => {
+  const base = {
+    workspaceName: "demo",
+    workspaceRoot: "D:/demo",
+    model: "gemini-4-hydrogen",
+    timeline: [],
+    input: "",
+    cursor: 0,
+    busy: false,
+    scrollOffset: 0,
+    sidebarOpen: false,
+  };
+
+  const withoutSession = stripAnsi(renderTuiFrame({ ...base, latestWorkspaceSession: null }, 100, 24).frame);
+  assert.ok(!withoutSession.includes("Sesi terakhir:"));
+  assert.ok(!withoutSession.includes("Ctrl+R"));
+
+  const withSession = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        latestWorkspaceSession: {
+          id: "sess_123",
+          title: "Refactor login flow",
+          updatedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+          messageCount: 12,
+        },
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.ok(withSession.includes("Sesi terakhir:"));
+  assert.ok(withSession.includes("Refactor login flow"));
+  assert.ok(withSession.includes("12 pesan"));
+  assert.ok(withSession.includes("Ctrl+R"));
 });

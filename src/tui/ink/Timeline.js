@@ -67,6 +67,21 @@ function buildDiffLines(entry, showFullDiff, width) {
   return lines;
 }
 
+function formatVerboseArgs(args) {
+  if (!args || typeof args !== "object") return String(args ?? "");
+  const summaryObj = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (typeof v === "string" && (v.length > 120 || v.includes("\n"))) {
+      const lineCount = v.split(/\r?\n/).length;
+      summaryObj[k] = lineCount > 1 ? `<${lineCount} baris, ${v.length} ch>` : `${v.slice(0, 117)}…`;
+    } else {
+      summaryObj[k] = v;
+    }
+  }
+  const raw = JSON.stringify(summaryObj);
+  return raw.length > 280 ? `${raw.slice(0, 277)}…` : raw;
+}
+
 const entryLinesCache = new WeakMap();
 
 function getEntryCacheKey(entry, ctx) {
@@ -80,16 +95,17 @@ function getEntryCacheKey(entry, ctx) {
     const tLen = entry.text ? entry.text.length : 0;
     const rLen = entry.reasoning ? entry.reasoning.length : 0;
     const hasTel = entry.telemetry ? 1 : 0;
-    const animKey = isThinkingActive ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}` : "";
+    const animKey = isStreaming ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}` : "";
     return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
   }
   if (entry.kind === "tool") {
     const showFullDiff =
       Boolean(entry.showFullDiff) || (ctx.pendingId && entry.id === ctx.pendingId && ctx.pendingFullDiff);
     const runSec = entry.status === "running" && entry.startedAt
-      ? Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000))
+      ? Math.max(0, Math.floor((ctx.now - entry.startedAt) / 1000))
       : "";
-    const spinKey = entry.status === "running" ? `${ctx.spinner}|${runSec}` : "";
+    const liveLen = entry.liveOutput ? entry.liveOutput.length : 0;
+    const spinKey = entry.status === "running" ? `run|${ctx.spinnerFrame}|${runSec}|${liveLen}` : "";
     const pLen = entry.preview ? entry.preview.length : 0;
     const fpLen = entry.fullPreview ? entry.fullPreview.length : 0;
     return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${pLen}|${fpLen}`;
@@ -117,11 +133,12 @@ export function buildTimelineLines(state, contentWidth) {
   const spinnerFrame = state.spinnerFrame || 0;
   const anim = getThinkingAnimation(spinnerFrame);
   const spinner = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
+  const now = Date.now();
   const busy = Boolean(state.busy);
   const streamingTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
   const hasStreamingTools = Boolean(busy && !state.pendingConfirm && streamingTools.length > 0);
   const elapsedSec = busy && state.busyStartedAt
-    ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
+    ? Math.max(0, Math.floor((now - state.busyStartedAt) / 1000))
     : 0;
   const statusText = state.statusText || "Sedang berpikir...";
 
@@ -143,6 +160,7 @@ export function buildTimelineLines(state, contentWidth) {
       statusText,
       busy,
       hasStreamingTools,
+      now,
       isLast: i === timeline.length - 1,
     });
     if (cacheKey) {
@@ -181,6 +199,9 @@ export function buildTimelineLines(state, contentWidth) {
       lines.push({ text: "", tone: "text" });
     } else if (entry.kind === "assistant") {
       const modelLabel = entry.model || state.config?.model || "assistant";
+      const isStreaming = Boolean(entry.streaming || (busy && i === timeline.length - 1));
+      const isThinkingActive = Boolean(isStreaming && !entry.text && !(i === timeline.length - 1 && hasStreamingTools));
+
       if (verbose && entry.telemetry) {
         const t = entry.telemetry;
         const parts = [];
@@ -189,14 +210,30 @@ export function buildTimelineLines(state, contentWidth) {
         if (typeof t.durationMs === "number") parts.push(`${t.durationMs} ms`);
         if (t.usage?.total_tokens) parts.push(`${t.usage.total_tokens} tok`);
         lines.push({
-          text: `  [${parts.join(" · ")}]`,
+          prefix: "  ✓ ",
+          prefixTone: "emerald",
+          text: `[${parts.join(" · ")}]`,
+          tone: "muted",
+          dimColor: true,
+        });
+      } else if (verbose && isStreaming) {
+        const stepSec = entry.startedAt
+          ? Math.max(0, Math.floor((now - entry.startedAt) / 1000))
+          : elapsedSec;
+        const parts = [];
+        if (entry.step !== undefined) parts.push(`step ${entry.step}`);
+        parts.push(modelLabel);
+        parts.push(`${stepSec}s`);
+        const charCount = (entry.text?.length || 0) + (entry.reasoning?.length || 0);
+        if (charCount > 0) parts.push(`${charCount} ch`);
+        lines.push({
+          prefix: isThinkingActive ? "  · " : `  ${anim.spinner} `,
+          prefixTone: isThinkingActive ? "muted" : "cyan",
+          text: `[${parts.join(" · ")}]`,
           tone: "muted",
           dimColor: true,
         });
       }
-
-      const isStreaming = Boolean(entry.streaming || (busy && i === timeline.length - 1));
-      const isThinkingActive = Boolean(isStreaming && !entry.text && !(i === timeline.length - 1 && hasStreamingTools));
 
       if (entry.reasoning && showThinking) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
@@ -205,7 +242,7 @@ export function buildTimelineLines(state, contentWidth) {
             lines.push({
               prefix: `  ${anim.spinner} `,
               prefixTone: "cyan",
-              text: `${anim.pulse} THINKING  ${anim.wave}  (${rLines.length} baris · ${elapsedSec}s · /collapse untuk buka)`,
+              text: `THINKING (${rLines.length} baris · ${elapsedSec}s · /collapse untuk buka)`,
               tone: "indigo",
               bold: true,
             });
@@ -229,7 +266,7 @@ export function buildTimelineLines(state, contentWidth) {
             lines.push({
               prefix: `  ${anim.spinner} `,
               prefixTone: "cyan",
-              text: `${anim.pulse} THINKING  ${anim.wave}  (${elapsedSec}s)`,
+              text: `THINKING (${elapsedSec}s)`,
               tone: "indigo",
               bold: true,
             });
@@ -251,7 +288,7 @@ export function buildTimelineLines(state, contentWidth) {
         lines.push({
           prefix: `  ${anim.spinner} `,
           prefixTone: "cyan",
-          text: `${anim.pulse} THINKING  ${anim.wave}  ${statusText} (${elapsedSec}s)`,
+          text: `THINKING · ${statusText} (${elapsedSec}s)`,
           tone: "indigo",
           bold: true,
         });
@@ -272,7 +309,8 @@ export function buildTimelineLines(state, contentWidth) {
       if (entry.text) {
         const mdLines = renderMarkdownLines(entry.text, width - 2, { streaming: isStreaming });
         for (let m = 0; m < mdLines.length; m++) {
-          const ml = mdLines[m];
+          const isLastMd = m === mdLines.length - 1;
+          const ml = isStreaming && isLastMd ? `${mdLines[m]}${anim.cursor}` : mdLines[m];
           if (m === 0) {
             lines.push({ prefix: "● ", prefixTone: "cyan", text: ml, rawAnsi: true });
           } else {
@@ -300,7 +338,7 @@ export function buildTimelineLines(state, contentWidth) {
 
       const runningSec =
         entry.status === "running" && entry.startedAt
-          ? Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000))
+          ? Math.max(0, Math.floor((now - entry.startedAt) / 1000))
           : null;
       const dur =
         typeof entry.durationMs === "number"
@@ -332,17 +370,55 @@ export function buildTimelineLines(state, contentWidth) {
         }
 
         if (verbose && entry.args) {
-          const argStr = JSON.stringify(entry.args);
+          const argStr = formatVerboseArgs(entry.args);
           for (const w of wrapPlainText(`args: ${argStr}`, width - 4)) {
             lines.push({ text: `  ${w}`, tone: "muted", dimColor: true });
           }
         }
 
-        const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
-        if (output && entry.status !== "confirm") {
-          for (const ol of String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5)) {
-            for (const w of wrapPlainText(ol, width - 4)) {
-              lines.push({ text: `  │ ${w}`, tone: "muted", dimColor: true });
+        if (entry.status === "running") {
+          const liveStr = String(entry.liveOutput || "");
+          if (liveStr) {
+            const liveLines = liveStr.split(/\r?\n/);
+            const maxLive = verbose ? 16 : 6;
+            const visibleLive = liveLines.length > maxLive ? liveLines.slice(-maxLive) : liveLines;
+            const hiddenLive = Math.max(0, liveLines.length - visibleLive.length);
+            if (hiddenLive > 0) {
+              lines.push({
+                text: `  │ … (${hiddenLive} baris sebelumnya · streaming live)`,
+                tone: "muted",
+                dimColor: true,
+              });
+            }
+            const wrappedLive = [];
+            for (const ll of visibleLive) {
+              for (const w of wrapPlainText(ll, width - 4)) {
+                wrappedLive.push(w);
+              }
+            }
+            for (let li = 0; li < wrappedLive.length; li++) {
+              const suffix = li === wrappedLive.length - 1 ? anim.cursor : "";
+              lines.push({ text: `  │ ${wrappedLive[li]}${suffix}`, tone: "cyan" });
+            }
+          } else {
+            lines.push({
+              text: `  │ Menjalankan ${entry.name || "tool"}...`,
+              tone: "muted",
+              dimColor: true,
+            });
+          }
+        } else {
+          const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
+          if (output && entry.status !== "confirm") {
+            const allOutLines = String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5);
+            const wrappedOut = [];
+            for (const ol of allOutLines) {
+              for (const w of wrapPlainText(ol, width - 4)) {
+                wrappedOut.push(w);
+              }
+            }
+            for (let oi = 0; oi < wrappedOut.length; oi++) {
+              lines.push({ text: `  │ ${wrappedOut[oi]}`, tone: "muted", dimColor: true });
             }
           }
         }
@@ -381,7 +457,7 @@ export function buildTimelineLines(state, contentWidth) {
         ? Math.max(0, Math.floor((Date.now() - stTool.startedAt) / 1000))
         : elapsedSec;
       const lineMeta = preview.totalLines > 0 ? `${preview.totalLines} baris · ` : "";
-      const headerText = `${anim.pulse} ${preview.actionLabel}  ${anim.wave}  (${lineMeta}${stSec}s)`;
+      const headerText = `${preview.actionLabel} (${lineMeta}${stSec}s)`;
       const wrappedHeader = wrapPlainText(headerText, Math.max(20, width - 4));
       for (let hi = 0; hi < wrappedHeader.length; hi++) {
         if (hi === 0) {
@@ -436,7 +512,7 @@ export function buildTimelineLines(state, contentWidth) {
       lines.push({ text: "", tone: "text" });
     }
   } else if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
-    const indicatorText = `${anim.pulse} THINKING  ${anim.wave}  ${statusText} (${elapsedSec}s)`;
+    const indicatorText = `THINKING · ${statusText} (${elapsedSec}s)`;
     const wrapped = wrapPlainText(indicatorText, Math.max(20, width - 4));
     for (let wi = 0; wi < wrapped.length; wi++) {
       if (wi === 0) {
@@ -469,7 +545,33 @@ export function buildTimelineLines(state, contentWidth) {
   return { lines, entryLineOffsets };
 }
 
+function formatRelativeSessionTime(isoStr) {
+  if (!isoStr) return "";
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "baru saja";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} mnt lalu`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} jam lalu`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay} hari lalu`;
+}
+
 function WelcomeScreen({ state, palette }) {
+  const latest = state.latestWorkspaceSession || null;
+  const latestTitleRaw = latest ? String(latest.title || latest.id || "Sesi terakhir").trim() : "";
+  const latestTitle = latestTitleRaw.length > 44 ? `${latestTitleRaw.slice(0, 43)}…` : latestTitleRaw;
+  const latestMeta = latest
+    ? [
+        formatRelativeSessionTime(latest.updatedAt),
+        latest.messageCount ? `${latest.messageCount} pesan` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
   return h(
     Box,
     {
@@ -517,7 +619,35 @@ function WelcomeScreen({ state, palette }) {
         { color: palette.muted, marginTop: 1 },
         "Tips: ketik @namafile untuk lampirkan file · Shift+Drag pilih teks · Shift+Enter / Ctrl+J baris baru"
       )
-    )
+    ),
+    latest
+      ? h(
+          Box,
+          {
+            flexDirection: "column",
+            borderStyle: "round",
+            borderColor: palette.emerald || palette.cyan,
+            paddingX: 2,
+            marginTop: 1,
+          },
+          h(
+            Text,
+            { color: palette.text },
+            h(Text, { color: palette.emerald || palette.cyan, bold: true }, "↻ Sesi terakhir: "),
+            h(Text, { color: palette.goldBright, bold: true }, latestTitle),
+            latestMeta ? h(Text, { color: palette.muted }, `  (${latestMeta})`) : null
+          ),
+          h(
+            Text,
+            { color: palette.muted },
+            "Tekan ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+R"),
+            " untuk lanjut · ",
+            h(Text, { color: palette.cyan, bold: true }, "/sessions"),
+            " lihat semua · atau langsung ketik prompt baru"
+          )
+        )
+      : null
   );
 }
 

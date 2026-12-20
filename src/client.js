@@ -66,13 +66,21 @@ export async function createChatCompletion({
   retryBaseMs = 600,
   signal = undefined,
 }) {
-  let res;
+  const isRetryableStreamError = (err) => {
+    if (!err) return false;
+    if (err instanceof TypeError) return true;
+    const msg = [err.message, err.cause?.message, err.cause?.code, err.code].filter(Boolean).join(" ");
+    return /terminated|socket|econnreset|etimedout|und_err|premature close|aborted|network/i.test(msg);
+  };
+
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let res = null;
+    let emittedAny = false;
     try {
-      res = await fetch(`${baseUrl}/chat/completions`, {
+      res = await fetch(baseUrl + "/chat/completions", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: "Bearer " + apiKey,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -86,66 +94,87 @@ export async function createChatCompletion({
         signal,
       });
 
-      if (res.ok) break;
-
-      const errText = await res.text().catch(() => "");
-      if (RETRYABLE_STATUS.has(res.status) && attempt < maxRetries) {
-        const delayMs = retryBaseMs * Math.pow(2, attempt);
-        if (onRetry) {
-          onRetry({ attempt: attempt + 1, maxRetries, delayMs, reason: `HTTP ${res.status}` });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        if (RETRYABLE_STATUS.has(res.status) && attempt < maxRetries) {
+          const delayMs = retryBaseMs * Math.pow(2, attempt);
+          if (onRetry) {
+            onRetry({ attempt: attempt + 1, maxRetries, delayMs, reason: "HTTP " + res.status });
+          }
+          await sleepWithSignal(delayMs, signal);
+          continue;
         }
-        await sleepWithSignal(delayMs, signal);
-        continue;
+        throw new Error(formatApiError(res.status, errText));
       }
 
-      throw new Error(formatApiError(res.status, errText));
+      const contentType = res.headers.get("content-type") || "";
+      if (!stream || !contentType.includes("text/event-stream") || !res.body) {
+        const data = await res.json();
+        const message = data?.choices?.[0]?.message || { role: "assistant", content: "" };
+        let reasoning = extractReasoningField(message);
+        let msgContent = message.content || "";
+        if (!reasoning && typeof msgContent === "string") {
+          const thinkMatch = msgContent.match(/^\s*<(think|thought)>([\s\S]*?)<\/\1>\s*([\s\S]*)$/i);
+          if (thinkMatch) {
+            reasoning = thinkMatch[2].trim();
+            msgContent = thinkMatch[3];
+          }
+        }
+        if (reasoning && onReasoningDelta) onReasoningDelta(reasoning);
+        if (msgContent && onTextDelta) onTextDelta(msgContent);
+        return {
+          message: {
+            role: "assistant",
+            content: msgContent,
+            tool_calls: message.tool_calls || [],
+          },
+          reasoning,
+          usage: data?.usage || null,
+        };
+      }
+
+      return await parseSseStream(res.body, {
+        onTextDelta: (chunk) => {
+          emittedAny = true;
+          if (onTextDelta) onTextDelta(chunk);
+        },
+        onReasoningDelta: (chunk) => {
+          emittedAny = true;
+          if (onReasoningDelta) onReasoningDelta(chunk);
+        },
+        onToolCallDelta: (info) => {
+          emittedAny = true;
+          if (onToolCallDelta) onToolCallDelta(info);
+        },
+        signal,
+      });
     } catch (err) {
       if (err?.name === "AbortError" || signal?.aborted) {
         throw err;
       }
-      const isNetworkErr = !res || err instanceof TypeError;
-      if (isNetworkErr && attempt < maxRetries) {
+      const retryable = !res || isRetryableStreamError(err);
+      if (retryable && !emittedAny && attempt < maxRetries) {
         const delayMs = retryBaseMs * Math.pow(2, attempt);
         if (onRetry) {
-          onRetry({ attempt: attempt + 1, maxRetries, delayMs, reason: err.message });
+          onRetry({
+            attempt: attempt + 1,
+            maxRetries,
+            delayMs,
+            reason: res ? "Koneksi stream terputus" : err.message,
+          });
         }
         await sleepWithSignal(delayMs, signal);
         continue;
       }
-      if (isNetworkErr) {
-        throw new Error(`Gagal terhubung ke gateway Agentik (${baseUrl}): ${err.message}`);
+      if (retryable) {
+        if (!res) {
+          throw new Error("Gagal terhubung ke gateway Agentik (" + baseUrl + "): " + err.message);
+        }
+        throw new Error("Koneksi stream ke gateway Agentik terputus (" + (err.message || "terminated") + "). Silakan kirim ulang pesan atau coba lagi.");
       }
       throw err;
     }
   }
-
-  const contentType = res.headers.get("content-type") || "";
-  if (!stream || !contentType.includes("text/event-stream") || !res.body) {
-    const data = await res.json();
-    const message = data?.choices?.[0]?.message || { role: "assistant", content: "" };
-    let reasoning = extractReasoningField(message);
-    let msgContent = message.content || "";
-    if (!reasoning && typeof msgContent === "string") {
-      const thinkMatch = msgContent.match(/^\s*<(think|thought)>([\s\S]*?)<\/\1>\s*([\s\S]*)$/i);
-      if (thinkMatch) {
-        reasoning = thinkMatch[2].trim();
-        msgContent = thinkMatch[3];
-      }
-    }
-    if (reasoning && onReasoningDelta) onReasoningDelta(reasoning);
-    if (msgContent && onTextDelta) onTextDelta(msgContent);
-    return {
-      message: {
-        role: "assistant",
-        content: msgContent,
-        tool_calls: message.tool_calls || [],
-      },
-      reasoning,
-      usage: data?.usage || null,
-    };
-  }
-
-  return parseSseStream(res.body, { onTextDelta, onReasoningDelta, onToolCallDelta, signal });
 }
 
 function extractReasoningField(obj) {

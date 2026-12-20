@@ -160,8 +160,8 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
       state.busy
         ? h(
             Text,
-            { color: palette.amber, bold: true },
-            `${spinner} ${anim.wave} ${activeStatus} (${elapsedSec}s) · Ctrl+C batal`
+            { color: palette.amber },
+            `${spinner} ${activeStatus} (${elapsedSec}s) · Ctrl+C batal`
           )
         : state.toast
           ? h(Text, { color: palette.goldBright }, `ℹ ${state.toast}`)

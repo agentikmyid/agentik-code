@@ -16,6 +16,7 @@ import {
   loadPromptHistory,
   loadRecentWorkspaces,
   recordRecentWorkspace,
+  resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
   saveSession,
 } from "../src/session.js";
@@ -341,5 +342,28 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("resolveResumedWorkspaceRoot restores saved workspace unless explicitCwd or missing", () => {
+  const wsA = mkdtempSync(join(tmpdir(), "acode-res-a-"));
+  const wsB = mkdtempSync(join(tmpdir(), "acode-res-b-"));
+  try {
+    const switched = resolveResumedWorkspaceRoot(wsA, { workspaceRoot: wsB });
+    assert.equal(switched.workspaceRoot, wsB);
+    assert.equal(switched.switched, true);
+    assert.equal(switched.missingOriginal, false);
+
+    const explicit = resolveResumedWorkspaceRoot(wsA, { workspaceRoot: wsB }, { explicitCwd: true });
+    assert.equal(explicit.workspaceRoot, wsA);
+    assert.equal(explicit.switched, false);
+
+    const missing = resolveResumedWorkspaceRoot(wsA, { workspaceRoot: join(wsB, "does-not-exist") });
+    assert.equal(missing.workspaceRoot, wsA);
+    assert.equal(missing.switched, false);
+    assert.equal(missing.missingOriginal, true);
+  } finally {
+    rmSync(wsA, { recursive: true, force: true });
+    rmSync(wsB, { recursive: true, force: true });
   }
 });

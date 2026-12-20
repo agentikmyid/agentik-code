@@ -11,12 +11,14 @@ import {
   createSessionId,
   createUndoManager,
   expandFileMentions,
+  getLatestSessionSummary,
   listSessions,
   listWorkspaceBrowserEntries,
   loadPromptHistory,
   loadRecentWorkspaces,
   loadSession,
   recordRecentWorkspace,
+  resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
   saveSession,
 } from "../../session.js";
@@ -176,6 +178,7 @@ export function AgentikTuiApp({
       trajectoryPeek: false,
       busy: false,
       busyStartedAt: 0,
+      animatingUntil: 0,
       streamingTools: [],
       queuedPrompts: [],
       statusText: "",
@@ -186,6 +189,14 @@ export function AgentikTuiApp({
         0
       ),
       sessionList: [],
+      latestWorkspaceSession: (() => {
+        if (initialSession) return null;
+        try {
+          return getLatestSessionSummary(initialWorkspaceRoot);
+        } catch {
+          return null;
+        }
+      })(),
       slashIdx: 0,
       fileIdx: 0,
       pendingConfirm: null,
@@ -231,14 +242,16 @@ export function AgentikTuiApp({
     [exit, onExitCode]
   );
 
-  // Spinner ticker when busy
+  // Calm spinner ticker while busy (~7 FPS, easier on the eyes & lower CPU)
   useEffect(() => {
     const timer = setInterval(() => {
-      if (stateRef.current?.busy && !cleanedUpRef.current) {
-        stateRef.current.spinnerFrame = (stateRef.current.spinnerFrame + 1) % 1000;
+      const st = stateRef.current;
+      if (!st || cleanedUpRef.current) return;
+      if (st.busy) {
+        st.spinnerFrame = (st.spinnerFrame + 1) % 1000;
         bump();
       }
-    }, 100);
+    }, 140);
     timer.unref?.();
     return () => clearInterval(timer);
   }, [bump]);
@@ -373,11 +386,61 @@ export function AgentikTuiApp({
       st.scrollOffset = 0;
       st.hasUnreadBelow = false;
       st.lastPromptTokens = 0;
+      try {
+        st.latestWorkspaceSession = getLatestSessionSummary(nextRoot);
+      } catch {
+        st.latestWorkspaceSession = null;
+      }
       st.modal = null;
       showToast(`Workspace pindah ke: ${nextRoot}`, 3200);
       return true;
     },
     [config, showToast, usageTotals]
+  );
+
+  const applyLoadedSession = useCallback(
+    (loaded) => {
+      if (!loaded || !Array.isArray(loaded.messages) || loaded.messages.length === 0) return false;
+      const st = stateRef.current;
+      const resumedWs = resolveResumedWorkspaceRoot(workspaceRootRef.current, loaded);
+      if (resumedWs.switched) {
+        const nextRoot = resumedWs.workspaceRoot;
+        workspaceRootRef.current = nextRoot;
+        try {
+          recordRecentWorkspace(nextRoot);
+        } catch {
+          // ignore
+        }
+        undoManagerRef.current = createUndoManager(nextRoot);
+        st.workspaceRoot = nextRoot;
+        st.workspaceName = basename(nextRoot) || nextRoot;
+        st.browseDir = nextRoot;
+        st.gitBranch = readGitBranch(nextRoot);
+        st.gitChangedFiles = readGitChangedFiles(nextRoot);
+        st.workspaceFiles = collectWorkspaceFiles(nextRoot);
+        st.undoCount = 0;
+      }
+      sessionIdRef.current = loaded.id;
+      sessionTitleRef.current = loaded.title || "";
+      messagesRef.current.length = 0;
+      messagesRef.current.push(...loaded.messages);
+      st.timeline = Array.isArray(loaded.timeline) ? [...loaded.timeline] : [];
+      st.scrollOffset = 0;
+      st.hasUnreadBelow = false;
+      st.lastPromptTokens = getLatestPromptTokens(st.timeline);
+      st.latestWorkspaceSession = null;
+      if (loaded.model) config.model = loaded.model;
+      const label = loaded.title || loaded.id;
+      if (resumedWs.switched) {
+        showToast(`Melanjutkan sesi: ${label} (workspace: ${basename(resumedWs.workspaceRoot)})`, 3600);
+      } else if (resumedWs.missingOriginal) {
+        showToast(`Melanjutkan sesi: ${label} (folder asli tidak ditemukan)`, 3600);
+      } else {
+        showToast(`Melanjutkan sesi: ${label}`);
+      }
+      return true;
+    },
+    [config, showToast]
   );
 
   const handleSlashCommand = useCallback(
@@ -536,6 +599,11 @@ export function AgentikTuiApp({
           st.scrollOffset = 0;
           st.hasUnreadBelow = false;
           st.lastPromptTokens = 0;
+          try {
+            st.latestWorkspaceSession = getLatestSessionSummary(workspaceRootRef.current);
+          } catch {
+            st.latestWorkspaceSession = null;
+          }
           st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
           showToast("Riwayat percakapan di-reset (sesi baru dimulai).");
           return;
@@ -711,8 +779,19 @@ export function AgentikTuiApp({
           onEvent: (ev) => {
             switch (ev.type) {
               case "step_start":
-                currentAssistant = { kind: "assistant", model: ev.model || config.model, reasoning: "", text: "", streaming: true };
+                currentAssistant = {
+                  kind: "assistant",
+                  step: ev.step,
+                  startedAt: Date.now(),
+                  model: ev.model || config.model,
+                  reasoning: "",
+                  text: "",
+                  streaming: true,
+                };
                 st.streamingTools = [];
+                if (config.verbose) {
+                  st.timeline.push(currentAssistant);
+                }
                 st.statusText = `Menunggu ${ev.model}...`;
                 break;
               case "retry":
@@ -794,6 +873,7 @@ export function AgentikTuiApp({
                   previousContent: ev.previousContent ?? null,
                   status: "running",
                   startedAt: Date.now(),
+                  liveOutput: "",
                   preview: "",
                   fullPreview: "",
                   durationMs: undefined,
@@ -802,6 +882,15 @@ export function AgentikTuiApp({
                 st.timeline.push(entry);
                 st.statusText = `Menjalankan ${ev.name}...`;
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
+              }
+              case "tool_output_delta": {
+                const entry = toolEntries.get(ev.id);
+                if (entry) {
+                  const next = (entry.liveOutput || "") + String(ev.chunk || "");
+                  entry.liveOutput = next.length > 4000 ? next.slice(-4000) : next;
+                  if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                }
                 break;
               }
               case "tool_end": {
@@ -1104,18 +1193,7 @@ export function AgentikTuiApp({
         const picked = list[st.modalIdx % cap];
         if (picked) {
           const loaded = loadSession(picked.id);
-          if (loaded && Array.isArray(loaded.messages) && loaded.messages.length > 0) {
-            sessionIdRef.current = loaded.id;
-            sessionTitleRef.current = loaded.title || "";
-            messagesRef.current.length = 0;
-            messagesRef.current.push(...loaded.messages);
-            st.timeline = Array.isArray(loaded.timeline) ? [...loaded.timeline] : [];
-            st.scrollOffset = 0;
-            st.hasUnreadBelow = false;
-            st.lastPromptTokens = getLatestPromptTokens(st.timeline);
-            if (loaded.model) config.model = loaded.model;
-            showToast(`Melanjutkan sesi: ${loaded.title || loaded.id}`);
-          }
+          applyLoadedSession(loaded);
         }
         st.modal = null;
       }
@@ -1228,6 +1306,14 @@ export function AgentikTuiApp({
     }
     if (key.ctrl && input === "t") {
       openTrajectoryModal();
+      return;
+    }
+    if (key.ctrl && input === "r" && !st.busy && st.timeline.length === 0 && st.latestWorkspaceSession) {
+      const loaded = loadSession(st.latestWorkspaceSession.id);
+      if (!applyLoadedSession(loaded)) {
+        st.latestWorkspaceSession = null;
+        showToast("Sesi sebelumnya tidak dapat dimuat.");
+      }
       return;
     }
     if (key.ctrl && input === "l") {
