@@ -1,3 +1,4 @@
+import { parseSseStream } from "../src/client.js";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -624,3 +625,164 @@ test("TUI renders animated thinking indicator while waiting and during active re
   assert.doesNotMatch(doneFrame, /▰▱▱▱▱/);
 });
 
+test("TUI shows contextual thinking phases, collapsed live thought ticker, and client parses <think> streams", async () => {
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    config: { model: "gemini-4-neon-thinking", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 10, completion: 0, total: 10 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: Date.now() - 1000,
+    statusText: "Menunggu gemini-4-neon-thinking...",
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const waitPrompt = stripAnsi(
+    renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "perbaiki bug auth" }], spinnerFrame: 0 }, 96, 24).frame
+  );
+  assert.ok(waitPrompt.includes('Memahami permintaan: "perbaiki bug auth"'));
+
+  const waitAfterTool = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        timeline: [
+          { kind: "user", text: "perbaiki bug auth" },
+          { kind: "tool", name: "read_file", summary: "read_file(src/auth.js)", status: "ok" },
+        ],
+        spinnerFrame: 0,
+      },
+      96,
+      24
+    ).frame
+  );
+  assert.ok(waitAfterTool.includes("Menganalisis hasil read_file(src/auth.js)"));
+
+  const collapsedLive = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        collapsedBlocks: true,
+        timeline: [
+          { kind: "user", text: "perbaiki bug auth" },
+          { kind: "assistant", model: "gemini-4-neon-thinking", reasoning: "Baris awal\nCek token refresh", text: "" },
+        ],
+        spinnerFrame: 0,
+      },
+      96,
+      24
+    ).frame
+  );
+  assert.ok(collapsedLive.includes("│ ⋯ Cek token refresh▌"));
+
+  const enc = new TextEncoder();
+  const chunks = [
+    "data: " + JSON.stringify({ choices: [{ delta: { content: "<thi" } }] }) + "\n\n",
+    "data: " + JSON.stringify({ choices: [{ delta: { content: "nk>Analisa dulu" } }] }) + "\n\n",
+    "data: " + JSON.stringify({ choices: [{ delta: { content: "</think>\nJawaban final" } }] }) + "\n\n",
+    "data: [DONE]\n\n",
+  ];
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(enc.encode(c));
+      controller.close();
+    },
+  });
+  const rDeltas = [];
+  const tDeltas = [];
+  const parsed = await parseSseStream(stream, {
+    onReasoningDelta: (d) => rDeltas.push(d),
+    onTextDelta: (d) => tDeltas.push(d),
+  });
+  assert.equal(parsed.reasoning, "Analisa dulu");
+  assert.equal(parsed.message.content, "Jawaban final");
+  assert.equal(rDeltas.join(""), "Analisa dulu");
+  assert.equal(tDeltas.join(""), "Jawaban final");
+});
+
+test("TUI renders live streaming tool-call code preview, running tool timer, and client emits onToolCallDelta", async () => {
+  // 1. Verify parseSseStream emits incremental onToolCallDelta
+  const enc = new TextEncoder();
+  const sseChunks = [
+    "data: " + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "write_file", arguments: '{"path":"src/demo.js","content":"const a = 1;\n' } }] } }] }) + "\n\n",
+    "data: " + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'const b = 2;"}' } }] } }] }) + "\n\n",
+    "data: [DONE]\n\n",
+  ];
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const c of sseChunks) controller.enqueue(enc.encode(c));
+      controller.close();
+    },
+  });
+  const toolDeltas = [];
+  await parseSseStream(stream, {
+    onToolCallDelta: (info) => toolDeltas.push(info),
+  });
+  assert.equal(toolDeltas.length, 2);
+  assert.equal(toolDeltas[0].name, "write_file");
+  assert.ok(toolDeltas[1].argumentsSoFar.includes("const b = 2;"));
+
+  // 2. Verify renderTuiFrame shows live code streaming preview for write_file
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    config: { model: "gemini-4-neon-thinking", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 10, completion: 0, total: 10 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: Date.now() - 4000,
+    statusText: "Menulis kode src/demo.js...",
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const rawWriteArgs = '{"path":"src/demo.js","content":"const a = 1;\nconst b = 2;\nconsole.log(a + b);';
+  const writeFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        timeline: [{ kind: "user", text: "buat demo.js" }],
+        streamingTools: [{ index: 0, id: "call_1", name: "write_file", rawArgs: rawWriteArgs, startedAt: Date.now() - 2000 }],
+        spinnerFrame: 0,
+      },
+      96,
+      24
+    ).frame
+  );
+  assert.ok(writeFrame.includes("MENULIS KODE · src/demo.js"));
+  assert.ok(writeFrame.includes("+ const a = 1;"));
+  assert.ok(writeFrame.includes("+ console.log(a + b);▌"));
+  assert.doesNotMatch(writeFrame, /THINKING/);
+
+  // 3. Verify running tool shows live elapsed seconds
+  const runFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        timeline: [
+          { kind: "user", text: "jalankan test" },
+          { kind: "tool", id: "t1", name: "run_command", summary: "run_command(npm test)", status: "running", startedAt: Date.now() - 3200 },
+        ],
+        streamingTools: [],
+        spinnerFrame: 0,
+      },
+      96,
+      24
+    ).frame
+  );
+  assert.match(runFrame, /run_command\(npm test\) \(3s\)/);
+});

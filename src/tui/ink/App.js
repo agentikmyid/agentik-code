@@ -25,6 +25,7 @@ import { copyToClipboard } from "../console.js";
 import {
   buildTrajectoryItems,
   extractCopyTarget,
+  extractPartialJsonString,
   getConfirmOptions,
   getFileSuggestions,
   getSlashSuggestions,
@@ -175,6 +176,7 @@ export function AgentikTuiApp({
       trajectoryPeek: false,
       busy: false,
       busyStartedAt: 0,
+      streamingTools: [],
       queuedPrompts: [],
       statusText: "",
       spinnerFrame: 0,
@@ -709,7 +711,8 @@ export function AgentikTuiApp({
           onEvent: (ev) => {
             switch (ev.type) {
               case "step_start":
-                currentAssistant = { kind: "assistant", model: ev.model || config.model, reasoning: "", text: "" };
+                currentAssistant = { kind: "assistant", model: ev.model || config.model, reasoning: "", text: "", streaming: true };
+                st.streamingTools = [];
                 st.statusText = `Menunggu ${ev.model}...`;
                 break;
               case "retry":
@@ -731,11 +734,43 @@ export function AgentikTuiApp({
                   if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 }
                 break;
+              case "tool_call_delta": {
+                if (!Array.isArray(st.streamingTools)) st.streamingTools = [];
+                const existing = st.streamingTools.find((t) => t.index === ev.index);
+                if (existing) {
+                  if (ev.id) existing.id = ev.id;
+                  if (ev.name) existing.name = ev.name;
+                  existing.rawArgs = ev.argumentsSoFar ?? existing.rawArgs;
+                } else {
+                  st.streamingTools.push({
+                    index: ev.index,
+                    id: ev.id,
+                    name: ev.name || "tool",
+                    rawArgs: ev.argumentsSoFar || "",
+                    startedAt: Date.now(),
+                  });
+                }
+                const tName = ev.name || existing?.name || "tool";
+                const tPath = extractPartialJsonString(ev.argumentsSoFar || "", "path")?.value || "";
+                if (tName === "write_file") {
+                  st.statusText = tPath ? `Menulis kode ${tPath}...` : "Menulis kode...";
+                } else if (tName === "edit_file") {
+                  st.statusText = tPath ? `Mengedit kode ${tPath}...` : "Mengedit kode...";
+                } else if (tName === "run_command") {
+                  st.statusText = "Menyiapkan perintah shell...";
+                } else {
+                  st.statusText = tPath ? `Menyiapkan ${tName} (${tPath})...` : `Menyiapkan ${tName}...`;
+                }
+                if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
+              }
               case "assistant_done":
+                st.streamingTools = [];
                 if (ev.usage?.prompt_tokens > 0) {
                   st.lastPromptTokens = ev.usage.prompt_tokens;
                 }
                 if (currentAssistant) {
+                  currentAssistant.streaming = false;
                   currentAssistant.telemetry = {
                     step: ev.step,
                     model: ev.model,
@@ -749,6 +784,7 @@ export function AgentikTuiApp({
                 currentAssistant = null;
                 break;
               case "tool_start": {
+                st.streamingTools = [];
                 const entry = {
                   kind: "tool",
                   id: ev.id,
@@ -757,6 +793,7 @@ export function AgentikTuiApp({
                   summary: ev.summary,
                   previousContent: ev.previousContent ?? null,
                   status: "running",
+                  startedAt: Date.now(),
                   preview: "",
                   fullPreview: "",
                   durationMs: undefined,
@@ -790,6 +827,8 @@ export function AgentikTuiApp({
               }
               case "turn_aborted":
                 wasAborted = true;
+                st.streamingTools = [];
+                if (currentAssistant) currentAssistant.streaming = false;
                 pushSystem("■ Giliran dibatalkan (Ctrl+C).", "warn");
                 break;
               case "max_steps":
@@ -804,6 +843,8 @@ export function AgentikTuiApp({
       } finally {
         const aborted = wasAborted || Boolean(activeControllerRef.current?.signal?.aborted);
         activeControllerRef.current = null;
+        if (currentAssistant) currentAssistant.streaming = false;
+        st.streamingTools = [];
         st.busy = false;
         st.statusText = "";
         st.gitBranch = readGitBranch(workspaceRootRef.current);

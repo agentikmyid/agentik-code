@@ -1,6 +1,14 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { CREST_BOT, CREST_TOP, getThinkingAnimation, SPINNER_FRAMES } from "../constants.js";
+import {
+  CREST_BOT,
+  CREST_TOP,
+  extractLatestThoughtLine,
+  extractStreamingToolPreview,
+  getThinkingAnimation,
+  getThinkingPhaseInfo,
+  SPINNER_FRAMES,
+} from "../constants.js";
 import { renderMarkdownLines, wrapPlainText } from "../text.js";
 
 const h = React.createElement;
@@ -68,17 +76,20 @@ function getEntryCacheKey(entry, ctx) {
   }
   if (entry.kind === "assistant") {
     const isStreaming = Boolean(entry.streaming || (ctx.busy && ctx.isLast));
-    const isThinkingActive = Boolean(isStreaming && !entry.text);
+    const isThinkingActive = Boolean(isStreaming && !entry.text && !(ctx.isLast && ctx.hasStreamingTools));
     const tLen = entry.text ? entry.text.length : 0;
     const rLen = entry.reasoning ? entry.reasoning.length : 0;
     const hasTel = entry.telemetry ? 1 : 0;
     const animKey = isThinkingActive ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}` : "";
-    return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
+    return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
   }
   if (entry.kind === "tool") {
     const showFullDiff =
       Boolean(entry.showFullDiff) || (ctx.pendingId && entry.id === ctx.pendingId && ctx.pendingFullDiff);
-    const spinKey = entry.status === "running" ? ctx.spinner : "";
+    const runSec = entry.status === "running" && entry.startedAt
+      ? Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000))
+      : "";
+    const spinKey = entry.status === "running" ? `${ctx.spinner}|${runSec}` : "";
     const pLen = entry.preview ? entry.preview.length : 0;
     const fpLen = entry.fullPreview ? entry.fullPreview.length : 0;
     return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${pLen}|${fpLen}`;
@@ -107,6 +118,8 @@ export function buildTimelineLines(state, contentWidth) {
   const anim = getThinkingAnimation(spinnerFrame);
   const spinner = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
   const busy = Boolean(state.busy);
+  const streamingTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
+  const hasStreamingTools = Boolean(busy && !state.pendingConfirm && streamingTools.length > 0);
   const elapsedSec = busy && state.busyStartedAt
     ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
     : 0;
@@ -129,6 +142,7 @@ export function buildTimelineLines(state, contentWidth) {
       elapsedSec,
       statusText,
       busy,
+      hasStreamingTools,
       isLast: i === timeline.length - 1,
     });
     if (cacheKey) {
@@ -182,7 +196,7 @@ export function buildTimelineLines(state, contentWidth) {
       }
 
       const isStreaming = Boolean(entry.streaming || (busy && i === timeline.length - 1));
-      const isThinkingActive = Boolean(isStreaming && !entry.text);
+      const isThinkingActive = Boolean(isStreaming && !entry.text && !(i === timeline.length - 1 && hasStreamingTools));
 
       if (entry.reasoning && showThinking) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
@@ -195,6 +209,14 @@ export function buildTimelineLines(state, contentWidth) {
               tone: "indigo",
               bold: true,
             });
+            const latestThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
+            if (latestThought) {
+              lines.push({
+                text: `  │ ⋯ ${latestThought}${anim.cursor}`,
+                tone: "muted",
+                dimColor: true,
+              });
+            }
           } else {
             lines.push({
               text: `  ▸ THINKING (${rLines.length} baris diringkas · /collapse untuk buka)`,
@@ -233,6 +255,18 @@ export function buildTimelineLines(state, contentWidth) {
           tone: "indigo",
           bold: true,
         });
+        const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText });
+        if (phaseInfo.phase) {
+          const phaseLines = wrapPlainText(phaseInfo.phase, Math.max(20, width - 6));
+          for (let pi = 0; pi < phaseLines.length; pi++) {
+            const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
+            lines.push({
+              text: `  │ ${phaseLines[pi]}${suffix}`,
+              tone: "muted",
+              dimColor: true,
+            });
+          }
+        }
       }
 
       if (entry.text) {
@@ -264,7 +298,16 @@ export function buildTimelineLines(state, contentWidth) {
         tone = "muted";
       }
 
-      const dur = typeof entry.durationMs === "number" ? ` (${entry.durationMs} ms)` : "";
+      const runningSec =
+        entry.status === "running" && entry.startedAt
+          ? Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000))
+          : null;
+      const dur =
+        typeof entry.durationMs === "number"
+          ? ` (${entry.durationMs} ms)`
+          : runningSec !== null
+            ? ` (${runningSec}s)`
+            : "";
       const label = String(entry.summary || entry.name || "tool").replace(/\s+/g, " ").trim();
       const isCompleted = entry.status === "ok" || entry.status === "declined" || entry.status === "aborted";
 
@@ -330,7 +373,69 @@ export function buildTimelineLines(state, contentWidth) {
   const hasRunningTool = timeline.some((e) => e && e.kind === "tool" && e.status === "running");
   const lastEntry = timeline[timeline.length - 1];
   const lastIsActiveAssistant = lastEntry?.kind === "assistant" && Boolean(lastEntry.streaming || busy);
-  if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
+
+  if (hasStreamingTools) {
+    for (const stTool of streamingTools) {
+      const preview = extractStreamingToolPreview(stTool.name, stTool.rawArgs, verbose ? 14 : 7);
+      const stSec = stTool.startedAt
+        ? Math.max(0, Math.floor((Date.now() - stTool.startedAt) / 1000))
+        : elapsedSec;
+      const lineMeta = preview.totalLines > 0 ? `${preview.totalLines} baris · ` : "";
+      const headerText = `${anim.pulse} ${preview.actionLabel}  ${anim.wave}  (${lineMeta}${stSec}s)`;
+      const wrappedHeader = wrapPlainText(headerText, Math.max(20, width - 4));
+      for (let hi = 0; hi < wrappedHeader.length; hi++) {
+        if (hi === 0) {
+          lines.push({
+            prefix: `  ${anim.spinner} `,
+            prefixTone: "cyan",
+            text: wrappedHeader[hi],
+            tone: "amber",
+            bold: true,
+          });
+        } else {
+          lines.push({ text: `    ${wrappedHeader[hi]}`, tone: "amber", bold: true });
+        }
+      }
+      if (preview.hiddenAbove > 0) {
+        lines.push({
+          text: `  │ … (${preview.hiddenAbove} baris sebelumnya)`,
+          tone: "muted",
+          dimColor: true,
+        });
+      }
+      if (preview.visibleLines.length > 0) {
+        const codeTone =
+          preview.linePrefix === "+ "
+            ? "emerald"
+            : preview.linePrefix === "- "
+              ? "rose"
+              : preview.linePrefix === "$ "
+                ? "cyan"
+                : "muted";
+        const wrappedCode = [];
+        for (const vl of preview.visibleLines) {
+          for (const w of wrapPlainText(`${preview.linePrefix}${vl}`, Math.max(20, width - 6))) {
+            wrappedCode.push(w);
+          }
+        }
+        for (let ci = 0; ci < wrappedCode.length; ci++) {
+          const suffix = ci === wrappedCode.length - 1 ? anim.cursor : "";
+          lines.push({
+            text: `  │ ${wrappedCode[ci]}${suffix}`,
+            tone: codeTone,
+            dimColor: codeTone === "muted",
+          });
+        }
+      } else {
+        lines.push({
+          text: `  │ Menyiapkan argumen (${preview.charCount} karakter)${anim.cursor}`,
+          tone: "muted",
+          dimColor: true,
+        });
+      }
+      lines.push({ text: "", tone: "text" });
+    }
+  } else if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
     const indicatorText = `${anim.pulse} THINKING  ${anim.wave}  ${statusText} (${elapsedSec}s)`;
     const wrapped = wrapPlainText(indicatorText, Math.max(20, width - 4));
     for (let wi = 0; wi < wrapped.length; wi++) {
@@ -344,6 +449,18 @@ export function buildTimelineLines(state, contentWidth) {
         });
       } else {
         lines.push({ text: `    ${wrapped[wi]}`, tone: "indigo", bold: true });
+      }
+    }
+    const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText });
+    if (phaseInfo.phase) {
+      const phaseLines = wrapPlainText(phaseInfo.phase, Math.max(20, width - 6));
+      for (let pi = 0; pi < phaseLines.length; pi++) {
+        const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
+        lines.push({
+          text: `  │ ${phaseLines[pi]}${suffix}`,
+          tone: "muted",
+          dimColor: true,
+        });
       }
     }
     lines.push({ text: "", tone: "text" });

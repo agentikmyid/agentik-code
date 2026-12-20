@@ -60,6 +60,7 @@ export async function createChatCompletion({
   stream = true,
   onTextDelta = null,
   onReasoningDelta = null,
+  onToolCallDelta = null,
   onRetry = null,
   maxRetries = 2,
   retryBaseMs = 600,
@@ -122,13 +123,21 @@ export async function createChatCompletion({
   if (!stream || !contentType.includes("text/event-stream") || !res.body) {
     const data = await res.json();
     const message = data?.choices?.[0]?.message || { role: "assistant", content: "" };
-    const reasoning = message.reasoning_content || message.reasoning || "";
+    let reasoning = extractReasoningField(message);
+    let msgContent = message.content || "";
+    if (!reasoning && typeof msgContent === "string") {
+      const thinkMatch = msgContent.match(/^\s*<(think|thought)>([\s\S]*?)<\/\1>\s*([\s\S]*)$/i);
+      if (thinkMatch) {
+        reasoning = thinkMatch[2].trim();
+        msgContent = thinkMatch[3];
+      }
+    }
     if (reasoning && onReasoningDelta) onReasoningDelta(reasoning);
-    if (message.content && onTextDelta) onTextDelta(message.content);
+    if (msgContent && onTextDelta) onTextDelta(msgContent);
     return {
       message: {
         role: "assistant",
-        content: message.content || "",
+        content: msgContent,
         tool_calls: message.tool_calls || [],
       },
       reasoning,
@@ -136,12 +145,22 @@ export async function createChatCompletion({
     };
   }
 
-  return parseSseStream(res.body, { onTextDelta, onReasoningDelta, signal });
+  return parseSseStream(res.body, { onTextDelta, onReasoningDelta, onToolCallDelta, signal });
+}
+
+function extractReasoningField(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  for (const key of ["reasoning_content", "reasoning", "thinking", "thought"]) {
+    if (typeof obj[key] === "string" && obj[key].length > 0) {
+      return obj[key];
+    }
+  }
+  return "";
 }
 
 export async function parseSseStream(body, callbacks = null) {
   const opts = typeof callbacks === "function" ? { onTextDelta: callbacks } : callbacks || {};
-  const { onTextDelta = null, onReasoningDelta = null, signal = undefined } = opts;
+  const { onTextDelta = null, onReasoningDelta = null, onToolCallDelta = null, signal = undefined } = opts;
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -149,6 +168,65 @@ export async function parseSseStream(body, callbacks = null) {
   let reasoning = "";
   let usage = null;
   const toolMap = new Map();
+  let thinkState = "init";
+  let thinkCloseTag = "";
+  let thinkBuf = "";
+
+  const emitReasoning = (chunk) => {
+    if (!chunk) return;
+    reasoning += chunk;
+    if (onReasoningDelta) onReasoningDelta(chunk);
+  };
+  const emitText = (chunk) => {
+    if (!chunk) return;
+    content += chunk;
+    if (onTextDelta) onTextDelta(chunk);
+  };
+  const processContentChunk = (chunk) => {
+    if (!chunk) return;
+    if (thinkState === "normal") {
+      emitText(chunk);
+      return;
+    }
+    thinkBuf += chunk;
+    if (thinkState === "init") {
+      const trimmedStart = thinkBuf.trimStart();
+      if (trimmedStart.length === 0) return;
+      const openMatch = trimmedStart.match(/^<(think|thought)>/i);
+      if (openMatch) {
+        thinkState = "in_think";
+        thinkCloseTag = `</${openMatch[1].toLowerCase()}>`;
+        const rest = trimmedStart.slice(openMatch[0].length);
+        thinkBuf = "";
+        if (rest) processContentChunk(rest);
+        return;
+      }
+      if ("<thought>".startsWith(trimmedStart.toLowerCase()) || "<think>".startsWith(trimmedStart.toLowerCase())) {
+        return;
+      }
+      thinkState = "normal";
+      const out = thinkBuf;
+      thinkBuf = "";
+      emitText(out);
+      return;
+    }
+    if (thinkState === "in_think") {
+      const lower = thinkBuf.toLowerCase();
+      const closeIdx = lower.indexOf(thinkCloseTag);
+      if (closeIdx !== -1) {
+        const thoughtPart = thinkBuf.slice(0, closeIdx);
+        const afterPart = thinkBuf.slice(closeIdx + thinkCloseTag.length).replace(/^\s+/, "");
+        thinkBuf = "";
+        thinkState = "normal";
+        emitReasoning(thoughtPart);
+        if (afterPart) emitText(afterPart);
+      } else if (thinkBuf.length > thinkCloseTag.length) {
+        const safeLen = thinkBuf.length - thinkCloseTag.length;
+        emitReasoning(thinkBuf.slice(0, safeLen));
+        thinkBuf = thinkBuf.slice(safeLen);
+      }
+    }
+  };
 
   const onAbort = () => {
     reader.cancel().catch(() => {});
@@ -196,20 +274,13 @@ export async function parseSseStream(body, callbacks = null) {
           const delta = parsed?.choices?.[0]?.delta;
           if (!delta) continue;
 
-          const reasoningChunk =
-            typeof delta.reasoning_content === "string"
-              ? delta.reasoning_content
-              : typeof delta.reasoning === "string"
-                ? delta.reasoning
-                : "";
+          const reasoningChunk = extractReasoningField(delta);
           if (reasoningChunk.length > 0) {
-            reasoning += reasoningChunk;
-            if (onReasoningDelta) onReasoningDelta(reasoningChunk);
+            emitReasoning(reasoningChunk);
           }
 
           if (typeof delta.content === "string" && delta.content.length > 0) {
-            content += delta.content;
-            if (onTextDelta) onTextDelta(delta.content);
+            processContentChunk(delta.content);
           }
 
           if (Array.isArray(delta.tool_calls)) {
@@ -226,6 +297,15 @@ export async function parseSseStream(body, callbacks = null) {
               if (tc.id) entry.id = tc.id;
               if (tc.function?.name) entry.function.name += tc.function.name;
               if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+              if (onToolCallDelta) {
+                onToolCallDelta({
+                  index: idx,
+                  id: entry.id,
+                  name: entry.function.name,
+                  argumentsChunk: tc.function?.arguments || "",
+                  argumentsSoFar: entry.function.arguments,
+                });
+              }
             }
           }
         }
@@ -233,6 +313,12 @@ export async function parseSseStream(body, callbacks = null) {
     }
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
+  }
+
+  if (thinkBuf) {
+    if (thinkState === "in_think") emitReasoning(thinkBuf);
+    else emitText(thinkBuf);
+    thinkBuf = "";
   }
 
   const toolCalls = [...toolMap.entries()]

@@ -1,9 +1,11 @@
 import React from "react";
 import { Box, Spacer, Text } from "ink";
 import {
+  extractLatestThoughtLine,
   getFileSuggestions,
   getSlashSuggestions,
   getThinkingAnimation,
+  getThinkingPhaseInfo,
 } from "../constants.js";
 
 const h = React.createElement;
@@ -61,6 +63,23 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
     ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
     : 0;
   const queuedCount = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.length : 0;
+  let activeStatus = state.statusText || "Memproses...";
+  if (state.busy) {
+    const timeline = Array.isArray(state.timeline) ? state.timeline : [];
+    const lastEntry = timeline[timeline.length - 1];
+    const showThinking = state.config?.showThinking !== false;
+    if (lastEntry?.kind === "assistant" && lastEntry.reasoning && !lastEntry.text && showThinking) {
+      const thought = extractLatestThoughtLine(lastEntry.reasoning, 46);
+      if (thought) activeStatus = `Berpikir: ${thought}`;
+    } else if (/^(Menghubungi|Menunggu)\b|sedang berpikir/i.test(activeStatus) || !state.statusText) {
+      const phaseInfo = getThinkingPhaseInfo(timeline, {
+        elapsedSec,
+        spinnerFrame: state.spinnerFrame || 0,
+        statusText: state.statusText || "",
+      });
+      if (phaseInfo.phase) activeStatus = phaseInfo.phase;
+    }
+  }
 
   return h(
     Box,
@@ -142,7 +161,7 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
         ? h(
             Text,
             { color: palette.amber, bold: true },
-            `${spinner} ${anim.wave} ${state.statusText || "Memproses..."} (${elapsedSec}s) · Ctrl+C batal`
+            `${spinner} ${anim.wave} ${activeStatus} (${elapsedSec}s) · Ctrl+C batal`
           )
         : state.toast
           ? h(Text, { color: palette.goldBright }, `ℹ ${state.toast}`)

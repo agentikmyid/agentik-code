@@ -26,6 +26,173 @@ export function getThinkingAnimation(frame = 0) {
   };
 }
 
+export function extractLatestThoughtLine(reasoning, maxLen = 72) {
+  const raw = String(reasoning || "");
+  if (!raw.trim()) return "";
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const latest = lines[lines.length - 1];
+  const limit = Math.max(16, Number(maxLen) || 72);
+  if (latest.length <= limit) return latest;
+  return latest.slice(0, limit - 1).trimEnd() + "…";
+}
+
+export function getThinkingPhaseInfo(timeline, opts = {}) {
+  const elapsedSec = Math.max(0, Math.floor(Number(opts.elapsedSec) || 0));
+  const spinnerFrame = Math.max(0, Math.floor(Number(opts.spinnerFrame) || 0));
+  const statusText = String(opts.statusText || "").trim();
+
+  if (/coba ulang|koneksi\/limit|retry/i.test(statusText)) {
+    return { phase: statusText, stepIndex: 0, totalSteps: 1 };
+  }
+
+  const items = Array.isArray(timeline) ? timeline : [];
+  let lastUserIdx = -1;
+  let lastUserText = "";
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]?.kind === "user") {
+      lastUserIdx = i;
+      lastUserText = String(items[i].text || "").replace(/\s+/g, " ").trim();
+      break;
+    }
+  }
+
+  let lastTool = null;
+  for (let i = items.length - 1; i > lastUserIdx; i--) {
+    if (items[i]?.kind === "tool") {
+      lastTool = items[i];
+      break;
+    }
+  }
+
+  const promptSnippet =
+    lastUserText.length > 42 ? lastUserText.slice(0, 41).trimEnd() + "…" : lastUserText;
+
+  let phases;
+  if (lastTool) {
+    const toolLabel = String(lastTool.summary || lastTool.name || "tool").trim();
+    const shortTool = toolLabel.length > 44 ? toolLabel.slice(0, 43).trimEnd() + "…" : toolLabel;
+    phases = [
+      "Menganalisis hasil " + shortTool + "...",
+      "Memetakan konteks & menentukan langkah berikutnya...",
+      "Menyusun jawaban / perubahan kode...",
+    ];
+  } else {
+    phases = [
+      promptSnippet
+        ? 'Memahami permintaan: "' + promptSnippet + '"...'
+        : "Memahami permintaan & konteks workspace...",
+      "Merencanakan pendekatan & cek kebutuhan tool...",
+      "Menyusun penalaran & jawaban terbaik...",
+    ];
+  }
+
+  const phaseTick = Math.max(Math.floor(elapsedSec / 3), Math.floor(spinnerFrame / 16));
+  const stepIndex = phaseTick % phases.length;
+  return {
+    phase: phases[stepIndex],
+    stepIndex,
+    totalSteps: phases.length,
+  };
+}
+
+export function extractPartialJsonString(raw, key) {
+  const s = String(raw || "");
+  if (!s || !key) return null;
+  const re = new RegExp(`"${key}"\\s*:\\s*"`);
+  const match = re.exec(s);
+  if (!match) return null;
+  let out = "";
+  let i = match.index + match[0].length;
+  let complete = false;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '"') {
+      complete = true;
+      break;
+    }
+    if (ch === "\\") {
+      if (i + 1 >= s.length) break;
+      const next = s[i + 1];
+      if (next === "n") { out += "\n"; i += 2; continue; }
+      if (next === "r") { out += "\r"; i += 2; continue; }
+      if (next === "t") { out += "\t"; i += 2; continue; }
+      if (next === '"') { out += '"'; i += 2; continue; }
+      if (next === "\\") { out += "\\"; i += 2; continue; }
+      if (next === "/") { out += "/"; i += 2; continue; }
+      if (next === "b") { out += "\b"; i += 2; continue; }
+      if (next === "f") { out += "\f"; i += 2; continue; }
+      if (next === "u") {
+        if (i + 6 <= s.length && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+          out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
+          i += 6;
+          continue;
+        }
+        break;
+      }
+      out += next;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return { value: out, complete };
+}
+
+export function extractStreamingToolPreview(toolName, rawArgs, maxLines = 7) {
+  const name = String(toolName || "tool").trim();
+  const raw = String(rawArgs || "");
+  const pathVal = extractPartialJsonString(raw, "path")?.value || "";
+  const limit = Math.max(1, Number(maxLines) || 7);
+
+  let actionLabel = `MENYIAPKAN ${name.toUpperCase()}`;
+  let codeText = "";
+  let linePrefix = "";
+
+  if (name === "write_file") {
+    actionLabel = pathVal ? `MENULIS KODE · ${pathVal}` : "MENULIS KODE";
+    codeText = extractPartialJsonString(raw, "content")?.value || "";
+    linePrefix = "+ ";
+  } else if (name === "edit_file") {
+    actionLabel = pathVal ? `MENGEDIT KODE · ${pathVal}` : "MENGEDIT KODE";
+    const repl = extractPartialJsonString(raw, "replacement");
+    const targ = extractPartialJsonString(raw, "target");
+    if (repl && repl.value.length > 0) {
+      codeText = repl.value;
+      linePrefix = "+ ";
+    } else if (targ && targ.value.length > 0) {
+      codeText = targ.value;
+      linePrefix = "- ";
+    }
+  } else if (name === "run_command") {
+    actionLabel = "MENYIAPKAN PERINTAH";
+    codeText = extractPartialJsonString(raw, "command")?.value || "";
+    linePrefix = "$ ";
+  } else if (pathVal) {
+    actionLabel = `${name.toUpperCase()} · ${pathVal}`;
+  }
+
+  const allLines = codeText ? codeText.split(/\r?\n/) : [];
+  const totalLines = allLines.length;
+  const visibleLines = totalLines > limit ? allLines.slice(-limit) : allLines;
+  const hiddenAbove = Math.max(0, totalLines - visibleLines.length);
+
+  return {
+    name,
+    path: pathVal,
+    actionLabel,
+    linePrefix,
+    visibleLines,
+    totalLines,
+    hiddenAbove,
+    charCount: raw.length,
+  };
+}
+
 export const CONFIRM_OPTIONS = [
   { key: "y", action: "allow", label: "[Y] IZINKAN", desc: "Izinkan aksi ini sekali saja", color: () => theme.emerald, pill: () => theme.pillOk },
   { key: "n", action: "deny", label: "[N] TOLAK", desc: "Tolak aksi ini & minta cara lain", color: () => theme.rose, pill: () => theme.pillDown },

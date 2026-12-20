@@ -207,6 +207,9 @@ export async function runAgentTurn({
           }
           io.write(chunk);
         },
+        onToolCallDelta: (info) => {
+          emit({ type: "tool_call_delta", ...info });
+        },
       });
     } catch (err) {
       spinner?.stop();
