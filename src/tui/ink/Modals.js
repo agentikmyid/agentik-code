@@ -98,7 +98,22 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.indigo, bold: true }, "■ DAFTAR SESI TERSIMPAN"),
-      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · Enter lanjutkan sesi · Esc tutup"),
+      h(
+        Text,
+        { color: palette.muted, dimColor: true },
+        "↑/↓ pilih · Enter lanjutkan · d/Del hapus · c hapus semua · Esc tutup"
+      ),
+      state.confirmDeleteAllSessions
+        ? h(
+            Box,
+            { marginTop: 1 },
+            h(
+              Text,
+              { color: palette.goldBright, bold: true },
+              "⚠ Hapus SEMUA sesi tersimpan? Tekan [y] konfirmasi atau tombol lain untuk batal."
+            )
+          )
+        : null,
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },

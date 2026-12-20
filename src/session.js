@@ -150,6 +150,31 @@ export function getLatestSession(workspaceRoot = "", home = homedir()) {
   return target ? loadSession(target.id, home) : null;
 }
 
+export function deleteSession(id, home = homedir()) {
+  const safeId = String(id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeId) return { deleted: false, id: "", reason: "invalid_id" };
+  const filePath = join(getSessionsDir(home), `${safeId}.json`);
+  if (!existsSync(filePath)) return { deleted: false, id: safeId, reason: "not_found" };
+  unlinkSync(filePath);
+  return { deleted: true, id: safeId, filePath };
+}
+
+export function clearAllSessions(home = homedir()) {
+  const dir = getSessionsDir(home);
+  if (!existsSync(dir)) return { deletedCount: 0 };
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  let deletedCount = 0;
+  for (const file of files) {
+    try {
+      unlinkSync(join(dir, file));
+      deletedCount++;
+    } catch {
+      // ignore individual unlink errors
+    }
+  }
+  return { deletedCount };
+}
+
 // ============================================================================
 // In-Session File Undo Stack (Safe Rollback for Beginners & Pros)
 // ============================================================================

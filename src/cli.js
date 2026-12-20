@@ -12,10 +12,13 @@ import {
   VERSION,
 } from "./config.js";
 import {
+  clearAllSessions,
   compactConversation,
   createUndoManager,
+  deleteSession,
   expandFileMentions,
   getLatestSession,
+  listSessions,
   loadSession,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
@@ -653,9 +656,45 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
+              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /cd <path>, /workspace <path>, /undo, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
             );
             continue;
+          case "/sessions": {
+            const [subCmd = "", ...subRest] = arg.split(/\s+/).filter(Boolean);
+            const subLower = subCmd.toLowerCase();
+            if (subLower === "delete" || subLower === "del" || subLower === "rm") {
+              const targetId = subRest.join("").trim();
+              if (!targetId) {
+                io.log(style.yellow("Gunakan: /sessions delete <id>"));
+              } else {
+                const res = deleteSession(targetId);
+                io.log(
+                  res.deleted
+                    ? style.green(`Sesi ${res.id} berhasil dihapus.`)
+                    : style.yellow(`Sesi tidak ditemukan: ${targetId}`)
+                );
+              }
+            } else if (subLower === "clear") {
+              const res = clearAllSessions();
+              io.log(
+                res.deletedCount > 0
+                  ? style.green(`Semua sesi tersimpan (${res.deletedCount}) berhasil dihapus.`)
+                  : style.dim("Tidak ada sesi tersimpan untuk dihapus.")
+              );
+            } else {
+              const list = listSessions(undefined, 15);
+              if (!list.length) {
+                io.log(style.dim("Belum ada sesi tersimpan."));
+              } else {
+                io.log(style.bold("Daftar sesi tersimpan:"));
+                for (const s of list) {
+                  io.log(`  ${style.cyan(s.id)}  ${s.title} ${style.dim(`(${s.model || "-"})`)}`);
+                }
+                io.log(style.dim("Hapus satu: /sessions delete <id> · Hapus semua: /sessions clear"));
+              }
+            }
+            continue;
+          }
           case "/cd":
           case "/workspace":
           case "/ws":

@@ -7,8 +7,10 @@ import { parseCliArgs } from "../src/cli.js";
 import { resolveRuntimeConfig } from "../src/config.js";
 import {
   appendPromptHistory,
+  clearAllSessions,
   compactConversation,
   createUndoManager,
+  deleteSession,
   expandFileMentions,
   getLatestSession,
   listSessions,
@@ -367,3 +369,66 @@ test("resolveResumedWorkspaceRoot restores saved workspace unless explicitCwd or
     rmSync(wsB, { recursive: true, force: true });
   }
 });
+
+test("deleteSession, clearAllSessions, and sessions modal delete UI work safely", () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-delsess-"));
+  try {
+    saveSession({ id: "sess-1", title: "Sesi Pertama", model: "gemini-4-hydrogen" }, fakeHome);
+    saveSession({ id: "sess-2", title: "Sesi Kedua", model: "gemini-4-neon" }, fakeHome);
+    saveSession({ id: "sess-3", title: "Sesi Ketiga", model: "glm-5.3" }, fakeHome);
+    assert.equal(listSessions(fakeHome).length, 3);
+
+    // Delete one specific session
+    const delOne = deleteSession("sess-2", fakeHome);
+    assert.equal(delOne.deleted, true);
+    assert.equal(delOne.id, "sess-2");
+    assert.deepEqual(listSessions(fakeHome).map((s) => s.id).sort(), ["sess-1", "sess-3"]);
+
+    // Missing / invalid IDs return deleted: false
+    assert.equal(deleteSession("sess-999", fakeHome).deleted, false);
+    assert.equal(deleteSession("../../etc/passwd", fakeHome).deleted, false);
+    assert.equal(deleteSession("", fakeHome).deleted, false);
+
+    // Sessions modal renders delete hint and confirm-all prompt
+    const baseModalState = {
+      workspaceName: "demo",
+      gitBranch: "main",
+      workspaceFiles: [],
+      config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      timeline: [],
+      input: "",
+      cursor: 0,
+      scrollOffset: 0,
+      busy: false,
+      busyStartedAt: 0,
+      statusText: "",
+      spinnerFrame: 0,
+      modal: "sessions",
+      modalIdx: 0,
+      sessionList: listSessions(fakeHome),
+      confirmDeleteAllSessions: false,
+      slashIdx: 0,
+      fileIdx: 0,
+      pendingConfirm: null,
+      toast: "",
+    };
+    const normalModal = stripAnsi(renderTuiFrame(baseModalState, 100, 26).frame);
+    assert.match(normalModal, /d\/Del hapus/);
+    assert.match(normalModal, /c hapus semua/);
+
+    const confirmModal = stripAnsi(
+      renderTuiFrame({ ...baseModalState, confirmDeleteAllSessions: true }, 100, 26).frame
+    );
+    assert.match(confirmModal, /Hapus SEMUA sesi tersimpan/);
+
+    // Clear all remaining sessions
+    const cleared = clearAllSessions(fakeHome);
+    assert.equal(cleared.deletedCount, 2);
+    assert.equal(listSessions(fakeHome).length, 0);
+    assert.equal(clearAllSessions(fakeHome).deletedCount, 0);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+

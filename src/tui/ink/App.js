@@ -6,10 +6,12 @@ import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } f
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import {
   appendPromptHistory,
+  clearAllSessions,
   collectWorkspaceFiles,
   compactConversation,
   createSessionId,
   createUndoManager,
+  deleteSession,
   expandFileMentions,
   getLatestSessionSummary,
   listSessions,
@@ -39,9 +41,27 @@ import { InputBar } from "./InputBar.js";
 import { ModalOverlay } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import { getInkPalette } from "./theme.js";
-import { Timeline } from "./Timeline.js";
+import { DIFF_REVEAL_DURATION_MS, Timeline } from "./Timeline.js";
 
 const h = React.createElement;
+
+function hasActiveDiffReveal(timeline) {
+  if (!Array.isArray(timeline) || timeline.length === 0) return false;
+  const now = Date.now();
+  for (let i = timeline.length - 1; i >= Math.max(0, timeline.length - 8); i--) {
+    const e = timeline[i];
+    if (
+      e?.kind === "tool" &&
+      e.status === "ok" &&
+      (e.name === "edit_file" || e.name === "write_file") &&
+      typeof e.completedAt === "number" &&
+      now - e.completedAt < DIFF_REVEAL_DURATION_MS + 160
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function getLatestPromptTokens(timeline) {
   if (!Array.isArray(timeline)) return 0;
@@ -496,12 +516,46 @@ export function AgentikTuiApp({
             switchWorkspace(arg);
           }
           return;
-        case "/sessions":
+        case "/sessions": {
+          const [subCmd = "", ...subRest] = arg.split(/\s+/).filter(Boolean);
+          const subLower = subCmd.toLowerCase();
+          if (subLower === "delete" || subLower === "del" || subLower === "rm") {
+            const targetId = subRest.join("").trim();
+            if (!targetId) {
+              pushSystem("Gunakan: /sessions delete <id> (atau buka /sessions lalu tekan d untuk hapus).", "warn");
+              return;
+            }
+            const res = deleteSession(targetId);
+            if (res.deleted) {
+              if (res.id === sessionIdRef.current) {
+                sessionIdRef.current = createSessionId();
+              }
+              st.latestWorkspaceSession = getLatestSessionSummary(workspaceRootRef.current);
+              pushSystem(`Sesi ${res.id} berhasil dihapus.`, "success");
+            } else {
+              pushSystem(`Sesi tidak ditemukan: ${targetId}`, "warn");
+            }
+            return;
+          }
+          if (subLower === "clear") {
+            const res = clearAllSessions();
+            sessionIdRef.current = createSessionId();
+            st.latestWorkspaceSession = null;
+            pushSystem(
+              res.deletedCount > 0
+                ? `Semua sesi tersimpan (${res.deletedCount}) berhasil dihapus.`
+                : "Tidak ada sesi tersimpan untuk dihapus.",
+              res.deletedCount > 0 ? "success" : "info"
+            );
+            return;
+          }
           st.sessionList = listSessions(undefined, 15);
           st.modal = "sessions";
           st.modalIdx = 0;
+          st.confirmDeleteAllSessions = false;
           bump();
           return;
+        }
         case "/undo": {
           const undone = undoManagerRef.current.undoLast();
           st.undoCount = undoManagerRef.current.count();
@@ -1183,12 +1237,46 @@ export function AgentikTuiApp({
     if (st.modal === "sessions") {
       const list = st.sessionList || [];
       const cap = Math.min(list.length, 10);
+      if (st.confirmDeleteAllSessions) {
+        if (input === "y" || input === "Y") {
+          const res = clearAllSessions();
+          sessionIdRef.current = createSessionId();
+          st.sessionList = [];
+          st.modalIdx = 0;
+          st.latestWorkspaceSession = null;
+          st.confirmDeleteAllSessions = false;
+          showToast(`Semua sesi (${res.deletedCount}) dihapus.`, 2400);
+        } else {
+          st.confirmDeleteAllSessions = false;
+          showToast("Penghapusan semua sesi dibatalkan.", 1800);
+        }
+        bump();
+        return;
+      }
       if (key.escape) {
         st.modal = null;
+        st.confirmDeleteAllSessions = false;
       } else if (key.upArrow && cap > 0) {
         st.modalIdx = (st.modalIdx - 1 + cap) % cap;
       } else if (key.downArrow && cap > 0) {
         st.modalIdx = (st.modalIdx + 1) % cap;
+      } else if ((input === "d" || input === "D" || key.delete || key.backspace) && cap > 0) {
+        const picked = list[st.modalIdx % cap];
+        if (picked) {
+          const res = deleteSession(picked.id);
+          if (res.deleted) {
+            if (picked.id === sessionIdRef.current) {
+              sessionIdRef.current = createSessionId();
+            }
+            st.sessionList = listSessions(undefined, 15);
+            const nextCap = Math.min(st.sessionList.length, 10);
+            st.modalIdx = nextCap > 0 ? Math.min(st.modalIdx, nextCap - 1) : 0;
+            st.latestWorkspaceSession = getLatestSessionSummary(workspaceRootRef.current);
+            showToast(`Sesi dihapus: ${picked.title || picked.id}`, 2400);
+          }
+        }
+      } else if ((input === "c" || input === "C") && cap > 0) {
+        st.confirmDeleteAllSessions = true;
       } else if (key.return && cap > 0) {
         const picked = list[st.modalIdx % cap];
         if (picked) {

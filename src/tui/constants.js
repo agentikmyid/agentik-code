@@ -40,13 +40,17 @@ export function extractLatestThoughtLine(reasoning, maxLen = 72) {
   return latest.slice(0, limit - 1).trimEnd() + "…";
 }
 
+const PHASE_RAILS = ["●○○", "○●○", "○○●"];
+
 export function getThinkingPhaseInfo(timeline, opts = {}) {
   const elapsedSec = Math.max(0, Math.floor(Number(opts.elapsedSec) || 0));
   const spinnerFrame = Math.max(0, Math.floor(Number(opts.spinnerFrame) || 0));
   const statusText = String(opts.statusText || "").trim();
+  const currentStep = Math.max(0, Math.floor(Number(opts.currentStep) || 0));
+  const stepBadge = currentStep > 0 ? `Step ${currentStep}` : "";
 
   if (/coba ulang|koneksi\/limit|retry/i.test(statusText)) {
-    return { phase: statusText, stepIndex: 0, totalSteps: 1 };
+    return { phase: statusText, stepIndex: 0, totalSteps: 1, stepBadge, rail: "●" };
   }
 
   const items = Array.isArray(timeline) ? timeline : [];
@@ -96,6 +100,8 @@ export function getThinkingPhaseInfo(timeline, opts = {}) {
     phase: phases[stepIndex],
     stepIndex,
     totalSteps: phases.length,
+    stepBadge,
+    rail: PHASE_RAILS[stepIndex % PHASE_RAILS.length],
   };
 }
 
@@ -224,7 +230,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
-  { cmd: "/sessions", desc: "Lanjutkan sesi percakapan sebelumnya", args: "" },
+  { cmd: "/sessions", desc: "Lanjutkan atau hapus sesi percakapan tersimpan", args: "[delete <id>|clear]" },
   { cmd: "/undo", desc: "Batalkan edit file terakhir oleh agent", args: "" },
   { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
   { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
