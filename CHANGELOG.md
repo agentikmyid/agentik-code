@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-21
+
+### Fixed
+- Eliminated Windows full-screen flicker during heavy streaming and tool execution by keeping the root Ink frame 1 row below viewport height (`resolveRenderRows`) with `overflow="hidden"`, unlocking Ink v8 incremental line/char-diff rendering and `maxFps` throttling.
+- Cleaned up TUI theme backgrounds (including OpenCode-style theme support) so text and panels no longer show mismatched dark background blocks.
+- Hardened turn and session handling with expanded test coverage (`59/59` passing).
+
 ## [2.2.0] - 2026-12-21
 
 ### Added
