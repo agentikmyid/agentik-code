@@ -16,6 +16,7 @@ import {
 } from "../src/tui/app.js";
 import { formatElapsed } from "../src/tui/constants.js";
 import { getInkIcons, getInkPalette, resolveIconMode, resolveThemeName, THEME_PRESETS } from "../src/tui/ink/theme.js";
+import { resolveRenderRows } from "../src/tui/ink/App.js";
 import { getToolVisualMeta } from "../src/tui/ink/Timeline.js";
 import { createInputParser } from "../src/tui/input.js";
 import {
@@ -1102,7 +1103,13 @@ test("InputBar busy footer displays only active model name and formatted elapsed
 });
 
 test("Built-in TUI theme presets resolve aliases, cache palettes, and render /theme picker modal", () => {
-  assert.ok(THEME_PRESETS.length >= 8);
+  assert.ok(THEME_PRESETS.length >= 13);
+  assert.equal(resolveThemeName("opencode"), "opencode");
+  assert.equal(resolveThemeName("oc"), "opencode");
+  assert.equal(resolveThemeName("vesper"), "vesper");
+  assert.equal(resolveThemeName("onedark"), "one-dark");
+  assert.equal(resolveThemeName("rosepine"), "rose-pine");
+  assert.equal(resolveThemeName("kanagawa"), "kanagawa");
   assert.equal(resolveThemeName("github"), "github-dark");
   assert.equal(resolveThemeName("GitHub Dimmed"), "github-dimmed");
   assert.equal(resolveThemeName("tokyo"), "tokyo-night");
@@ -1110,6 +1117,12 @@ test("Built-in TUI theme presets resolve aliases, cache palettes, and render /th
   assert.equal(resolveThemeName("unknown-theme"), null);
 
   const tcEnv = { COLORTERM: "truecolor" };
+  const oc = getInkPalette("opencode", tcEnv);
+  assert.equal(oc.bg, "#0A0A0A");
+  assert.equal(oc.surface, "#141414");
+  assert.equal(oc.goldBright, "#FAB283");
+  assert.ok(oc.diffAddBg && oc.diffDelBg, "truecolor palettes should expose diffAddBg and diffDelBg");
+
   const gh1 = getInkPalette("github-dark", tcEnv);
   const gh2 = getInkPalette("github", tcEnv);
   assert.equal(gh1, gh2, "truecolor palettes should return cached frozen object references");
@@ -1121,7 +1134,7 @@ test("Built-in TUI theme presets resolve aliases, cache palettes, and render /th
       {
         workspaceName: "agentik-code",
         gitBranch: "main",
-        config: { model: "gemini-4-hydrogen", theme: "github-dark", showThinking: true, verbose: false },
+        config: { model: "gemini-4-hydrogen", theme: "opencode", showThinking: true, verbose: false },
         usageTotals: { prompt: 0, completion: 0, total: 0 },
         input: "",
         cursor: 0,
@@ -1143,9 +1156,10 @@ test("Built-in TUI theme presets resolve aliases, cache palettes, and render /th
     ).frame
   );
   assert.match(modalFrame, /THEME PICKER/);
-  assert.match(modalFrame, /▸ GitHub Dark.*\[AKTIF\]/);
+  assert.match(modalFrame, /▸ OpenCode Dark.*\[AKTIF\]/);
+  assert.match(modalFrame, /Vesper/);
+  assert.match(modalFrame, /GitHub Dark/);
   assert.match(modalFrame, /Tokyo Night/);
-  assert.match(modalFrame, /Catppuccin Mocha/);
 });
 
 test("Icon modes resolve aliases and render Nerd Font glyphs in header, sidebar, and tools when enabled", () => {
@@ -1200,3 +1214,44 @@ test("Icon modes resolve aliases and render Nerd Font glyphs in header, sidebar,
   assert.ok(nerdFrame.includes("\uf07b WORKSPACE"), "Sidebar should render Nerd Font workspace icon");
   assert.ok(nerdFrame.includes("\uf440 MODIFIED (1)"), "Sidebar should render Nerd Font modified icon");
 });
+
+test("resolveRenderRows keeps Windows frame 1 row below viewport to preserve Ink incremental rendering", () => {
+  assert.equal(resolveRenderRows(30, "win32"), 29);
+  assert.equal(resolveRenderRows(13, "win32"), 12);
+  assert.equal(resolveRenderRows(12, "win32"), 12);
+  assert.equal(resolveRenderRows(30, "linux"), 30);
+  assert.equal(resolveRenderRows(30, "darwin"), 30);
+
+  const rendered = renderTuiFrame(
+    {
+      workspaceName: "agentik-code",
+      gitBranch: "main",
+      workspaceFiles: [],
+      gitChangedFiles: [],
+      sidebarOpen: true,
+      config: { model: "gemini-4-hydrogen", theme: "opencode", showThinking: true, verbose: false },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      input: "line1\nline2\nline3",
+      cursor: 0,
+      scrollOffset: 0,
+      hasUnreadBelow: false,
+      busy: true,
+      busyStartedAt: Date.now(),
+      statusText: "Bekerja...",
+      spinnerFrame: 1,
+      timeline: Array.from({ length: 30 }, (_, i) => ({
+        kind: "assistant",
+        text: `Baris panjang ${i} ` + "x".repeat(90),
+      })),
+      modal: null,
+      modalIdx: 0,
+      slashIdx: 0,
+      pendingConfirm: null,
+      toast: "",
+    },
+    100,
+    resolveRenderRows(30, "win32")
+  );
+  assert.equal(rendered.frame.split("\n").length, 29);
+});
+

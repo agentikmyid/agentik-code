@@ -94,6 +94,17 @@ function estimateMessagesTokens(msgs) {
  * Pure presentational Ink TUI view — renders the full Command Center layout
  * from a state snapshot (also used directly in unit tests).
  */
+/**
+ * On Windows, Ink v8 forces a full-screen erase (`\x1b[H\x1b[J`, bypassing
+ * incrementalRendering and maxFps throttling) whenever outputHeight >= viewportRows.
+ * Keeping the root frame 1 row shorter than the viewport unlocks Ink's flicker-free
+ * line/char-diff incremental renderer while OSC 11 blends the spare bottom row.
+ */
+export function resolveRenderRows(rawRows, platform = process.platform) {
+  const safeRows = Math.max(10, Number(rawRows) || 30);
+  return platform === "win32" && safeRows > 12 ? safeRows - 1 : safeRows;
+}
+
 export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const previewTheme =
     state.modal === "themes"
@@ -170,6 +181,8 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
       flexDirection: "column",
       width: cols,
       height: rows,
+      overflow: "hidden",
+      backgroundColor: palette.bg,
     },
     h(Header, { state, palette, cols, showSidebar, renderKey: headerRenderKey }),
     h(
@@ -207,7 +220,7 @@ export function AgentikTuiApp({
   const { exit } = useApp();
   const winSize = useWindowSize();
   const cols = winSize?.columns || process.stdout.columns || 100;
-  const rows = winSize?.rows || process.stdout.rows || 30;
+  const rows = resolveRenderRows(winSize?.rows || process.stdout.rows || 30);
 
   const workspaceRootRef = useRef(initialWorkspaceRoot);
   const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
@@ -1868,6 +1881,23 @@ export function AgentikTuiApp({
       bump();
     }
   });
+
+  const curState = stateRef.current;
+  const previewThemeId =
+    curState.modal === "themes"
+      ? THEME_PRESETS[((curState.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length]?.id
+      : null;
+  const activePalette = getInkPalette(previewThemeId || curState.config?.theme || DEFAULT_THEME);
+  useEffect(() => {
+    if (!process.stdout.isTTY || !activePalette?.bg) return;
+    try {
+      const oscBg = `\x1b]11;${activePalette.bg}\x07`;
+      const oscFg = activePalette.text ? `\x1b]10;${activePalette.text}\x07` : "";
+      process.stdout.write(`${oscBg}${oscFg}`);
+    } catch {
+      // ignore
+    }
+  }, [activePalette?.bg, activePalette?.text]);
 
   const handleLayout = useCallback((layout) => {
     layoutRef.current = layout;

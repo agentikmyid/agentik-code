@@ -2,17 +2,23 @@
 
 > Jaga tetap ringkas (~100 baris). Pindahkan log lama ke `.ai/archive/` bila sudah kepanjangan.
 
-## Latest State (2026-12-21)
-- **Repo / Branch:** `D:\github\agentik-code` (`main`, HEAD `3cdce96`, working tree memiliki update docs/multi-agent belum di-commit)
-- **Version:** `v2.1.1` (`agentikcode` / `acode`, Node `>=22.0.0`)
+## Latest State (2026-12-22)
+- **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.0` + perubahan tema TUI & fix mid-turn `autoCompact` di working tree)
+- **Version:** `v2.2.0` (`agentikcode` / `acode`, Node `>=22.0.0`)
 - **What was just completed:**
-  - Sinkronisasi `ARCHITECTURE.md` ke `v2.1.1` (tambah `src/init.js`, hook trust, `/plan`, `/init`, `/rewind`, granular `ConfirmBar`, dynamic `Sidebar`, stream watchdog, context auto-pruning, read-loop guard).
-  - Penambahan keputusan arsitektur #5 (Append-Only Active Turn & Read-Loop Guard) dan #6 (Hook Trust Verification & Granular Approvals) di `.ai/DECISIONS.md`, serta catatan Windows `rmSync` retry di `AGENTS.md`.
-  - Verifikasi penuh `npm test`: **53/53 pass**.
+  - Memperbaiki `compactConversation()` di `src/session.js` agar **selalu mempertahankan pesan `role: "user"` terakhir** (tidak pernah tersapu menjadi 0 user message) dan mendukung opsi `protectCurrentUserTurn: true`.
+  - Memindahkan normal `autoCompact` di `src/agent.js` ke **sebelum loop step** (append-only active turn), sementara mid-turn compact hanya aktif pada ambang darurat (`>= 200K` est. token, default `keepTail=10`) dengan prompt user aktif tetap utuh.
+  - Tambah 2 regression test di `test/session.test.js` & `test/agent.test.js` → `npm test` **58/58 pass**.
 - **Known gaps / notes:**
-  - `AGENTS.md`, `ARCHITECTURE.md`, dan folder `.ai/` masih uncommitted di working tree (`main`).
+  - Ada perubahan TUI theme/background dari sesi agent lain yang juga masih uncommitted di working tree (`src/tui/...`); jangan di-overwrite tanpa koordinasi.
 - **Next recommended step:**
-  - Commit `AGENTS.md`, `ARCHITECTURE.md`, dan `.ai/` ke Git bila siap, lalu tambahkan task fitur berikutnya di `.ai/TASKS.md`.
+  - Lanjutkan verifikasi/commit perubahan tema TUI + fix `autoCompact` ini secara terpisah atau sekaligus sesuai arahan owner.
+
+## [2026-12-22 02:51] - Antigravity
+- **Task:** Cegah mid-turn `autoCompact` menghapus prompt user aktif & picu read-loop
+- **Changed files:** `src/session.js`, `src/agent.js`, `test/session.test.js`, `test/agent.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`, `.ai/DECISIONS.md`
+- **Verification:** `npm test` (58/58 pass, 0 fail, 13.4s)
+- **Next step / Blockers:** Working tree juga berisi editan tema TUI dari sesi lain (tidak disentuh).
 
 ## [2026-12-21 18:36] - Antigravity
 - **Task:** Sinkronkan `ARCHITECTURE.md` ke `v2.1.1` + lengkapi guardrail di `.ai/DECISIONS.md` & `AGENTS.md`

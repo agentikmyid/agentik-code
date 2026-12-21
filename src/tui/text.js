@@ -473,7 +473,7 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
       const end = s.indexOf("`", i + 1);
       if (end !== -1) {
         const code = s.slice(i + 1, end);
-        out += `${theme.bgCode}${theme.cyan}${code}${theme.reset}${baseColor}`;
+        out += `${theme.cyan}${code}${theme.reset}${baseColor}`;
         i = end + 1;
         continue;
       }

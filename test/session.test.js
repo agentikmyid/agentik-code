@@ -649,6 +649,45 @@ test("pruneOldToolOutputs protects active current user turn, uses safer defaults
   assert.equal(msgs[9].content, bigD);
 });
 
+test("compactConversation preserves latest active user prompt even during long multi-tool turns", () => {
+  const msgs = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "topik lama 1" },
+    { role: "assistant", content: "jawaban lama 1" },
+    { role: "user", content: "perbaiki bug background hitam di TUI" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", function: { name: "read_file", arguments: '{"path":"a.js"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "A".repeat(4000) },
+    { role: "assistant", content: null, tool_calls: [{ id: "c2", function: { name: "read_file", arguments: '{"path":"b.js"}' } }] },
+    { role: "tool", tool_call_id: "c2", content: "B".repeat(4000) },
+    { role: "assistant", content: null, tool_calls: [{ id: "c3", function: { name: "read_file", arguments: '{"path":"c.js"}' } }] },
+    { role: "tool", tool_call_id: "c3", content: "C".repeat(4000) },
+    { role: "assistant", content: null, tool_calls: [{ id: "c4", function: { name: "read_file", arguments: '{"path":"d.js"}' } }] },
+    { role: "tool", tool_call_id: "c4", content: "D".repeat(4000) },
+  ];
+
+  // Mode 1: protectCurrentUserTurn compresses ONLY old completed turns and keeps entire active turn intact
+  const copyProtected = msgs.map((m) => ({ ...m }));
+  const rProtected = compactConversation(copyProtected, 4, { protectCurrentUserTurn: true });
+  assert.equal(rProtected.compacted, true);
+  assert.equal(rProtected.removedCount, 2); // only topik lama 1 + jawaban lama 1
+  assert.equal(copyProtected[0].role, "system");
+  assert.match(copyProtected[1].content, /Ringkasan percakapan sebelumnya/);
+  assert.equal(copyProtected[2].role, "user");
+  assert.equal(copyProtected[2].content, "perbaiki bug background hitam di TUI");
+  assert.equal(copyProtected.filter((m) => m.role === "tool").length, 4);
+
+  // Mode 2: manual / emergency compact still NEVER drops the latest user prompt
+  const copyManual = msgs.map((m) => ({ ...m }));
+  const rManual = compactConversation(copyManual, 4);
+  assert.equal(rManual.compacted, true);
+  assert.equal(copyManual[0].role, "system");
+  assert.match(copyManual[1].content, /Ringkasan percakapan sebelumnya/);
+  assert.equal(copyManual[2].role, "user");
+  assert.equal(copyManual[2].content, "perbaiki bug background hitam di TUI");
+  assert.equal(copyManual[3].role, "assistant");
+  assert.equal(copyManual.filter((m) => m.role === "user").length, 1);
+});
+
 
 
 

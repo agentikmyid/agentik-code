@@ -789,6 +789,8 @@ function WelcomeScreen({ state, palette }) {
         flexDirection: "column",
         borderStyle: "round",
         borderColor: palette.border,
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         paddingX: 2,
         paddingY: 1,
         marginTop: 1,
@@ -826,6 +828,8 @@ function WelcomeScreen({ state, palette }) {
             flexDirection: "column",
             borderStyle: "round",
             borderColor: palette.emerald || palette.cyan,
+            backgroundColor: palette.surface,
+            borderBackgroundColor: palette.surface,
             paddingX: 2,
             marginTop: 1,
           },
@@ -891,7 +895,24 @@ function colorToAnsi(colorVal) {
   return code;
 }
 
-function styleAnsiSpan(text, colorVal, bold, dimColor, colorMode) {
+const ansiBgColorCache = new Map();
+
+function bgColorToAnsi(colorVal) {
+  if (!colorVal || typeof colorVal !== "string" || colorVal[0] !== "#" || colorVal.length !== 7) return "";
+  const cached = ansiBgColorCache.get(colorVal);
+  if (cached !== undefined) return cached;
+  let code = "";
+  const r = parseInt(colorVal.slice(1, 3), 16);
+  const g = parseInt(colorVal.slice(3, 5), 16);
+  const b = parseInt(colorVal.slice(5, 7), 16);
+  if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+    code = `\x1b[48;2;${r};${g};${b}m`;
+  }
+  ansiBgColorCache.set(colorVal, code);
+  return code;
+}
+
+function styleAnsiSpan(text, colorVal, bold, dimColor, colorMode, bgVal = null) {
   const str = String(text ?? "");
   if (!str) return "";
   if (colorMode === "none") return str;
@@ -900,6 +921,8 @@ function styleAnsiSpan(text, colorVal, bold, dimColor, colorMode) {
   if (dimColor) open += "\x1b[2m";
   const fgCode = colorToAnsi(colorVal);
   if (fgCode) open += fgCode;
+  const bgCode = colorMode === "truecolor" ? bgColorToAnsi(bgVal) : "";
+  if (bgCode) open += bgCode;
   return open ? `${open}${str}\x1b[0m` : str;
 }
 
@@ -913,6 +936,7 @@ function renderTimelineLineAnsi(line, palette) {
     }
   }
   const mode = palette?.mode || "truecolor";
+  const lineBg = line.bgTone ? palette[line.bgTone] : null;
   const renderSegments = (segments) =>
     segments
       .map((seg) =>
@@ -921,19 +945,20 @@ function renderTimelineLineAnsi(line, palette) {
           palette[seg.tone] ?? palette.text,
           Boolean(seg.bold),
           Boolean(seg.dimColor),
-          mode
+          mode,
+          seg.bgTone ? palette[seg.bgTone] : lineBg
         )
       )
       .join("");
   let ansi;
   if (line.prefix) {
-    const prefixStr = styleAnsiSpan(line.prefix, palette[line.prefixTone] ?? palette.text, true, false, mode);
+    const prefixStr = styleAnsiSpan(line.prefix, palette[line.prefixTone] ?? palette.text, true, false, mode, lineBg);
     const bodyStr =
       Array.isArray(line.segments) && line.segments.length > 0
         ? renderSegments(line.segments)
         : line.rawAnsi
           ? String(line.text || "")
-          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
+          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode, lineBg);
     ansi = `${prefixStr}${bodyStr}`;
   } else if (Array.isArray(line.segments) && line.segments.length > 0) {
     ansi = renderSegments(line.segments);
@@ -941,7 +966,7 @@ function renderTimelineLineAnsi(line, palette) {
     ansi = String(line.text || " ");
   } else {
     const raw = line.text || " ";
-    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode);
+    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode, lineBg);
   }
   if (line && typeof line === "object") {
     renderedAnsiLineCache.set(line, { palette, ansi });

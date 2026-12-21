@@ -729,3 +729,81 @@ test("runAgentTurn loop guard warns on 2nd duplicate read, breaks on 3rd, and re
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("runAgentTurn does not mid-turn auto-compact normal reads and preserves active user prompt", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-nocompact-mid-"));
+  for (let i = 1; i <= 4; i++) {
+    writeFileTool(ws, { path: `mod${i}.js`, content: `// mod ${i}\n` + `export const v${i} = ${i};\n`.repeat(120) });
+  }
+
+  let step = 0;
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      step++;
+      const body = JSON.parse(raw);
+      // Every single step MUST still contain the active user prompt
+      assert.ok(
+        body.messages.some((m) => m.role === "user" && String(m.content).includes("audit 4 modul")),
+        `step ${step} lost active user message`
+      );
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (step <= 4) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: `m_${step}`,
+                      type: "function",
+                      function: { name: "read_file", arguments: JSON.stringify({ path: `mod${step}.js` }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Semua 4 modul selesai dibaca." } }] }));
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "audit 4 modul sekaligus" },
+    ];
+    const result = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 8,
+        stream: false,
+        autoCompactTokenLimit: 1000, // low normal cap must NOT wipe active turn mid-loop
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      onEvent: (ev) => events.push(ev),
+    });
+    assert.equal(result.finished, true);
+    assert.equal(events.some((e) => e.type === "auto_compact"), false);
+    assert.equal(messages.filter((m) => m.role === "tool").length, 4);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

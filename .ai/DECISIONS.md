@@ -14,7 +14,7 @@ Catat keputusan teknis penting di sini agar tidak diubah balik oleh agent lain.
 4. **npm Package Footprint**
    - `package.json` `files` hanya menyertakan `bin`, `src`, `README.md`, `LICENSE`. Folder `.ai/` aman di-commit ke Git tanpa ikut ter-publish ke npm.
 5. **Append-Only Active Turn & Read-Loop Guard**
-   - `autoPrune` (`pruneOldToolOutputs` / `pruneOldImages`) hanya boleh dijalankan di awal giliran (sebelum loop step) dengan `protectCurrentUserTurn: true`. Jangan pernah memangkas output tool di tengah giliran aktif agar prompt prefix cache upstream (Web2API) tidak pecah dan model tidak terjebak loop baca ulang file.
+   - `autoPrune` (`pruneOldToolOutputs` / `pruneOldImages`) dan normal `autoCompact` (`compactConversation(..., { protectCurrentUserTurn: true })`) hanya boleh dijalankan di awal giliran (sebelum loop step). Mid-turn compact hanya diizinkan pada ambang darurat (`>= 200K` est. token) dan `compactConversation` wajib **selalu mempertahankan pesan `role: "user"` terakhir** agar model tidak kehilangan instruksi aktif atau baca ulang file.
    - Read-loop guard di `src/agent.js` (warn di duplikat ke-2, break di duplikat identik ke-3 / same-path ke-5 / cross-file ke-4; reset setelah `edit_file`/`write_file`) wajib dipertahankan.
 6. **Hook Trust Verification & Granular Approvals**
    - `.agentik-hooks.json` tidak boleh dieksekusi otomatis tanpa verifikasi hash SHA-256 (`isProjectHooksTrusted` / `trustProjectHooks`) kecuali dikonfigurasi eksplisit (`trustHooks`).

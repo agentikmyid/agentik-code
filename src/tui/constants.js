@@ -263,7 +263,7 @@ export function getConfirmOptions(pendingConfirm) {
 
 export const SLASH_COMMANDS = [
   { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
-  { cmd: "/theme", desc: "Ganti tema warna TUI (Obsidian, GitHub, Tokyo, Dracula, dll.)", args: "<nama>" },
+  { cmd: "/theme", desc: "Ganti tema warna TUI (Obsidian, OpenCode, GitHub, Tokyo, dll.)", args: "<nama>" },
   { cmd: "/icons", desc: "Toggle / ganti mode ikon TUI (unicode / nerd)", args: "<unicode|nerd>" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },

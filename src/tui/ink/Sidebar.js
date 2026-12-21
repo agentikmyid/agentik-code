@@ -128,6 +128,8 @@ function SidebarBase({ state, palette, height = 24 }) {
       flexDirection: 'column',
       borderStyle: 'single',
       borderColor: palette.border,
+      backgroundColor: palette.surface,
+      borderBackgroundColor: palette.surface,
       paddingX: 1,
       overflow: 'hidden',
     },

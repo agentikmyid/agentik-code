@@ -493,15 +493,34 @@ export function expandFileMentions(prompt, workspaceRoot, extraImagePaths = []) 
 // ============================================================================
 // Context Compaction (/compact)
 // ============================================================================
-export function compactConversation(messages, keepTail = 6) {
-  if (!Array.isArray(messages) || messages.length <= keepTail + 2) {
+export function compactConversation(messages, keepTail = 6, options = {}) {
+  if (!Array.isArray(messages) || messages.length <= 3) {
     return { compacted: false, removedCount: 0, savedChars: 0 };
   }
 
+  const protectCurrentUserTurn = Boolean(options?.protectCurrentUserTurn);
   const systemMsg = messages[0];
-  const middle = messages.slice(1, messages.length - keepTail);
-  // Ensure tail does not begin with an orphaned "tool" message
+
+  // Locate the latest user message (index >= 1) so the active user instruction is NEVER lost.
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 1; i--) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
   let tailStart = messages.length - keepTail;
+  if (protectCurrentUserTurn && lastUserIdx >= 1) {
+    // Keep the entire active user turn untouched; only compress older completed turns.
+    tailStart = Math.min(tailStart, lastUserIdx);
+  }
+
+  if (tailStart <= 2) {
+    return { compacted: false, removedCount: 0, savedChars: 0 };
+  }
+
+  // Ensure tail does not begin with an orphaned "tool" message
   while (tailStart > 1 && messages[tailStart]?.role === "tool") {
     tailStart--;
   }
@@ -509,8 +528,17 @@ export function compactConversation(messages, keepTail = 6) {
     return { compacted: false, removedCount: 0, savedChars: 0 };
   }
 
-  const toCompress = messages.slice(1, tailStart);
+  // If the latest user prompt falls before tailStart (e.g. long multi-tool turn),
+  // preserve it explicitly between the summary and the recent tail.
+  const preserveActiveUserMsg = lastUserIdx >= 1 && lastUserIdx < tailStart ? messages[lastUserIdx] : null;
+  const toCompress = preserveActiveUserMsg
+    ? messages.slice(1, tailStart).filter((_, idx) => idx + 1 !== lastUserIdx)
+    : messages.slice(1, tailStart);
   const tail = messages.slice(tailStart);
+
+  if (toCompress.length === 0) {
+    return { compacted: false, removedCount: 0, savedChars: 0 };
+  }
 
   const beforeChars = toCompress.reduce((acc, m) => acc + JSON.stringify(m).length, 0);
   const userTopics = toCompress
@@ -553,7 +581,11 @@ export function compactConversation(messages, keepTail = 6) {
   const afterChars = JSON.stringify(summaryMsg).length;
 
   messages.length = 0;
-  messages.push(systemMsg, summaryMsg, ...tail);
+  if (preserveActiveUserMsg) {
+    messages.push(systemMsg, summaryMsg, preserveActiveUserMsg, ...tail);
+  } else {
+    messages.push(systemMsg, summaryMsg, ...tail);
+  }
 
   return {
     compacted: true,

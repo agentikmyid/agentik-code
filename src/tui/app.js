@@ -12,6 +12,7 @@ import {
   resolveSlashEnter,
 } from "./constants.js";
 import { AgentikTuiApp, AgentikTuiView } from "./ink/App.js";
+import { getInkPalette } from "./ink/theme.js";
 
 export {
   AgentikTuiApp,
@@ -197,12 +198,13 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   // Apply classic Windows console font (Consolas 20 + UTF-8) if not inside Windows Terminal / VS Code
   applyClassicWindowsConsoleFont();
 
-  // Enter alternate screen + Obsidian Dark (#08090A) & crisp foreground (#E2E8F0).
+  // Enter alternate screen + active theme background/foreground via OSC 11/10.
   // Mouse tracking starts ON by default for scroll wheel + draggable scrollbar;
   // users can hold Shift for native select/paste or toggle OFF anytime with /mouse.
-  stdout.write(
-    "\x1b[?1049h\x1b]0;AgentikCode\x07\x1b]11;#08090A\x07\x1b]10;#E2E8F0\x07\x1b[2J\x1b[H"
-  );
+  const initialPalette = getInkPalette(config?.theme);
+  const oscBg = initialPalette.bg ? `\x1b]11;${initialPalette.bg}\x07` : "";
+  const oscFg = initialPalette.text ? `\x1b]10;${initialPalette.text}\x07` : "";
+  stdout.write(`\x1b[?1049h\x1b]0;AgentikCode\x07${oscBg}${oscFg}\x1b[2J\x1b[H`);
   if (process.stdin.isTTY) {
     setMouseTracking(true);
   }

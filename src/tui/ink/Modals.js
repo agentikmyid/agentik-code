@@ -22,6 +22,8 @@ export function ModalOverlay({ state, palette }) {
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.goldBright,
         paddingX: 2,
         paddingY: 1,
@@ -51,22 +53,28 @@ export function ModalOverlay({ state, palette }) {
   if (state.modal === "themes") {
     const activeTheme = resolveThemeName(state.config?.theme) || DEFAULT_THEME;
     const selIdx = ((state.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length;
+    const windowSize = 11;
+    const start = Math.max(0, Math.min(selIdx - Math.floor(windowSize / 2), Math.max(0, THEME_PRESETS.length - windowSize)));
+    const shown = THEME_PRESETS.slice(start, start + windowSize);
     return h(
       Box,
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.goldBright,
         paddingX: 2,
-        paddingY: 1,
+        paddingY: 0,
         flexGrow: 1,
       },
-      h(Text, { color: palette.goldBright, bold: true }, "■ THEME PICKER — Pilih Tema Warna TUI (Live Preview)"),
+      h(Text, { color: palette.goldBright, bold: true }, `■ THEME PICKER (${selIdx + 1}/${THEME_PRESETS.length}) — Pilih Tema Warna TUI (Live Preview)`),
       h(Text, { color: palette.muted, dimColor: true }, "↑/↓ preview & pilih · Enter simpan · Esc batal"),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },
-        ...THEME_PRESETS.map((t, idx) => {
+        ...shown.map((t, relIdx) => {
+          const idx = start + relIdx;
           const isSel = idx === selIdx;
           const isCur = t.id === activeTheme;
           return h(
@@ -86,6 +94,9 @@ export function ModalOverlay({ state, palette }) {
               ? h(
                   Text,
                   null,
+                  h(Text, { color: t.tokens.bg, backgroundColor: t.tokens.bg }, " "),
+                  h(Text, { color: t.tokens.surface, backgroundColor: t.tokens.surface }, " "),
+                  " ",
                   h(Text, { color: t.tokens.goldBright }, "●"),
                   h(Text, { color: t.tokens.cyan }, "●"),
                   h(Text, { color: t.tokens.emerald }, "●"),
@@ -107,6 +118,8 @@ export function ModalOverlay({ state, palette }) {
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.cyan,
         paddingX: 2,
         paddingY: 1,
@@ -144,6 +157,8 @@ export function ModalOverlay({ state, palette }) {
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.indigo,
         paddingX: 2,
         paddingY: 1,
@@ -201,6 +216,8 @@ export function ModalOverlay({ state, palette }) {
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.indigo,
         paddingX: 2,
         paddingY: 1,
@@ -244,6 +261,8 @@ export function ModalOverlay({ state, palette }) {
               flexDirection: "column",
               borderStyle: "single",
               borderColor: palette.border,
+              backgroundColor: palette.bg,
+              borderBackgroundColor: palette.surface,
               paddingX: 1,
               marginTop: 1,
             },
@@ -265,6 +284,8 @@ export function ModalOverlay({ state, palette }) {
       {
         flexDirection: "column",
         borderStyle: "double",
+        backgroundColor: palette.surface,
+        borderBackgroundColor: palette.surface,
         borderColor: palette.goldBright,
         paddingX: 2,
         paddingY: 0,

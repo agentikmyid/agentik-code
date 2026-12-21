@@ -23,6 +23,8 @@ export function ConfirmBar({ pendingConfirm, palette }) {
       flexShrink: 0,
       borderStyle: "round",
       borderColor: borderCol,
+      backgroundColor: palette.surface,
+      borderBackgroundColor: palette.surface,
       paddingX: 1,
       width: "100%",
     },

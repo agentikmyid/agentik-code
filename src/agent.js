@@ -250,6 +250,24 @@ export async function runAgentTurn({
     }
   }
 
+  // Auto-compact old completed turns at most once before the step loop (keeps active turn append-only & intact)
+  if (
+    config.autoCompact !== false &&
+    shouldAutoCompact(messages, config.model, config.autoCompactThreshold, config.autoCompactTokenLimit)
+  ) {
+    const compacted = compactConversation(messages, 6, { protectCurrentUserTurn: true });
+    if (compacted.compacted) {
+      emit({ type: "auto_compact", ...compacted });
+      if (!quiet) {
+        io.log(
+          style.dim(
+            `\n  ⚡ Auto-compact: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
+          )
+        );
+      }
+    }
+  }
+
   // Per-turn read-loop guard: warns on 2nd duplicate read, stops on persistent read loop without edits
   const READ_LOOP_TOOLS = new Set(["read_file", "list_dir", "search_files"]);
   const seenReadSigs = new Map();
@@ -322,17 +340,24 @@ export async function runAgentTurn({
       return { finished: false, aborted: true, steps: step - 1, finalText: "" };
     }
 
+    // Emergency mid-turn compaction ONLY if an active turn grows past critical ceiling (>= 200K est. tokens),
+    // preserving the active user prompt and recent tool results so the model never loses its task or re-reads files.
+    const emergencyMidTurnTokens =
+      Number.isFinite(config.autoCompactEmergencyTokens) && config.autoCompactEmergencyTokens > 0
+        ? config.autoCompactEmergencyTokens
+        : 200_000;
     if (
+      step > 1 &&
       config.autoCompact !== false &&
-      shouldAutoCompact(messages, config.model, config.autoCompactThreshold, config.autoCompactTokenLimit)
+      estimateMessagesTokens(messages) >= emergencyMidTurnTokens
     ) {
-      const compacted = compactConversation(messages);
+      const compacted = compactConversation(messages, 10);
       if (compacted.compacted) {
         emit({ type: "auto_compact", ...compacted });
         if (!quiet) {
           io.log(
             style.dim(
-              `\n  ⚡ Auto-compact: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
+              `\n  ⚡ Auto-compact darurat: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
             )
           );
         }

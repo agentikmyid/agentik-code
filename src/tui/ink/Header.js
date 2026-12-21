@@ -19,6 +19,8 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
       flexShrink: 0,
       borderStyle: "single",
       borderColor: palette.border,
+      backgroundColor: palette.surface,
+      borderBackgroundColor: palette.surface,
       paddingX: 1,
       flexDirection: "row",
       alignItems: "center",
