@@ -1,13 +1,15 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { VERSION } from "../../config.js";
+import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
 
 function HeaderBase({ state, palette, cols, showSidebar }) {
+  const icons = getInkIcons(state.config?.icons);
   const model = state.config?.model || "gemini-4-hydrogen";
   const isAuto = Boolean(state.config?.autoApprove);
-  const branch = state.gitBranch ? ` (${state.gitBranch})` : "";
+  const branch = state.gitBranch ? ` (${icons.branch}${state.gitBranch})` : "";
   const narrowHidden = state.sidebarOpen && !showSidebar;
 
   return h(
@@ -28,11 +30,11 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
       h(
         Text,
         { wrap: "truncate-end" },
-        h(Text, { color: palette.goldBright, bold: true }, `■ AGENTIK CODE v${VERSION}`),
+        h(Text, { color: palette.goldBright, bold: true }, `${icons.brand} AGENTIK CODE v${VERSION}`),
         h(Text, { color: palette.muted }, " │ "),
-        h(Text, { color: palette.cyan, bold: true }, model),
+        h(Text, { color: palette.cyan, bold: true }, `${icons.model}${model}`),
         h(Text, { color: palette.muted }, " │ "),
-        h(Text, { color: palette.text }, `${state.workspaceName || "workspace"}${branch}`)
+        h(Text, { color: palette.text }, `${icons.folder}${state.workspaceName || "workspace"}${branch}`)
       )
     ),
     h(

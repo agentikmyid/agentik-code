@@ -81,6 +81,8 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
   const stream = flags["no-stream"] ? false : true;
   const showThinking = flags["no-thinking"] ? false : saved.showThinking !== false;
   const verbose = Boolean(flags.verbose || saved.verbose);
+  const theme = String(flags.theme || env.AGENTIK_THEME || saved.theme || "obsidian-gold").trim() || "obsidian-gold";
+  const icons = String(flags.icons || env.AGENTIK_ICONS || saved.icons || "unicode").trim().toLowerCase() || "unicode";
   const envAutoUpdate =
     env.AGENTIK_AUTO_UPDATE !== undefined
       ? !["0", "false", "off", "no"].includes(String(env.AGENTIK_AUTO_UPDATE).trim().toLowerCase())
@@ -102,6 +104,8 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     stream,
     showThinking,
     verbose,
+    theme,
+    icons,
     autoUpdate,
   };
 }

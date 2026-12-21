@@ -323,7 +323,11 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
         sidebarOpen: true,
         config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
         usageTotals: { prompt: 900, completion: 300, total: 1200 },
-        timeline: [],
+        timeline: [
+          { kind: "user", text: "cek bug" },
+          { kind: "tool", id: "t1", name: "read_file", summary: "read_file(src/cli.js)", status: "ok" },
+          { kind: "tool", id: "t2", name: "edit_file", summary: "edit_file(src/tui/app.js)", status: "ok" },
+        ],
         input: "",
         cursor: 0,
         scrollOffset: 0,
@@ -343,7 +347,9 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
       assert.match(withSidebar, /■ SESSION/);
       assert.match(withSidebar, /■ WORKSPACE/);
       assert.match(withSidebar, /■ MODIFIED \(1\)/);
-      assert.match(withSidebar, /Undo siap: 2/);
+      assert.match(withSidebar, /Turns: 1 · Tools: 2/);
+      assert.match(withSidebar, /Files: 2 · AGENTS\.md/);
+      assert.doesNotMatch(withSidebar, /Undo siap:/);
 
       const hiddenSidebar = stripAnsi(renderTuiFrame({ ...sidebarState, sidebarOpen: false }, 120, 26).frame);
       assert.doesNotMatch(hiddenSidebar, /■ MODIFIED \(1\)/);

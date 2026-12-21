@@ -263,6 +263,8 @@ export function getConfirmOptions(pendingConfirm) {
 
 export const SLASH_COMMANDS = [
   { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
+  { cmd: "/theme", desc: "Ganti tema warna TUI (Obsidian, GitHub, Tokyo, Dracula, dll.)", args: "<nama>" },
+  { cmd: "/icons", desc: "Toggle / ganti mode ikon TUI (unicode / nerd)", args: "<unicode|nerd>" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/sessions", desc: "Lanjutkan atau hapus sesi percakapan tersimpan", args: "[delete <id>|clear]" },
@@ -297,6 +299,17 @@ export function formatTokens(n) {
   if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
+}
+
+export function formatElapsed(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, "0")}s`;
+  const hr = Math.floor(m / 60);
+  const rm = m % 60;
+  return `${hr}h ${String(rm).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
 }
 
 /**

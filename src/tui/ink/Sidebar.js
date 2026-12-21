@@ -6,6 +6,7 @@ import {
   getModelContextLimit,
 } from "../constants.js";
 import { DEFAULT_AUTO_COMPACT_TOKEN_CAP } from "../../session.js";
+import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
 
@@ -61,6 +62,7 @@ const INNER_WIDTH = 30;
 const DIVIDER = '─'.repeat(INNER_WIDTH);
 
 function SidebarBase({ state, palette, height = 24 }) {
+  const icons = getInkIcons(state.config?.icons);
   const model = state.config?.model || 'gemini-4-hydrogen';
   const usage = state.usageTotals || { prompt: 0, completion: 0, total: 0 };
   const rawCtxLimit = getModelContextLimit(model);
@@ -84,11 +86,18 @@ function SidebarBase({ state, palette, height = 24 }) {
   if (imgCount > 0) modeBadges.push({ label: 'IMG:' + imgCount, color: palette.amber });
 
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
-  const trajCount = buildTrajectoryItems(state.timeline).length;
+  const timeline = Array.isArray(state.timeline) ? state.timeline : [];
+  let turnCount = 0;
+  let toolCount = 0;
+  for (const entry of timeline) {
+    if (entry?.kind === 'user') turnCount++;
+    else if (entry?.kind === 'tool') toolCount++;
+  }
+  const trajCount = buildTrajectoryItems(timeline).length;
 
   const innerHeight = Math.max(12, (Number(height) || 24) - 2);
-  const sessionLines = 4 + (modeBadges.length > 0 ? 1 : 0);
-  const workspaceLines = 4;
+  const sessionLines = 5 + (modeBadges.length > 0 ? 1 : 0);
+  const workspaceLines = 3;
   const dividerLines = 2;
   const modifiedHeaderLines = 1;
   const footerLines = 2;
@@ -101,8 +110,9 @@ function SidebarBase({ state, palette, height = 24 }) {
   const visibleChanged = changed.slice(0, visibleModCount);
   const hiddenChangedCount = Math.max(0, changed.length - visibleModCount);
 
-  const branchLabel = state.gitBranch ? clip(state.gitBranch, 11) : '';
-  const wsNameMax = branchLabel ? Math.max(8, INNER_WIDTH - branchLabel.length - 3) : INNER_WIDTH;
+  const branchLabel = state.gitBranch ? clip(state.gitBranch, icons.branch ? 9 : 11) : '';
+  const branchExtra = branchLabel ? branchLabel.length + icons.branch.length + 3 : 0;
+  const wsNameMax = Math.max(8, INNER_WIDTH - branchExtra - icons.folder.length);
   const wsNameLabel = clip(state.workspaceName || '-', wsNameMax);
 
   const footerHint =
@@ -124,7 +134,7 @@ function SidebarBase({ state, palette, height = 24 }) {
     h(
       Box,
       { flexDirection: 'column', flexShrink: 0 },
-      h(Text, { color: palette.goldBright, bold: true }, '■ SESSION'),
+      h(Text, { color: palette.goldBright, bold: true }, icons.session + ' SESSION'),
       h(
         Box,
         { flexDirection: 'row' },
@@ -142,6 +152,11 @@ function SidebarBase({ state, palette, height = 24 }) {
         { color: palette.text, wrap: 'truncate-end' },
         formatTokens(usage.total) + ' (in ' + formatTokens(usage.prompt) + ' out ' + formatTokens(usage.completion) + ')'
       ),
+      h(
+        Text,
+        { color: palette.muted, wrap: 'truncate-end' },
+        'Turns: ' + turnCount + ' · Tools: ' + toolCount
+      ),
       modeBadges.length > 0
         ? h(
             Text,
@@ -157,22 +172,22 @@ function SidebarBase({ state, palette, height = 24 }) {
     h(
       Box,
       { flexDirection: 'column', flexShrink: 0 },
-      h(Text, { color: palette.goldBright, bold: true }, '■ WORKSPACE'),
+      h(Text, { color: palette.goldBright, bold: true }, icons.workspace + ' WORKSPACE'),
       h(
         Text,
         { color: palette.text, wrap: 'truncate-end' },
-        wsNameLabel,
-        branchLabel ? h(Text, { color: palette.cyan }, ' (' + branchLabel + ')') : null
+        icons.folder + wsNameLabel,
+        branchLabel ? h(Text, { color: palette.cyan }, ' (' + icons.branch + branchLabel + ')') : null
       ),
       h(
         Text,
-        { color: palette.muted, wrap: 'truncate-end' },
-        'Undo siap: ' + (state.undoCount || 0) + ' · Files: ' + workspaceFiles.length
-      ),
-      h(
-        Text,
-        { color: hasAgentsMd ? palette.emerald : palette.muted, dimColor: !hasAgentsMd, wrap: 'truncate-end' },
-        hasAgentsMd ? 'AGENTS.md ✓' : 'AGENTS.md — (/init)'
+        { wrap: 'truncate-end' },
+        h(Text, { color: palette.muted }, 'Files: ' + workspaceFiles.length + ' · '),
+        h(
+          Text,
+          { color: hasAgentsMd ? palette.emerald : palette.muted, dimColor: !hasAgentsMd },
+          hasAgentsMd ? 'AGENTS.md ' + icons.check : 'AGENTS.md —'
+        )
       )
     ),
     h(Text, { color: palette.border, dimColor: true }, DIVIDER),
@@ -182,10 +197,10 @@ function SidebarBase({ state, palette, height = 24 }) {
       h(
         Text,
         { color: changed.length > 0 ? palette.amber : palette.muted, bold: true },
-        '■ MODIFIED (' + changed.length + ')'
+        icons.modified + ' MODIFIED (' + changed.length + ')'
       ),
       changed.length === 0
-        ? h(Text, { color: palette.muted, dimColor: true }, 'Working tree bersih ✓')
+        ? h(Text, { color: palette.muted, dimColor: true }, 'Working tree bersih ' + icons.check)
         : [
             ...visibleChanged.map((f, idx) => {
               const { code, file } = parseChangedFile(f);

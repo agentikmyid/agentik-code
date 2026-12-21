@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { VERIFIED_MODELS } from "../../config.js";
 import { buildTrajectoryItems, SLASH_COMMANDS } from "../constants.js";
+import { DEFAULT_THEME, resolveThemeName, THEME_PRESETS } from "./theme.js";
 
 const h = React.createElement;
 
@@ -41,6 +42,57 @@ export function ModalOverlay({ state, palette }) {
               inverse: isSel,
             },
             `${isSel ? "▸ " : "  "}${m.id.padEnd(28)} ${m.context.padEnd(6)} ${clip(m.role, 36)}${isCur ? " [AKTIF]" : ""}`
+          );
+        })
+      )
+    );
+  }
+
+  if (state.modal === "themes") {
+    const activeTheme = resolveThemeName(state.config?.theme) || DEFAULT_THEME;
+    const selIdx = ((state.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length;
+    return h(
+      Box,
+      {
+        flexDirection: "column",
+        borderStyle: "double",
+        borderColor: palette.goldBright,
+        paddingX: 2,
+        paddingY: 1,
+        flexGrow: 1,
+      },
+      h(Text, { color: palette.goldBright, bold: true }, "■ THEME PICKER — Pilih Tema Warna TUI (Live Preview)"),
+      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ preview & pilih · Enter simpan · Esc batal"),
+      h(
+        Box,
+        { flexDirection: "column", marginTop: 1 },
+        ...THEME_PRESETS.map((t, idx) => {
+          const isSel = idx === selIdx;
+          const isCur = t.id === activeTheme;
+          return h(
+            Box,
+            { key: t.id, flexDirection: "row" },
+            h(
+              Text,
+              {
+                color: isSel ? palette.goldBright : palette.text,
+                bold: isSel,
+                inverse: isSel,
+                wrap: "truncate-end",
+              },
+              `${isSel ? "▸ " : "  "}${t.label.padEnd(18)} ${clip(t.desc, 40)}${isCur ? " [AKTIF]" : ""} `
+            ),
+            palette.mode === "truecolor"
+              ? h(
+                  Text,
+                  null,
+                  h(Text, { color: t.tokens.goldBright }, "●"),
+                  h(Text, { color: t.tokens.cyan }, "●"),
+                  h(Text, { color: t.tokens.emerald }, "●"),
+                  h(Text, { color: t.tokens.indigo }, "●"),
+                  h(Text, { color: t.tokens.rose }, "●")
+                )
+              : null
           );
         })
       )

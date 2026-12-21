@@ -124,6 +124,8 @@ acode help                      # Bantuan lengkap semua opsi CLI
 | Perintah | Fungsi |
 | :--- | :--- |
 | `/model [id\|alias]` | Buka Model Picker atau ganti model langsung (`fast`, `think`, `neon`, `deep`, `deepseek`, `glm`) |
+| `/theme [nama]` | Buka Theme Picker (live preview) atau ganti tema warna TUI (`obsidian-gold`, `github-dark`, `github-dimmed`, `tokyo-night`, `dracula`, `catppuccin-mocha`, `nord`, `gruvbox-dark`) |
+| `/icons [unicode\|nerd]` | Toggle / ganti mode ikon TUI (`unicode` default aman semua terminal, atau `nerd` jika terminal memakai [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)) |
 | `/workspace [path]` / `/cd <path>` | Buka Workspace Picker atau pindah langsung ke folder lain (`..`, `~`, path relatif/absolut) |
 | `/sessions [delete <id>\|clear]` | Lanjutkan, hapus satu sesi, atau bersihkan semua sesi tersimpan |
 | `/attach <path\|clear>` | Lampirkan foto/gambar (mendukung path di luar workspace) atau bersihkan lampiran |

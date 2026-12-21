@@ -8,7 +8,6 @@ export function ConfirmBar({ pendingConfirm, palette }) {
   if (!pendingConfirm) return null;
   const options = getConfirmOptions(pendingConfirm);
   const selectedIdx = (pendingConfirm.selectedIdx ?? 0) % options.length;
-  const activeOpt = options[selectedIdx];
   const toolTitle = String(pendingConfirm.toolName || "TOOL").toUpperCase();
   const cleanSummary = String(pendingConfirm.summary || pendingConfirm.toolName || "")
     .replace(/\s+/g, " ")
@@ -39,7 +38,7 @@ export function ConfirmBar({ pendingConfirm, palette }) {
     ),
     h(
       Box,
-      { flexDirection: "row", flexWrap: "wrap", columnGap: 1, marginTop: 0 },
+      { flexDirection: "column", marginTop: 0 },
       ...options.map((opt, idx) => {
         const isSel = idx === selectedIdx;
         const color =
@@ -55,27 +54,32 @@ export function ConfirmBar({ pendingConfirm, palette }) {
                   ? palette.cyan
                   : palette.muted;
         return h(
-          Box,
-          { key: opt.action, flexShrink: 0 },
+          Text,
+          { key: opt.action, wrap: "truncate-end" },
           h(
             Text,
             {
               color: isSel ? palette.goldBright : color,
               bold: isSel,
               inverse: isSel,
-              wrap: "truncate-end",
             },
-            isSel ? ` » ${opt.label} ` : ` ${opt.label} `
+            isSel ? ` » ${opt.label} ` : `   ${opt.label} `
+          ),
+          h(
+            Text,
+            {
+              color: isSel ? palette.text : palette.muted,
+              dimColor: !isSel,
+            },
+            ` — ${opt.desc}`
           )
         );
       })
     ),
-    activeOpt
-      ? h(
-          Text,
-          { color: palette.muted, dimColor: true, wrap: "truncate-end" },
-          `${activeOpt.desc} · ←/→/Tab pilih · Enter konfirmasi`
-        )
-      : null
+    h(
+      Text,
+      { color: palette.muted, dimColor: true, wrap: "truncate-end" },
+      "↑/↓ pilih · Enter konfirmasi · Shortcut huruf aktif"
+    )
   );
 }

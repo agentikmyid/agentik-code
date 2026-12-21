@@ -14,6 +14,9 @@ import {
   renderTuiFrame,
   resolveSlashEnter,
 } from "../src/tui/app.js";
+import { formatElapsed } from "../src/tui/constants.js";
+import { getInkIcons, getInkPalette, resolveIconMode, resolveThemeName, THEME_PRESETS } from "../src/tui/ink/theme.js";
+import { getToolVisualMeta } from "../src/tui/ink/Timeline.js";
 import { createInputParser } from "../src/tui/input.js";
 import {
   charWidth,
@@ -1061,4 +1064,139 @@ test("TUI renders permanent compact diff with stats badge, progressive reveal, t
   const minusSpan = /(\x1b\[[0-9;]+m)-2/.exec(settledRaw);
   assert.ok(plusSpan && minusSpan, "diff badge +3 and -2 should each have their own ANSI color span");
   assert.notEqual(plusSpan[1], minusSpan[1], "minus count (-2) should be colored red/rose separately from +3");
+});
+
+test("InputBar busy footer displays only active model name and formatted elapsed time", () => {
+  assert.equal(formatElapsed(0), "0s");
+  assert.equal(formatElapsed(45), "45s");
+  assert.equal(formatElapsed(65), "1m 05s");
+  assert.equal(formatElapsed(3665), "1h 01m 05s");
+
+  const now = Date.now();
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    config: { model: "gemini-4-neon-thinking", showThinking: true, verbose: false },
+    usageTotals: { prompt: 100, completion: 20, total: 120 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: now - 65_000,
+    statusText: "gemini-4-neon-thinking menulis jawaban...",
+    spinnerFrame: 1,
+    timeline: [{ kind: "user", text: "buat fitur baru" }],
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
+  const footerLine = frame.split("\n").find((l) => l.includes("Ctrl+C batal")) || "";
+  assert.match(footerLine, /⠙ gemini-4-neon-thinking · ⏱ 1m 05s/);
+  assert.doesNotMatch(footerLine, /menulis jawaban/i);
+  assert.match(footerLine, /Ctrl\+C batal/);
+});
+
+test("Built-in TUI theme presets resolve aliases, cache palettes, and render /theme picker modal", () => {
+  assert.ok(THEME_PRESETS.length >= 8);
+  assert.equal(resolveThemeName("github"), "github-dark");
+  assert.equal(resolveThemeName("GitHub Dimmed"), "github-dimmed");
+  assert.equal(resolveThemeName("tokyo"), "tokyo-night");
+  assert.equal(resolveThemeName("catppuccin"), "catppuccin-mocha");
+  assert.equal(resolveThemeName("unknown-theme"), null);
+
+  const tcEnv = { COLORTERM: "truecolor" };
+  const gh1 = getInkPalette("github-dark", tcEnv);
+  const gh2 = getInkPalette("github", tcEnv);
+  assert.equal(gh1, gh2, "truecolor palettes should return cached frozen object references");
+  assert.equal(gh1.cyan, "#58A6FF");
+  assert.equal(getInkPalette("github-dark", { NO_COLOR: "1" }).mode, "none");
+
+  const modalFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        config: { model: "gemini-4-hydrogen", theme: "github-dark", showThinking: true, verbose: false },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        hasUnreadBelow: false,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        timeline: [],
+        modal: "themes",
+        modalIdx: 1,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      110,
+      26
+    ).frame
+  );
+  assert.match(modalFrame, /THEME PICKER/);
+  assert.match(modalFrame, /▸ GitHub Dark.*\[AKTIF\]/);
+  assert.match(modalFrame, /Tokyo Night/);
+  assert.match(modalFrame, /Catppuccin Mocha/);
+});
+
+test("Icon modes resolve aliases and render Nerd Font glyphs in header, sidebar, and tools when enabled", () => {
+  assert.equal(resolveIconMode("unicode"), "unicode");
+  assert.equal(resolveIconMode("nerd"), "nerd");
+  assert.equal(resolveIconMode("nerdfont"), "nerd");
+  assert.equal(resolveIconMode("nf"), "nerd");
+  assert.equal(resolveIconMode("invalid"), null);
+
+  const uni = getInkIcons("unicode");
+  const nerd = getInkIcons("nerd");
+  assert.equal(uni.brand, "■");
+  assert.equal(nerd.brand, "\uf489");
+  assert.equal(getToolVisualMeta("edit_file", "nerd").glyph, "\uf044");
+  assert.equal(getToolVisualMeta("run_command", "nerd").glyph, "\uf489");
+
+  const nerdFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md", "src/index.js"],
+        gitChangedFiles: [{ code: "M", file: "src/index.js" }],
+        sidebarOpen: true,
+        config: { model: "gemini-4-hydrogen", theme: "obsidian-gold", icons: "nerd", showThinking: true, verbose: false },
+        usageTotals: { prompt: 100, completion: 50, total: 150 },
+        lastPromptTokens: 100,
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        hasUnreadBelow: false,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        timeline: [
+          { kind: "tool", id: "t1", name: "read_file", summary: "read_file(src/index.js)", status: "ok", durationMs: 12 },
+        ],
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      120,
+      28
+    ).frame
+  );
+  assert.ok(nerdFrame.includes("\uf489 AGENTIK CODE"), "Header should render Nerd Font brand icon");
+  assert.ok(nerdFrame.includes("\ue725 main"), "Header/Sidebar should render Nerd Font git branch icon");
+  assert.ok(nerdFrame.includes("\uf0e7 SESSION"), "Sidebar should render Nerd Font session icon");
+  assert.ok(nerdFrame.includes("\uf07b WORKSPACE"), "Sidebar should render Nerd Font workspace icon");
+  assert.ok(nerdFrame.includes("\uf440 MODIFIED (1)"), "Sidebar should render Nerd Font modified icon");
 });

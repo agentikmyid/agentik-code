@@ -42,7 +42,14 @@ import { Header } from "./Header.js";
 import { InputBar } from "./InputBar.js";
 import { ModalOverlay } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
-import { getInkPalette } from "./theme.js";
+import {
+  DEFAULT_ICON_MODE,
+  DEFAULT_THEME,
+  getInkPalette,
+  resolveIconMode,
+  resolveThemeName,
+  THEME_PRESETS,
+} from "./theme.js";
 import { DIFF_REVEAL_DURATION_MS, Timeline } from "./Timeline.js";
 
 const h = React.createElement;
@@ -88,12 +95,17 @@ function estimateMessagesTokens(msgs) {
  * from a state snapshot (also used directly in unit tests).
  */
 export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
-  const palette = getInkPalette();
+  const previewTheme =
+    state.modal === "themes"
+      ? THEME_PRESETS[((state.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length]?.id
+      : null;
+  const palette = getInkPalette(previewTheme || state.config?.theme || DEFAULT_THEME);
   const showSidebar = Boolean(state.sidebarOpen) && cols >= 104;
   const sidebarWidth = showSidebar ? 34 : 0;
   const contentWidth = Math.max(36, cols - sidebarWidth - 4);
   const inputLines = Math.max(1, String(state.input || "").split("\n").length);
-  const confirmHeight = state.pendingConfirm ? (cols < 96 ? 6 : 5) : 0;
+  const confirmOptionCount = state.pendingConfirm ? getConfirmOptions(state.pendingConfirm).length : 0;
+  const confirmHeight = state.pendingConfirm ? confirmOptionCount + 4 : 0;
   const isFocused = !state.modal && !state.pendingConfirm;
   const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, 6) : [];
   const filePopup = isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] };
@@ -107,6 +119,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
 
   const headerRenderKey = [
     state.config?.model || "",
+    state.config?.icons || "",
     state.config?.autoApprove ? 1 : 0,
     state.config?.verbose ? 1 : 0,
     state.gitBranch || "",
@@ -125,6 +138,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const sidebarRenderKey = showSidebar
     ? [
         state.config?.model || "",
+        state.config?.icons || "",
         state.config?.verbose ? 1 : 0,
         state.config?.autoApprove ? 1 : 0,
         state.config?.planMode ? 1 : 0,
@@ -590,6 +604,57 @@ export function AgentikTuiApp({
             showToast(`Model aktif & tersimpan: ${config.model}`);
           }
           return;
+        case "/themes":
+        case "/theme": {
+          if (!arg) {
+            const curTheme = resolveThemeName(config.theme) || DEFAULT_THEME;
+            st.modal = "themes";
+            st.modalIdx = Math.max(THEME_PRESETS.findIndex((t) => t.id === curTheme), 0);
+            bump();
+            return;
+          }
+          const resolved = resolveThemeName(arg);
+          if (!resolved) {
+            const names = THEME_PRESETS.map((t) => t.id).join(", ");
+            pushSystem(`Tema tidak dikenal: ${arg}. Pilihan: ${names}`, "warn");
+            return;
+          }
+          config.theme = resolved;
+          try {
+            saveConfig({ theme: resolved });
+          } catch {
+            // ignore
+          }
+          const preset = THEME_PRESETS.find((t) => t.id === resolved);
+          const label = preset ? preset.label : resolved;
+          if (st.timeline.length > 0) {
+            pushSystem(`Tema TUI diganti & disimpan: ${label} (${resolved})`, "success");
+          }
+          showToast(`Tema aktif & tersimpan: ${label}`);
+          return;
+        }
+        case "/icons":
+        case "/icon": {
+          const curMode = resolveIconMode(config.icons) || DEFAULT_ICON_MODE;
+          const nextMode = !arg ? (curMode === "nerd" ? "unicode" : "nerd") : resolveIconMode(arg);
+          if (!nextMode) {
+            pushSystem(`Mode ikon tidak dikenal: ${arg}. Pilihan: unicode, nerd`, "warn");
+            return;
+          }
+          config.icons = nextMode;
+          try {
+            saveConfig({ icons: nextMode });
+          } catch {
+            // ignore
+          }
+          const desc = nextMode === "nerd" ? "Nerd Fonts (butuh Nerd Font di terminal)" : "Unicode standar";
+          if (st.timeline.length > 0) {
+            pushSystem(`Mode ikon TUI diganti & disimpan: ${nextMode} — ${desc}`, "success");
+          }
+          showToast(`Ikon aktif & tersimpan: ${nextMode}`);
+          bump();
+          return;
+        }
         case "/cd":
         case "/workspace":
         case "/ws":
@@ -1403,6 +1468,30 @@ export function AgentikTuiApp({
             // ignore
           }
           showToast(`Model aktif & tersimpan: ${picked.id}`);
+        }
+        st.modal = null;
+      }
+      bump();
+      return;
+    }
+
+    if (st.modal === "themes") {
+      if (key.escape) {
+        st.modal = null;
+      } else if (key.upArrow) {
+        st.modalIdx = (st.modalIdx - 1 + THEME_PRESETS.length) % THEME_PRESETS.length;
+      } else if (key.downArrow) {
+        st.modalIdx = (st.modalIdx + 1) % THEME_PRESETS.length;
+      } else if (key.return) {
+        const picked = THEME_PRESETS[st.modalIdx % THEME_PRESETS.length];
+        if (picked) {
+          config.theme = picked.id;
+          try {
+            saveConfig({ theme: picked.id });
+          } catch {
+            // ignore
+          }
+          showToast(`Tema aktif & tersimpan: ${picked.label}`);
         }
         st.modal = null;
       }

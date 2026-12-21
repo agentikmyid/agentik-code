@@ -1,11 +1,10 @@
 import React from "react";
 import { Box, Spacer, Text } from "ink";
 import {
-  extractLatestThoughtLine,
+  formatElapsed,
   getFileSuggestions,
   getSlashSuggestions,
   getThinkingAnimation,
-  getThinkingPhaseInfo,
 } from "../constants.js";
 
 const h = React.createElement;
@@ -62,24 +61,14 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
   const elapsedSec = state.busy && state.busyStartedAt
     ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
     : 0;
+  const elapsedLabel = formatElapsed(elapsedSec);
   const queuedCount = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.length : 0;
-  let activeStatus = state.statusText || "Memproses...";
-  if (state.busy) {
-    const timeline = Array.isArray(state.timeline) ? state.timeline : [];
-    const lastEntry = timeline[timeline.length - 1];
-    const showThinking = state.config?.showThinking !== false;
-    if (lastEntry?.kind === "assistant" && lastEntry.reasoning && !lastEntry.text && showThinking) {
-      const thought = extractLatestThoughtLine(lastEntry.reasoning, 46);
-      if (thought) activeStatus = `Berpikir: ${thought}`;
-    } else if (/^(Menghubungi|Menunggu)\b|sedang berpikir/i.test(activeStatus) || !state.statusText) {
-      const phaseInfo = getThinkingPhaseInfo(timeline, {
-        elapsedSec,
-        spinnerFrame: state.spinnerFrame || 0,
-        statusText: state.statusText || "",
-      });
-      if (phaseInfo.phase) activeStatus = phaseInfo.phase;
-    }
-  }
+  const timeline = Array.isArray(state.timeline) ? state.timeline : [];
+  const lastEntry = timeline[timeline.length - 1];
+  const activeModel =
+    (lastEntry?.kind === "assistant" && lastEntry.model) ||
+    state.config?.model ||
+    "gemini-4-hydrogen";
 
   return h(
     Box,
@@ -173,24 +162,48 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
       Box,
       { flexDirection: "row", paddingX: 1, width: "100%" },
       state.busy
-        ? h(
-            Text,
-            { color: palette.amber },
-            `${spinner} ${activeStatus} (${elapsedSec}s) · Ctrl+C batal`
-          )
-        : state.toast
-          ? h(Text, { color: palette.goldBright }, `ℹ ${state.toast}`)
-          : h(
-              Text,
-              { color: palette.muted, dimColor: true },
-              state.mouseMode
-                ? "Enter kirim · Mouse Scroll/Slider ON · Shift+Drag pilih · /mouse matikan"
-                : "Enter kirim · Shift+Enter baris baru · Scroll: PgUp·PgDn / Shift+↑↓ · /mouse · /help"
+        ? [
+            h(
+              Box,
+              { key: "busy-left", flexShrink: 1, marginRight: 1 },
+              h(
+                Text,
+                { wrap: "truncate-end" },
+                h(Text, { color: palette.amber, bold: true }, `${spinner} `),
+                h(Text, { color: palette.cyan, bold: true }, activeModel),
+                h(Text, { color: palette.muted }, " · "),
+                h(Text, { color: palette.goldBright, bold: true }, `⏱ ${elapsedLabel}`)
+              )
             ),
-      h(Spacer),
-      queuedCount > 0
-        ? h(Text, { color: palette.cyan, bold: true }, `Antrian: ${queuedCount}`)
-        : null
+            h(Spacer, { key: "busy-spacer" }),
+            h(
+              Box,
+              { key: "busy-right", flexShrink: 0 },
+              h(
+                Text,
+                { wrap: "truncate-end" },
+                queuedCount > 0
+                  ? h(Text, { color: palette.cyan, bold: true }, `Antrian: ${queuedCount} · `)
+                  : null,
+                h(Text, { color: palette.muted, dimColor: true }, "Ctrl+C batal")
+              )
+            ),
+          ]
+        : [
+            state.toast
+              ? h(Text, { key: "idle-left", color: palette.goldBright, wrap: "truncate-end" }, `ℹ ${state.toast}`)
+              : h(
+                  Text,
+                  { key: "idle-left", color: palette.muted, dimColor: true, wrap: "truncate-end" },
+                  state.mouseMode
+                    ? "Enter kirim · Mouse Scroll/Slider ON · Shift+Drag pilih · /mouse matikan"
+                    : "Enter kirim · Shift+Enter baris baru · Scroll: PgUp·PgDn / Shift+↑↓ · /mouse · /help"
+                ),
+            h(Spacer, { key: "idle-spacer" }),
+            queuedCount > 0
+              ? h(Text, { key: "idle-queue", color: palette.cyan, bold: true }, `Antrian: ${queuedCount}`)
+              : null,
+          ]
     )
   );
 }

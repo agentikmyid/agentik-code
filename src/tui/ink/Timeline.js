@@ -10,23 +10,25 @@ import {
   SPINNER_FRAMES,
 } from "../constants.js";
 import { renderMarkdownLines, wrapPlainText } from "../text.js";
+import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
 
 export const DIFF_REVEAL_DURATION_MS = 420;
 
-export function getToolVisualMeta(toolName) {
+export function getToolVisualMeta(toolName, iconMode = "unicode") {
+  const icons = getInkIcons(iconMode);
   const name = String(toolName || "").trim().toLowerCase();
   if (name === "edit_file" || name === "write_file") {
-    return { category: "edit", glyph: "✎", accentTone: "emerald" };
+    return { category: "edit", glyph: icons.toolEdit, accentTone: "emerald" };
   }
   if (name === "run_command") {
-    return { category: "exec", glyph: "$", accentTone: "amber" };
+    return { category: "exec", glyph: icons.toolExec, accentTone: "amber" };
   }
   if (name === "read_file" || name === "search_files" || name === "list_files" || name === "find_files") {
-    return { category: "read", glyph: "◇", accentTone: "cyan" };
+    return { category: "read", glyph: icons.toolRead, accentTone: "cyan" };
   }
-  return { category: "other", glyph: "▪", accentTone: "emerald" };
+  return { category: "other", glyph: icons.toolOther, accentTone: "emerald" };
 }
 
 export function computeDiffStats(entry) {
@@ -441,17 +443,18 @@ export function buildTimelineLines(state, contentWidth) {
       }
       lines.push({ text: "", tone: "text" });
     } else if (entry.kind === "tool") {
-      const toolMeta = getToolVisualMeta(entry.name);
+      const icons = getInkIcons(state.config?.icons);
+      const toolMeta = getToolVisualMeta(entry.name, state.config?.icons);
       const isFileEdit = entry.name === "edit_file" || entry.name === "write_file";
       const diffStats = isFileEdit ? computeDiffStats(entry) : { added: 0, removed: 0, badge: "" };
       const revealElapsed =
         entry.status === "ok" && isFileEdit && entry.completedAt ? now - entry.completedAt : DIFF_REVEAL_DURATION_MS;
       const isRevealingDiff = revealElapsed >= 0 && revealElapsed < DIFF_REVEAL_DURATION_MS;
 
-      let icon = "✗";
+      let icon = icons.cross;
       let tone = "rose";
       if (entry.status === "ok") {
-        icon = isRevealingDiff ? spinner : "✓";
+        icon = isRevealingDiff ? spinner : icons.check;
         tone = toolMeta.accentTone;
       } else if (entry.status === "running") {
         icon = spinner;

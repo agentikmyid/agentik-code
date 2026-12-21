@@ -523,6 +523,11 @@ test("TUI ConfirmBar renders dangerous warning & granular scope buttons, and Hea
   assert.match(dangerousFrame, /PERINTAH BERISIKO: RUN_COMMAND/);
   assert.match(dangerousFrame, /TETAP JALANKAN/);
   assert.doesNotMatch(dangerousFrame, /ALWAYS \(SESI\)/);
+  assert.match(dangerousFrame, /↑\/↓ pilih/);
+  const dangerousLines = dangerousFrame.split("\n");
+  const allowRow = dangerousLines.findIndex((l) => l.includes("[Y] TETAP JALANKAN"));
+  const denyRow = dangerousLines.findIndex((l) => l.includes("[N] TOLAK"));
+  assert.ok(allowRow >= 0 && denyRow === allowRow + 1, "dangerous options should stack vertically row by row");
 
   const prefixFrame = stripAnsi(
     renderTuiFrame(
@@ -541,4 +546,8 @@ test("TUI ConfirmBar renders dangerous warning & granular scope buttons, and Hea
     ).frame
   );
   assert.match(prefixFrame, /\[P\] ALLOW 'npm test'/);
+  const safeLines = prefixFrame.split("\n");
+  const safeAllowRow = safeLines.findIndex((l) => l.includes("[Y] IZINKAN"));
+  const safeDenyRow = safeLines.findIndex((l) => l.includes("[N] TOLAK"));
+  assert.ok(safeAllowRow >= 0 && safeDenyRow === safeAllowRow + 1, "SAFE options should stack vertically row by row");
 });
