@@ -510,3 +510,222 @@ test("createChatCompletion auto-retries premature SSE disconnect and formats mid
     server.close();
   }
 });
+
+test("runAgentTurn keeps active turn append-only (no mid-turn pruning) so multi-file reads stay intact", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-append-only-"));
+  for (const name of ["a.js", "b.js", "c.js", "d.js"]) {
+    writeFileTool(ws, { path: name, content: `// ${name}\n` + `const line = "${name}";\n`.repeat(200) });
+  }
+
+  const capturedBodies = [];
+  let step = 0;
+  const files = ["a.js", "b.js", "c.js", "d.js"];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      capturedBodies.push(JSON.parse(raw));
+      step++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (step <= 4) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: `read_${step}`,
+                      type: "function",
+                      function: { name: "read_file", arguments: JSON.stringify({ path: files[step - 1] }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Semua 4 file terbaca utuh." } }] }));
+      }
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "baca 4 file lalu rangkum" },
+    ];
+    const result = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 10,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+    });
+
+    assert.equal(result.finished, true);
+    assert.equal(capturedBodies.length, 5);
+    const finalToolMsgs = capturedBodies[4].messages.filter((m) => m.role === "tool");
+    assert.equal(finalToolMsgs.length, 4);
+    for (const tm of finalToolMsgs) {
+      assert.doesNotMatch(tm.content, /^\[Output tool lama diringkas/);
+    }
+    // Prefix stability: step 2's first 4 messages must be byte-identical in step 5
+    assert.deepEqual(capturedBodies[4].messages.slice(0, 4), capturedBodies[1].messages.slice(0, 4));
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("runAgentTurn loop guard warns on 2nd duplicate read, breaks on 3rd, and resets after edit_file", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-loop-guard-"));
+  writeFileTool(ws, { path: "app.js", content: "const x = 1;\nconst y = 2;\n" });
+
+  let mode = "repeat";
+  let turn = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      turn++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (mode === "repeat") {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: `dup_${turn}`,
+                      type: "function",
+                      function: { name: "read_file", arguments: JSON.stringify({ path: "app.js", start_line: 1, end_line: 2 }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      // mode === "edit_then_reread": read -> edit -> read -> finish
+      if (turn === 1 || turn === 3) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: `rw_${turn}`,
+                      type: "function",
+                      function: { name: "read_file", arguments: JSON.stringify({ path: "app.js", start_line: 1, end_line: 2 }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else if (turn === 2) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "ed_2",
+                      type: "function",
+                      function: { name: "edit_file", arguments: JSON.stringify({ path: "app.js", target: "x = 1", replacement: "x = 9" }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Edit dan verifikasi selesai." } }] }));
+      }
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    // Part A: identical repeated read_file breaks at step 3
+    const events = [];
+    const messagesA = [{ role: "user", content: "cek app.js" }];
+    const resA = await runAgentTurn({
+      workspaceRoot: ws,
+      messages: messagesA,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 15,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(resA.finished, false);
+    assert.equal(resA.loopDetected, true);
+    assert.equal(resA.steps, 3);
+    assert.ok(events.some((e) => e.type === "loop_detected"));
+    const toolMsgsA = messagesA.filter((m) => m.role === "tool");
+    assert.equal(toolMsgsA.length, 3);
+    assert.match(toolMsgsA[1].content, /LOOP GUARD/i);
+
+    // Part B: read -> edit -> read succeeds cleanly with no false positive
+    mode = "edit_then_reread";
+    turn = 0;
+    const eventsB = [];
+    const resB = await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [{ role: "user", content: "ubah x jadi 9 lalu cek" }],
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 10,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      onEvent: (ev) => eventsB.push(ev),
+    });
+
+    assert.equal(resB.finished, true);
+    assert.ok(!resB.loopDetected);
+    assert.ok(!eventsB.some((e) => e.type === "loop_detected"));
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

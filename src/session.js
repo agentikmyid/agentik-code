@@ -592,9 +592,123 @@ export function estimateMessagesTokens(messages) {
   return Math.ceil(chars / 4) + imageTokens;
 }
 
+export const DEFAULT_AUTO_COMPACT_TOKEN_CAP = 150_000;
+export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 10;
+export const DEFAULT_PRUNE_TOOL_MIN_CHARS = 3000;
+export const DEFAULT_AUTO_PRUNE_MIN_TOKENS = 40_000;
+const PRUNED_TOOL_PREFIX = "[Output tool lama diringkas";
+
+export function pruneOldToolOutputs(messages, options = {}) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { prunedCount: 0, savedChars: 0 };
+  }
+  const keepRecentToolTurns =
+    Number.isInteger(options.keepRecentToolTurns) && options.keepRecentToolTurns >= 0
+      ? options.keepRecentToolTurns
+      : DEFAULT_KEEP_RECENT_TOOL_TURNS;
+  const minChars =
+    Number.isFinite(options.minChars) && options.minChars >= 0 ? options.minChars : DEFAULT_PRUNE_TOOL_MIN_CHARS;
+  const protectCurrentUserTurn = options.protectCurrentUserTurn !== false;
+
+  const toolTurnIndices = [];
+  let lastUserIdx = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m?.role === "user") {
+      lastUserIdx = i;
+    } else if (m?.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      toolTurnIndices.push(i);
+    }
+  }
+  if (toolTurnIndices.length <= keepRecentToolTurns) {
+    return { prunedCount: 0, savedChars: 0 };
+  }
+
+  let cutoff =
+    keepRecentToolTurns === 0
+      ? messages.length
+      : toolTurnIndices[toolTurnIndices.length - keepRecentToolTurns];
+  if (protectCurrentUserTurn && lastUserIdx >= 0) {
+    cutoff = Math.min(cutoff, lastUserIdx);
+  }
+  if (cutoff <= 1) {
+    return { prunedCount: 0, savedChars: 0 };
+  }
+
+  let prunedCount = 0;
+  let savedChars = 0;
+  for (let i = 1; i < cutoff; i++) {
+    const m = messages[i];
+    if (!m || m.role !== "tool" || typeof m.content !== "string") continue;
+    if (m.content.length <= minChars) continue;
+    if (m.content.startsWith(PRUNED_TOOL_PREFIX)) continue;
+
+    const origLen = m.content.length;
+    const lines = m.content.split(/\r?\n/);
+    const firstLine = (lines.find((l) => l.trim().length > 0) || "").trim().slice(0, 120);
+    const sizeLabel = origLen >= 1024 ? `${(origLen / 1024).toFixed(1)} KB` : `${origLen} char`;
+    const previewPart = firstLine ? ` (${firstLine})` : "";
+    const summary = `${PRUNED_TOOL_PREFIX}: ${sizeLabel}, ${lines.length} baris${previewPart}, dipangkas untuk hemat konteks]`;
+
+    if (summary.length < origLen) {
+      m.content = summary;
+      prunedCount++;
+      savedChars += origLen - summary.length;
+    }
+  }
+
+  return { prunedCount, savedChars };
+}
+
+export function pruneOldImages(messages, keepRecentUserTurns = 2) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { prunedMessages: 0, prunedImages: 0, savedChars: 0 };
+  }
+  const keep = Number.isInteger(keepRecentUserTurns) && keepRecentUserTurns >= 0 ? keepRecentUserTurns : 2;
+  const userIndices = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user") userIndices.push(i);
+  }
+  if (userIndices.length <= keep) {
+    return { prunedMessages: 0, prunedImages: 0, savedChars: 0 };
+  }
+
+  const cutoff = keep === 0 ? messages.length : userIndices[userIndices.length - keep];
+  let prunedMessages = 0;
+  let prunedImages = 0;
+  let savedChars = 0;
+
+  for (let i = 1; i < cutoff; i++) {
+    const m = messages[i];
+    if (!m || !Array.isArray(m.content)) continue;
+    let imgCount = 0;
+    const textParts = [];
+    for (const part of m.content) {
+      if (part?.type === "image_url") {
+        imgCount++;
+      } else if (part?.type === "text" && typeof part.text === "string") {
+        textParts.push(part.text);
+      }
+    }
+    if (imgCount === 0) continue;
+    const beforeLen = JSON.stringify(m.content).length;
+    const note = `[Lampiran ${imgCount} gambar lama dihapus dari konteks aktif untuk hemat token — gunakan /attach jika perlu dilihat lagi]`;
+    const nextContent = [...textParts, note].filter(Boolean).join("\n").trim();
+    m.content = nextContent;
+    prunedMessages++;
+    prunedImages += imgCount;
+    savedChars += Math.max(beforeLen - nextContent.length, 0);
+  }
+
+  return { prunedMessages, prunedImages, savedChars };
+}
+
 export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0) {
   if (!Array.isArray(messages) || messages.length <= 8) return false;
-  const limit = limitOverride > 0 ? limitOverride : getModelContextLimit(modelId);
+  const limit =
+    limitOverride > 0
+      ? limitOverride
+      : Math.min(getModelContextLimit(modelId), DEFAULT_AUTO_COMPACT_TOKEN_CAP);
   const ratio = Number(thresholdRatio) > 0 && Number(thresholdRatio) < 1 ? Number(thresholdRatio) : 0.8;
   return estimateMessagesTokens(messages) >= Math.floor(limit * ratio);
 }

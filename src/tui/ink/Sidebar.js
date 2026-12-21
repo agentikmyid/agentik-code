@@ -5,6 +5,7 @@ import {
   formatTokens,
   getModelContextLimit,
 } from "../constants.js";
+import { DEFAULT_AUTO_COMPACT_TOKEN_CAP } from "../../session.js";
 
 const h = React.createElement;
 
@@ -20,26 +21,81 @@ function clip(str, max) {
   return `${s.slice(0, Math.max(0, max - 1))}…`;
 }
 
-function formatChangedFile(entry) {
-  if (typeof entry === "string") return entry;
-  if (entry && typeof entry === "object") {
-    const code = entry.code ? `${entry.code} ` : "";
-    return `${code}${entry.file || entry.path || ""}`.trim();
+function clipPathStart(str, max) {
+  const s = String(str || "");
+  if (s.length <= max) return s;
+  const keep = Math.max(1, max - 1);
+  const tail = s.slice(-keep);
+  const slashIdx = tail.indexOf("/");
+  if (slashIdx > 0 && slashIdx < keep - 4) {
+    return `…${tail.slice(slashIdx)}`;
   }
-  return String(entry || "");
+  return `…${tail}`;
 }
 
-function SidebarBase({ state, palette }) {
+function parseChangedFile(entry) {
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    const m = trimmed.match(/^([MADRCU?!]{1,2})\s+(.+)$/);
+    if (m) return { code: m[1], file: m[2].trim() };
+    return { code: "", file: trimmed };
+  }
+  if (entry && typeof entry === "object") {
+    return {
+      code: String(entry.code || "").trim(),
+      file: String(entry.file || entry.path || "").trim(),
+    };
+  }
+  return { code: "", file: String(entry || "") };
+}
+
+function getGitCodeColor(code, palette) {
+  const c = String(code || "").trim().toUpperCase();
+  if (c.includes("D")) return palette.rose;
+  if (c.includes("A") || c.includes("?")) return palette.emerald;
+  if (c.includes("M") || c.includes("R") || c.includes("C") || c.includes("U")) return palette.amber;
+  return palette.muted;
+}
+
+function SidebarBase({ state, palette, height = 24 }) {
   const model = state.config?.model || "gemini-4-hydrogen";
   const usage = state.usageTotals || { prompt: 0, completion: 0, total: 0 };
-  const ctxLimit = getModelContextLimit(model);
+  const rawCtxLimit = getModelContextLimit(model);
+  const effectiveCtxLimit = Math.min(rawCtxLimit, DEFAULT_AUTO_COMPACT_TOKEN_CAP);
+  const compactAt = Math.floor(effectiveCtxLimit * 0.8);
   const activeCtx = Math.max(0, Number(state.lastPromptTokens) || 0);
-  const ctxPct = ctxLimit > 0 ? Math.min(100, Math.round((activeCtx / ctxLimit) * 100)) : 0;
+  const ctxPct =
+    effectiveCtxLimit > 0 ? Math.min(100, Math.round((activeCtx / effectiveCtxLimit) * 100)) : 0;
   const ctxColor = ctxPct >= 80 ? palette.rose : ctxPct >= 50 ? palette.amber : palette.emerald;
+
+  const workspaceFiles = Array.isArray(state.workspaceFiles) ? state.workspaceFiles : [];
+  const hasAgentsMd =
+    typeof state.hasAgentsMd === "boolean"
+      ? state.hasAgentsMd
+      : workspaceFiles.some((f) => f === "AGENTS.md" || f === "CLAUDE.md");
+
+  const modeBadges = [];
+  if (state.config?.verbose) modeBadges.push({ label: "VERBOSE", color: palette.cyan });
+  if (state.config?.autoApprove) modeBadges.push({ label: "AUTO", color: palette.emerald });
+  if (state.config?.planMode) modeBadges.push({ label: "PLAN", color: palette.indigo });
+  const imgCount = Array.isArray(state.pendingAttachments) ? state.pendingAttachments.length : 0;
+  if (imgCount > 0) modeBadges.push({ label: `IMG:${imgCount}`, color: palette.amber });
 
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
   const trajItems = buildTrajectoryItems(state.timeline);
-  const recentTraj = trajItems.slice(-4);
+
+  const innerHeight = Math.max(12, (Number(height) || 24) - 2);
+  const workspaceLines = 4;
+  const modifiedLines =
+    changed.length > 0 ? 2 + Math.min(changed.length, 3) + (changed.length > 3 ? 1 : 0) : 0;
+  const sessionLines = 5 + (modeBadges.length > 0 ? 1 : 0);
+  const trajHeaderLines = 2;
+  const footerLines = 2;
+  const maxTraj = Math.max(
+    3,
+    innerHeight - workspaceLines - modifiedLines - sessionLines - trajHeaderLines - footerLines
+  );
+  const recentTraj = trajItems.slice(-maxTraj);
 
   const wsLine = state.gitBranch
     ? `${clip(state.workspaceName || "-", 15)} (${clip(state.gitBranch, 11)})`
@@ -65,7 +121,12 @@ function SidebarBase({ state, palette }) {
       h(
         Text,
         { color: palette.muted, wrap: "truncate-end" },
-        `Undo siap: ${state.undoCount || 0} · Files: ${(state.workspaceFiles || []).length}`
+        `Undo siap: ${state.undoCount || 0} · Files: ${workspaceFiles.length}`
+      ),
+      h(
+        Text,
+        { color: hasAgentsMd ? palette.emerald : palette.muted, dimColor: !hasAgentsMd, wrap: "truncate-end" },
+        hasAgentsMd ? "AGENTS.md ✓" : "AGENTS.md — (/init)"
       )
     ),
 
@@ -75,13 +136,19 @@ function SidebarBase({ state, palette }) {
           Box,
           { flexDirection: "column", marginTop: 1, flexShrink: 0 },
           h(Text, { color: palette.amber, bold: true }, `■ MODIFIED (${changed.length})`),
-          ...changed.slice(0, 3).map((f, idx) =>
-            h(
+          ...changed.slice(0, 3).map((f, idx) => {
+            const { code, file } = parseChangedFile(f);
+            const codeColor = getGitCodeColor(code, palette);
+            const codePrefix = code ? `${code} ` : "";
+            const maxFileLen = Math.max(8, 28 - codePrefix.length);
+            return h(
               Text,
               { key: `chg-${idx}`, color: palette.muted, wrap: "truncate-end" },
-              `• ${clip(formatChangedFile(f), 27)}`
-            )
-          ),
+              "• ",
+              code ? h(Text, { color: codeColor, bold: true }, codePrefix) : null,
+              h(Text, { color: palette.text }, clipPathStart(file, maxFileLen))
+            );
+          }),
           changed.length > 3
             ? h(Text, { color: palette.muted, dimColor: true }, `+${changed.length - 3} lainnya`)
             : null
@@ -108,8 +175,18 @@ function SidebarBase({ state, palette }) {
       h(
         Text,
         { color: palette.muted, dimColor: true, wrap: "truncate-end" },
-        `${formatTokens(activeCtx)} / ${formatTokens(ctxLimit)} aktif`
-      )
+        `${formatTokens(activeCtx)}/${formatTokens(effectiveCtxLimit)} · auto @${formatTokens(compactAt)}`
+      ),
+      modeBadges.length > 0
+        ? h(
+            Text,
+            { wrap: "truncate-end" },
+            ...modeBadges.flatMap((b, i) => [
+              i > 0 ? h(Text, { key: `sp-${i}`, color: palette.muted }, " · ") : null,
+              h(Text, { key: `bd-${i}`, color: b.color, bold: true }, b.label),
+            ])
+          )
+        : null
     ),
 
     // Section 4: Mini Trajectory
@@ -141,6 +218,17 @@ function SidebarBase({ state, palette }) {
               clip(item.label, 27)
             );
           })
+    ),
+
+    // Section 5: Mini Shortcut Footer
+    h(
+      Box,
+      { flexShrink: 0, marginTop: 1 },
+      h(
+        Text,
+        { color: palette.muted, dimColor: true, wrap: "truncate-end" },
+        "^B hide · ^P model · /compact"
+      )
     )
   );
 }
@@ -150,5 +238,6 @@ export const Sidebar = React.memo(
   (prev, next) =>
     prev.renderKey !== undefined &&
     prev.renderKey === next.renderKey &&
+    prev.height === next.height &&
     prev.palette === next.palette
 );

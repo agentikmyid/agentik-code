@@ -121,15 +121,24 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     : null;
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
   const usage = state.usageTotals || {};
+  const sidebarHeight = Math.max(10, rows - headerHeight - bottomBarHeight);
   const sidebarRenderKey = showSidebar
     ? [
         state.config?.model || "",
+        state.config?.verbose ? 1 : 0,
+        state.config?.autoApprove ? 1 : 0,
+        state.config?.planMode ? 1 : 0,
+        Array.isArray(state.pendingAttachments) ? state.pendingAttachments.length : 0,
+        state.hasAgentsMd ? 1 : 0,
         state.workspaceName || "",
         state.gitBranch || "",
         state.undoCount || 0,
         Array.isArray(state.workspaceFiles) ? state.workspaceFiles.length : 0,
         changed.length,
-        changed[0]?.file || changed[0] || "",
+        changed
+          .slice(0, 3)
+          .map((c) => (typeof c === "string" ? c : `${c?.code || ""}:${c?.file || ""}`))
+          .join(","),
         usage.total || 0,
         usage.prompt || 0,
         usage.completion || 0,
@@ -159,7 +168,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
           ? h(ModalOverlay, { state, palette })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout })
       ),
-      showSidebar ? h(Sidebar, { state, palette, renderKey: sidebarRenderKey }) : null
+      showSidebar
+        ? h(Sidebar, { state, palette, height: sidebarHeight, renderKey: sidebarRenderKey })
+        : null
     ),
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
@@ -1142,6 +1153,9 @@ export function AgentikTuiApp({
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 break;
               }
+              case "context_pruned":
+                st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+                break;
               case "auto_compact":
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 showToast(
@@ -1166,6 +1180,9 @@ export function AgentikTuiApp({
                 break;
               case "max_steps":
                 pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
+                break;
+              case "loop_detected":
+                pushSystem(`⚠ Loop dihentikan otomatis (${ev.reason || "pembacaan berulang"}).`, "warn");
                 break;
             }
             if (isHighFreqDelta) {

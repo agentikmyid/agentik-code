@@ -543,7 +543,11 @@ export function buildTimelineLines(state, contentWidth) {
           }
         }
 
-        if (verbose && entry.args) {
+        const hideRedundantArgs =
+          (isFileEdit && renderedDiffCount > 0) ||
+          entry.name === "read_file" ||
+          entry.name === "list_dir";
+        if (verbose && entry.args && !hideRedundantArgs) {
           const argStr = formatVerboseArgs(entry.args);
           for (const w of wrapPlainText(`args: ${argStr}`, width - 4)) {
             lines.push({ text: `  ${w}`, tone: "muted", dimColor: true });
@@ -588,7 +592,11 @@ export function buildTimelineLines(state, contentWidth) {
           const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
           const skipRedundantPreview = renderedDiffCount > 0 && entry.status === "ok" && !verbose;
           if (output && entry.status !== "confirm" && !skipRedundantPreview) {
-            const allOutLines = String(output).split(/\r?\n/).slice(0, verbose ? 30 : 5);
+            const isCompactRead = entry.name === "read_file" && entry.status === "ok";
+            const rawOutLines = String(output).split(/\r?\n/);
+            const maxOutLines = isCompactRead ? 5 : verbose ? 30 : 5;
+            const allOutLines = rawOutLines.slice(0, maxOutLines);
+            const hiddenOut = Math.max(0, rawOutLines.length - allOutLines.length);
             const wrappedOut = [];
             for (const ol of allOutLines) {
               for (const w of wrapPlainText(ol, width - 4)) {
@@ -597,6 +605,13 @@ export function buildTimelineLines(state, contentWidth) {
             }
             for (let oi = 0; oi < wrappedOut.length; oi++) {
               lines.push({ text: `  │ ${wrappedOut[oi]}`, tone: "muted", dimColor: true });
+            }
+            if (isCompactRead && hiddenOut > 0) {
+              lines.push({
+                text: `  │ … (+${hiddenOut} baris lainnya)`,
+                tone: "muted",
+                dimColor: true,
+              });
             }
           }
         }

@@ -331,14 +331,16 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   assert.equal(traj[3].icon, "✓");
   assert.equal(traj[3].durationMs, 35);
 
-  // 1.3 Context bar uses lastPromptTokens (50k / 1M = 5%, NOT 100% from cumulative 673k)
+  // 1.3 Context bar uses lastPromptTokens against effective 150k auto-compact cap (50k / 150k = 33%, NOT 100% from cumulative 673k)
   // 1.4 Token label uses explicit ↑in ↓out arrows
   // 2.6.2 Live mini-trajectory in right sidebar
   const baseState = {
     workspaceName: "agentik-code",
     gitBranch: "main",
+    workspaceFiles: ["AGENTS.md", "src/index.js"],
+    gitChangedFiles: ["M agentik-code/src/tui/ink/Timeline.js", "?? newfile.js"],
     sidebarOpen: true,
-    config: { model: "gemini-4-neon", autoApprove: false, showThinking: true },
+    config: { model: "gemini-4-neon", autoApprove: false, showThinking: true, verbose: true },
     usageTotals: { prompt: 661000, completion: 12000, total: 673000 },
     lastPromptTokens: 50000,
     collapsedBlocks: false,
@@ -362,8 +364,13 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   const wideResult = renderTuiFrame(baseState, 120, 34);
   const widePlain = stripAnsi(wideResult.frame);
   assert.match(widePlain, /673\.0k \(in 661\.0k out 12\.0k\)/);
-  assert.match(widePlain, /Ctx\s+[█░]+\s+5%/);
+  assert.match(widePlain, /Ctx\s+[█░]+\s+33%/);
   assert.doesNotMatch(widePlain, /Ctx\s+[█░]+\s+100%/);
+  assert.match(widePlain, /50\.0k\/150\.0k · auto @120\.0k/);
+  assert.match(widePlain, /AGENTS\.md ✓/);
+  assert.match(widePlain, /VERBOSE/);
+  assert.match(widePlain, /Timeline\.js/);
+  assert.match(widePlain, /\^B hide · \^P model · \/compact/);
   assert.match(widePlain, /■ TRAJECTORY \(4 · Ctrl\+T\)/);
   assert.ok(wideResult.entryLineOffsets instanceof Map && wideResult.entryLineOffsets.has(2));
 
@@ -895,7 +902,34 @@ test("TUI renders calm verbose mode: live telemetry, streaming cursor, live comm
   assert.doesNotMatch(doneFrame, /memuat log verbose/);
   assert.ok(doneFrame.includes("baris-1"));
   assert.ok(doneFrame.includes("baris-10"));
-  assert.match(doneFrame, /args: .*<4 baris, \d+ ch>/);
+  assert.doesNotMatch(doneFrame, /args:/);
+
+  // 4. Non-diff verbose tools still render summarized multiline args
+  const cmdArgsFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...base,
+        busy: false,
+        timeline: [
+          { kind: "user", text: "jalankan script" },
+          {
+            kind: "tool",
+            id: "cmd_2",
+            name: "run_command",
+            summary: "run_command(multiline)",
+            args: { command: "line1\nline2\nline3\nline4" },
+            status: "ok",
+            durationMs: 25,
+            preview: "ok",
+          },
+        ],
+        spinnerFrame: 0,
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.match(cmdArgsFrame, /args: .*<4 baris, \d+ ch>/);
 });
 
 test("WelcomeScreen renders latest workspace session resume box only when present", () => {

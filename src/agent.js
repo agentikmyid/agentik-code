@@ -10,7 +10,14 @@ import {
   runPostEditHooks,
   trustProjectHooks,
 } from "./hooks.js";
-import { compactConversation, shouldAutoCompact } from "./session.js";
+import {
+  compactConversation,
+  DEFAULT_AUTO_PRUNE_MIN_TOKENS,
+  estimateMessagesTokens,
+  pruneOldImages,
+  pruneOldToolOutputs,
+  shouldAutoCompact,
+} from "./session.js";
 import {
   executeTool,
   getCommandPrefix,
@@ -214,6 +221,100 @@ export async function runAgentTurn({
   const quiet = Boolean(onEvent);
   undoManager?.beginTurn?.();
 
+  // Prune old completed turns at most once before the step loop (keeps active turn append-only for cache hits)
+  const autoPruneMinTokens =
+    Number.isFinite(config.autoPruneMinTokens) && config.autoPruneMinTokens >= 0
+      ? config.autoPruneMinTokens
+      : DEFAULT_AUTO_PRUNE_MIN_TOKENS;
+  if (config.autoPrune !== false && estimateMessagesTokens(messages) >= autoPruneMinTokens) {
+    const prunedTools = pruneOldToolOutputs(messages, {
+      keepRecentToolTurns: config.keepRecentToolTurns,
+      minChars: config.pruneToolMinChars,
+      protectCurrentUserTurn: true,
+    });
+    const prunedImgs = pruneOldImages(messages, config.keepRecentImageTurns);
+    if (prunedTools.prunedCount > 0 || prunedImgs.prunedImages > 0) {
+      emit({
+        type: "context_pruned",
+        prunedTools: prunedTools.prunedCount,
+        prunedImages: prunedImgs.prunedImages,
+        savedChars: prunedTools.savedChars + prunedImgs.savedChars,
+      });
+      if (!quiet && config.verbose) {
+        const parts = [];
+        if (prunedTools.prunedCount > 0) parts.push(`${prunedTools.prunedCount} output tool`);
+        if (prunedImgs.prunedImages > 0) parts.push(`${prunedImgs.prunedImages} gambar lama`);
+        const estSaved = Math.round((prunedTools.savedChars + prunedImgs.savedChars) / 4);
+        io.log(style.dim(`  [verbose] Auto-prune: ${parts.join(" & ")} diringkas (hemat ~${estSaved} token).`));
+      }
+    }
+  }
+
+  // Per-turn read-loop guard: warns on 2nd duplicate read, stops on persistent read loop without edits
+  const READ_LOOP_TOOLS = new Set(["read_file", "list_dir", "search_files"]);
+  const seenReadSigs = new Map();
+  const seenReadPaths = new Map();
+  let duplicateReadCount = 0;
+
+  const normalizePathKey = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const buildReadSig = (name, args) => {
+    const normPath = normalizePathKey(args?.path);
+    if (name === "read_file") {
+      const start = args?.start_line ?? "";
+      const end = args?.end_line ?? "";
+      return { sig: `read_file:${normPath}:${start}-${end}`, pathKey: normPath };
+    }
+    if (name === "search_files") {
+      return { sig: `search_files:${String(args?.pattern || "")}:${normPath}:${String(args?.file_glob || "")}`, pathKey: "" };
+    }
+    return { sig: `${name}:${normPath}`, pathKey: "" };
+  };
+  const clearLoopHistoryForPath = (rawPath) => {
+    const key = normalizePathKey(rawPath);
+    if (!key) return;
+    seenReadPaths.delete(key);
+    for (const sig of [...seenReadSigs.keys()]) {
+      if (sig.startsWith(`read_file:${key}:`)) {
+        seenReadSigs.delete(sig);
+      }
+    }
+    duplicateReadCount = 0;
+  };
+  const inspectReadLoop = (toolName, parsedArgs) => {
+    if (!READ_LOOP_TOOLS.has(toolName)) return { action: "allow" };
+    const { sig, pathKey } = buildReadSig(toolName, parsedArgs);
+    const sigCount = (seenReadSigs.get(sig) || 0) + 1;
+    seenReadSigs.set(sig, sigCount);
+    let pathCount = 0;
+    if (pathKey) {
+      pathCount = (seenReadPaths.get(pathKey) || 0) + 1;
+      seenReadPaths.set(pathKey, pathCount);
+    }
+    if (sigCount >= 2) {
+      duplicateReadCount++;
+    }
+    if (sigCount >= 3 || pathCount >= 5 || duplicateReadCount >= 4) {
+      return {
+        action: "break",
+        reason:
+          sigCount >= 3
+            ? `Pengulangan ${toolName} identik ${sigCount}x (${pathKey || sig}) tanpa perubahan file`
+            : pathCount >= 5
+              ? `File ${pathKey} dibaca ulang ${pathCount}x tanpa edit pada giliran ini`
+              : `Terdeteksi ${duplicateReadCount}x pembacaan duplikat beruntun tanpa progres`,
+        repeatedPath: pathKey || "",
+      };
+    }
+    if (sigCount === 2) {
+      return {
+        action: "warn",
+        warning:
+          "[LOOP GUARD] File/rentang ini sudah dibaca sebelumnya pada giliran ini dan belum berubah. Jangan baca ulang, gunakan konteks yang sudah ada lalu langsung eksekusi edit_file atau jawab user.",
+      };
+    }
+    return { action: "allow" };
+  };
+
   for (let step = 1; step <= config.maxSteps; step++) {
     if (signal?.aborted) {
       emit({ type: "turn_aborted", steps: step - 1 });
@@ -381,9 +482,18 @@ export async function runAgentTurn({
             }
           }
 
+          const loopCheck = inspectReadLoop(toolName, parsedArgs);
+          if (loopCheck.action === "break") {
+            const msg = `[LOOP GUARD] ${loopCheck.reason}. Giliran dihentikan otomatis agar tidak menguras kuota token.`;
+            emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, error: msg, durationMs: 0 });
+            if (!quiet) io.log(style.yellow(`  ⚠ ${msg}`));
+            return { id: tc.id, content: msg, loopBreak: loopCheck };
+          }
+
           const toolT0 = performance.now();
           try {
-            const result = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+            const rawResult = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+            const result = loopCheck.action === "warn" ? `${loopCheck.warning}\n\n${rawResult}` : rawResult;
             const toolDurationMs = Math.round(performance.now() - toolT0);
             emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
             if (!quiet) {
@@ -405,16 +515,24 @@ export async function runAgentTurn({
         })
       );
 
+      let detectedLoop = null;
       for (const item of parallelResults) {
+        if (item.loopBreak && !detectedLoop) detectedLoop = item.loopBreak;
         messages.push({
           role: "tool",
           tool_call_id: item.id,
           content: item.content,
         });
       }
+      if (detectedLoop) {
+        emit({ type: "loop_detected", steps: step, reason: detectedLoop.reason, repeatedPath: detectedLoop.repeatedPath });
+        if (!quiet) io.log(style.yellow(`\n[!] Loop terdeteksi (${detectedLoop.reason}). Giliran dihentikan otomatis.`));
+        return { finished: false, aborted: false, loopDetected: true, steps: step, finalText: "" };
+      }
       continue;
     }
 
+    let sequentialLoopBreak = null;
     for (let i = 0; i < message.tool_calls.length; i++) {
       const tc = message.tool_calls[i];
       if (signal?.aborted) {
@@ -510,6 +628,20 @@ export async function runAgentTurn({
         continue;
       }
 
+      const loopCheck = inspectReadLoop(toolName, parsedArgs);
+      if (loopCheck.action === "break") {
+        const msg = `[LOOP GUARD] ${loopCheck.reason}. Giliran dihentikan otomatis agar tidak menguras kuota token.`;
+        emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, error: msg, durationMs: 0 });
+        if (!quiet) io.log(style.yellow(`  ⚠ ${msg}`));
+        messages.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content: msg,
+        });
+        sequentialLoopBreak = loopCheck;
+        continue;
+      }
+
       const cmdSpinner =
         !quiet && toolName === "run_command"
           ? createSpinner(`Menjalankan: ${String(parsedArgs.command || "").slice(0, 60)}`)
@@ -529,6 +661,14 @@ export async function runAgentTurn({
             emit({ type: "tool_output_delta", id: tc.id, name: toolName, chunk });
           },
         });
+        if (loopCheck.action === "warn") {
+          result = `${loopCheck.warning}\n\n${result}`;
+        }
+        if ((toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
+          clearLoopHistoryForPath(parsedArgs.path);
+        } else if (toolName === "run_command") {
+          duplicateReadCount = 0;
+        }
         if ((toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
           const matchingHookCmds = getMatchingPostEditCommands(workspaceRoot, parsedArgs.path, config.hooks);
           let allowHooks = matchingHookCmds.length > 0;
@@ -622,6 +762,16 @@ export async function runAgentTurn({
           content: `Tool error: ${err.message}`,
         });
       }
+    }
+    if (sequentialLoopBreak) {
+      emit({
+        type: "loop_detected",
+        steps: step,
+        reason: sequentialLoopBreak.reason,
+        repeatedPath: sequentialLoopBreak.repeatedPath,
+      });
+      if (!quiet) io.log(style.yellow(`\n[!] Loop terdeteksi (${sequentialLoopBreak.reason}). Giliran dihentikan otomatis.`));
+      return { finished: false, aborted: false, loopDetected: true, steps: step, finalText: "" };
     }
   }
 

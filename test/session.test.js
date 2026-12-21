@@ -10,6 +10,10 @@ import {
   clearAllSessions,
   compactConversation,
   createUndoManager,
+  DEFAULT_AUTO_COMPACT_TOKEN_CAP,
+  DEFAULT_AUTO_PRUNE_MIN_TOKENS,
+  DEFAULT_KEEP_RECENT_TOOL_TURNS,
+  DEFAULT_PRUNE_TOOL_MIN_CHARS,
   deleteSession,
   estimateMessagesTokens,
   expandFileMentions,
@@ -20,10 +24,13 @@ import {
   loadPromptHistory,
   loadRecentWorkspaces,
   loadSession,
+  pruneOldImages,
+  pruneOldToolOutputs,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
   saveSession,
+  shouldAutoCompact,
 } from "../src/session.js";
 import { getAtMentionContext, renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
 import { stripAnsi } from "../src/tui/text.js";
@@ -243,8 +250,10 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
     assert.match(verboseView, /VERBOSE/);
     assert.match(verboseView, /step 1 · gemini-4-hydrogen · 412 ms/);
     assert.match(verboseView, /\(18 ms\)/);
-    assert.match(verboseView, /args:/);
-    assert.match(verboseView, /line 8/);
+    assert.doesNotMatch(verboseView, /args:/);
+    assert.match(verboseView, /line 5/);
+    assert.match(verboseView, /\+3 baris lainnya/);
+    assert.doesNotMatch(verboseView, /line 8/);
 
     // Workspace switching, recent list, browser entries, -C flag, and modal render
     const ws2 = mkdtempSync(join(tmpdir(), "acode-ws2-"));
@@ -534,5 +543,106 @@ test("expandFileMentions attaches external images via @path, drag-and-drop, and 
     rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("pruneOldToolOutputs, pruneOldImages, and capped shouldAutoCompact save tokens safely", () => {
+  const longOut1 = "File: a.js\n" + "line content\n".repeat(100);
+  const longOut2 = "File: b.js\n" + "more content\n".repeat(100);
+  const longOut3 = "File: c.js\n" + "recent content\n".repeat(100);
+  const msgs = [
+    { role: "system", content: "sys" },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "cek gambar 1" },
+        { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(4000) } },
+      ],
+    },
+    { role: "assistant", content: null, tool_calls: [{ id: "t1", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t1", content: longOut1 },
+    { role: "user", content: "lanjut cek 2" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t2", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t2", content: longOut2 },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "cek gambar terbaru" },
+        { type: "image_url", image_url: { url: "data:image/png;base64," + "B".repeat(4000) } },
+      ],
+    },
+    { role: "assistant", content: null, tool_calls: [{ id: "t3", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t3", content: longOut3 },
+  ];
+
+  // Keep 2 recent tool turns (t2, t3); only t1 should be pruned
+  const prunedTools = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 2, minChars: 200 });
+  assert.equal(prunedTools.prunedCount, 1);
+  assert.ok(prunedTools.savedChars > 500);
+  assert.match(msgs[3].content, /^\[Output tool lama diringkas/);
+  assert.equal(msgs[6].content, longOut2);
+  assert.equal(msgs[9].content, longOut3);
+
+  // Calling again is idempotent
+  const prunedAgain = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 2, minChars: 200 });
+  assert.equal(prunedAgain.prunedCount, 0);
+
+  // Keep 2 recent user turns; only oldest user image message (index 1) should be stripped
+  const prunedImgs = pruneOldImages(msgs, 2);
+  assert.equal(prunedImgs.prunedMessages, 1);
+  assert.equal(prunedImgs.prunedImages, 1);
+  assert.equal(typeof msgs[1].content, "string");
+  assert.match(msgs[1].content, /Lampiran 1 gambar lama dihapus/);
+  assert.ok(Array.isArray(msgs[7].content));
+
+  // shouldAutoCompact caps 1M model limit to DEFAULT_AUTO_COMPACT_TOKEN_CAP (150k -> triggers at 120k)
+  assert.equal(DEFAULT_AUTO_COMPACT_TOKEN_CAP, 150_000);
+  const bigMsgs = [{ role: "system", content: "sys" }];
+  for (let i = 0; i < 10; i++) {
+    bigMsgs.push({ role: "user", content: "u" + "x".repeat(50_000) });
+    bigMsgs.push({ role: "assistant", content: "ok" });
+  }
+  assert.equal(shouldAutoCompact(bigMsgs, "gemini-4-hydrogen", 0.8), true);
+});
+
+test("pruneOldToolOutputs protects active current user turn, uses safer defaults, and omits re-read bait", () => {
+  assert.equal(DEFAULT_KEEP_RECENT_TOOL_TURNS, 10);
+  assert.equal(DEFAULT_PRUNE_TOOL_MIN_CHARS, 3000);
+  assert.equal(DEFAULT_AUTO_PRUNE_MIN_TOKENS, 40_000);
+
+  const bigA = "File: a.js\n" + "const a = 1;\n".repeat(300);
+  const bigB = "File: b.js\n" + "const b = 2;\n".repeat(300);
+  const bigC = "File: c.js\n" + "const c = 3;\n".repeat(300);
+  const bigD = "File: d.js\n" + "const d = 4;\n".repeat(300);
+
+  const msgs = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "edit 4 files" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t1", function: { name: "read_file", arguments: '{"path":"a.js"}' } }] },
+    { role: "tool", tool_call_id: "t1", content: bigA },
+    { role: "assistant", content: null, tool_calls: [{ id: "t2", function: { name: "read_file", arguments: '{"path":"b.js"}' } }] },
+    { role: "tool", tool_call_id: "t2", content: bigB },
+    { role: "assistant", content: null, tool_calls: [{ id: "t3", function: { name: "read_file", arguments: '{"path":"c.js"}' } }] },
+    { role: "tool", tool_call_id: "t3", content: bigC },
+    { role: "assistant", content: null, tool_calls: [{ id: "t4", function: { name: "read_file", arguments: '{"path":"d.js"}' } }] },
+    { role: "tool", tool_call_id: "t4", content: bigD },
+  ];
+
+  // Active turn: even with keepRecentToolTurns=2, none of the 4 current-turn reads may be pruned
+  const duringTurn = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 2, minChars: 200 });
+  assert.equal(duringTurn.prunedCount, 0);
+  assert.equal(msgs[3].content, bigA);
+  assert.equal(msgs[5].content, bigB);
+
+  // Next user turn starts: old turns outside keepRecentToolTurns=2 can now be pruned cleanly without "Baca ulang"
+  msgs.push({ role: "assistant", content: "ok" });
+  msgs.push({ role: "user", content: "tugas baru" });
+  const afterTurn = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 2, minChars: 200 });
+  assert.equal(afterTurn.prunedCount, 2);
+  assert.match(msgs[3].content, /^\[Output tool lama diringkas/);
+  assert.doesNotMatch(msgs[3].content, /Baca ulang/i);
+  assert.equal(msgs[7].content, bigC);
+  assert.equal(msgs[9].content, bigD);
+});
+
+
 
 
