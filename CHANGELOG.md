@@ -4,6 +4,16 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-21
+
+### Added
+- Built-in `/theme` command and interactive **Theme Picker** modal with live preview and 8 pre-cached presets (`obsidian-gold`, `github-dark`, `github-dimmed`, `tokyo-night`, `dracula`, `catppuccin-mocha`, `nord`, `gruvbox-dark`), persisted in config (`--theme` / `AGENTIK_THEME`).
+- Optional `/icons [unicode|nerd]` mode supporting Nerd Fonts v3 glyphs across `Header`, `Sidebar`, and `Timeline` (with safe Unicode defaults), persisted in config (`--icons` / `AGENTIK_ICONS`).
+
+### Changed
+- Replaced `Undo siap: N` in the TUI sidebar with live session activity (`Turns: X · Tools: Y`) and combined `Files: N · AGENTS.md` into a single compact workspace row.
+- Refined `ConfirmBar` into a vertical list with inline option descriptions and streamlined the `InputBar` busy footer to show the active model name and formatted elapsed timer (`⏱`).
+
 ## [2.1.2] - 2026-12-21
 
 ### Changed
