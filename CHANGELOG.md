@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-21
+
+### Changed
+- Refined the TUI `Sidebar` layout with a consistent 30-char inner width, 16-char context bar, clean section dividers, and height-aware dynamic modified files list.
+- Added multi-agent coordination docs (`.ai/TASKS.md`, `.ai/HANDOFF.md`, `.ai/DECISIONS.md`) and updated `AGENTS.md` and `ARCHITECTURE.md`.
+
 ## [2.1.1] - 2026-12-21
 
 ### Added
