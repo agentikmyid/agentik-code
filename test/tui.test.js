@@ -370,8 +370,9 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   assert.match(widePlain, /AGENTS\.md ✓/);
   assert.match(widePlain, /VERBOSE/);
   assert.match(widePlain, /Timeline\.js/);
-  assert.match(widePlain, /\^B hide · \^P model · \/compact/);
-  assert.match(widePlain, /■ TRAJECTORY \(4 · Ctrl\+T\)/);
+  assert.match(widePlain, /\^B hide · \^T traj \(4\)/);
+  assert.doesNotMatch(widePlain, /■ TRAJECTORY/);
+  assert.match(widePlain, /newfile\.js/);
   assert.ok(wideResult.entryLineOffsets instanceof Map && wideResult.entryLineOffsets.has(2));
 
   // 2.6.1 Trajectory Inspector modal + Space peek detail
