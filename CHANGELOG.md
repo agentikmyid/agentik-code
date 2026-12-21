@@ -4,6 +4,18 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-21
+
+### Added
+- Project hooks SHA-256 trust verification store (auto-invalidates when modified), granular TUI `ConfirmBar` scope buttons with dangerous-command warnings, and SSE stream idle watchdog with `Retry-After` parsing.
+- New `/plan` read-only mode (with `PLAN` header badge), `/init` `AGENTS.md` generator, and `/rewind` full-turn rollback.
+- Automatic pre-turn context pruning for old tool outputs and old images (keeping the active user turn append-only to preserve prompt caching) plus a per-turn read-loop guard that warns on duplicate reads and stops runaway read loops automatically.
+
+### Changed
+- Capped automatic context compaction at `150K` tokens (`DEFAULT_AUTO_COMPACT_TOKEN_CAP`) and synced the TUI sidebar context gauge (`auto @120K`).
+- Upgraded the TUI sidebar with dynamic height-aware trajectory sizing, `AGENTS.md` status indicator, active mode badges (`VERBOSE`, `AUTO`, `PLAN`, `IMG:N`), color-coded git status codes with start-clipped paths, and a shortcut footer.
+- Reduced verbose timeline noise by hiding redundant args for `read_file`/`list_dir`/diff edits and capping `read_file` previews to 5 lines.
+
 ## [2.1.0] - 2026-12-21
 
 ### Added
