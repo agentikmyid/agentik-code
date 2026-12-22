@@ -268,58 +268,92 @@ export async function runAgentTurn({
     }
   }
 
-  // Per-turn read-loop guard: warns on 2nd duplicate read, stops on persistent read loop without edits
+  // Per-turn read-loop guard: warns on 2nd duplicate read, stops on persistent duplicate/overlapping reads without edits.
+  // Allows sequential non-overlapping chunk reads across large files and distinct search_files queries without false positives.
   const READ_LOOP_TOOLS = new Set(["read_file", "list_dir", "search_files"]);
   const seenReadSigs = new Map();
-  const seenReadPaths = new Map();
+  const seenReadRanges = new Map();
+  const seenOverlapPathCount = new Map();
+  const seenTotalPathChunks = new Map();
   let duplicateReadCount = 0;
 
   const normalizePathKey = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const parseReadRange = (args) => {
+    const rawStart = Number(args?.start_line);
+    const rawEnd = Number(args?.end_line);
+    const start = Number.isFinite(rawStart) && rawStart > 0 ? Math.floor(rawStart) : 1;
+    const end = Number.isFinite(rawEnd) && rawEnd > 0 ? Math.floor(rawEnd) : Number.POSITIVE_INFINITY;
+    return [start, Math.max(start, end)];
+  };
+  const rangesSignificantlyOverlap = ([s1, e1], [s2, e2]) => {
+    if (s1 === s2 && e1 === e2) return true;
+    if (!Number.isFinite(e1) && !Number.isFinite(e2)) return true;
+    const overlap = Math.min(e1, e2) - Math.max(s1, s2);
+    // Tolerate small <=10-line pagination overlap (e.g., 1-150 then 145-300)
+    return overlap > 10;
+  };
   const buildReadSig = (name, args) => {
     const normPath = normalizePathKey(args?.path);
     if (name === "read_file") {
       const start = args?.start_line ?? "";
       const end = args?.end_line ?? "";
-      return { sig: `read_file:${normPath}:${start}-${end}`, pathKey: normPath };
+      return { sig: `read_file:${normPath}:${start}-${end}`, pathKey: normPath, range: parseReadRange(args) };
     }
     if (name === "search_files") {
-      return { sig: `search_files:${String(args?.pattern || "")}:${normPath}:${String(args?.file_glob || "")}`, pathKey: "" };
+      const q = String(args?.query ?? args?.pattern ?? "");
+      return { sig: `search_files:${q}:${normPath}:${String(args?.file_glob || "")}`, pathKey: "", range: null };
     }
-    return { sig: `${name}:${normPath}`, pathKey: "" };
+    return { sig: `${name}:${normPath}`, pathKey: "", range: null };
   };
   const clearLoopHistoryForPath = (rawPath) => {
     const key = normalizePathKey(rawPath);
-    if (!key) return;
-    seenReadPaths.delete(key);
-    for (const sig of [...seenReadSigs.keys()]) {
-      if (sig.startsWith(`read_file:${key}:`)) {
-        seenReadSigs.delete(sig);
+    if (key) {
+      seenReadRanges.delete(key);
+      seenOverlapPathCount.delete(key);
+      for (const sig of [...seenReadSigs.keys()]) {
+        if (sig.startsWith(`read_file:${key}:`)) {
+          seenReadSigs.delete(sig);
+        }
       }
     }
+    // Successful file edit demonstrates real progress on this turn: clear chunk/duplicate counters
+    seenTotalPathChunks.clear();
     duplicateReadCount = 0;
   };
   const inspectReadLoop = (toolName, parsedArgs) => {
     if (!READ_LOOP_TOOLS.has(toolName)) return { action: "allow" };
-    const { sig, pathKey } = buildReadSig(toolName, parsedArgs);
+    const { sig, pathKey, range } = buildReadSig(toolName, parsedArgs);
     const sigCount = (seenReadSigs.get(sig) || 0) + 1;
     seenReadSigs.set(sig, sigCount);
-    let pathCount = 0;
-    if (pathKey) {
-      pathCount = (seenReadPaths.get(pathKey) || 0) + 1;
-      seenReadPaths.set(pathKey, pathCount);
+
+    let overlapPathCount = 0;
+    let totalPathChunks = 0;
+    if (pathKey && range) {
+      const prevRanges = seenReadRanges.get(pathKey) || [];
+      const hasOverlap = prevRanges.some((r) => rangesSignificantlyOverlap(r, range));
+      prevRanges.push(range);
+      seenReadRanges.set(pathKey, prevRanges);
+      totalPathChunks = (seenTotalPathChunks.get(pathKey) || 0) + 1;
+      seenTotalPathChunks.set(pathKey, totalPathChunks);
+      if (hasOverlap) {
+        overlapPathCount = (seenOverlapPathCount.get(pathKey) || 0) + 1;
+        seenOverlapPathCount.set(pathKey, overlapPathCount);
+      }
     }
     if (sigCount >= 2) {
       duplicateReadCount++;
     }
-    if (sigCount >= 3 || pathCount >= 5 || duplicateReadCount >= 4) {
+    if (sigCount >= 3 || overlapPathCount >= 4 || totalPathChunks >= 20 || duplicateReadCount >= 4) {
       return {
         action: "break",
         reason:
           sigCount >= 3
             ? `Pengulangan ${toolName} identik ${sigCount}x (${pathKey || sig}) tanpa perubahan file`
-            : pathCount >= 5
-              ? `File ${pathKey} dibaca ulang ${pathCount}x tanpa edit pada giliran ini`
-              : `Terdeteksi ${duplicateReadCount}x pembacaan duplikat beruntun tanpa progres`,
+            : overlapPathCount >= 4
+              ? `File ${pathKey} dibaca ulang tumpang tindih ${overlapPathCount}x tanpa edit pada giliran ini`
+              : totalPathChunks >= 20
+                ? `File ${pathKey} dibaca terlalu banyak (${totalPathChunks} chunk) tanpa edit pada giliran ini`
+                : `Terdeteksi ${duplicateReadCount}x pembacaan duplikat beruntun tanpa progres`,
         repeatedPath: pathKey || "",
       };
     }

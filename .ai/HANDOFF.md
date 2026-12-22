@@ -3,16 +3,29 @@
 > Jaga tetap ringkas (~100 baris). Pindahkan log lama ke `.ai/archive/` bila sudah kepanjangan.
 
 ## Latest State (2026-12-22)
-- **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.0` + perubahan tema TUI & fix mid-turn `autoCompact` di working tree)
-- **Version:** `v2.2.0` (`agentikcode` / `acode`, Node `>=22.0.0`)
+- **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.1`)
+- **Version:** `v2.2.1` (`agentikcode` / `acode`, Node `>=22.0.0`)
 - **What was just completed:**
-  - Memperbaiki `compactConversation()` di `src/session.js` agar **selalu mempertahankan pesan `role: "user"` terakhir** (tidak pernah tersapu menjadi 0 user message) dan mendukung opsi `protectCurrentUserTurn: true`.
-  - Memindahkan normal `autoCompact` di `src/agent.js` ke **sebelum loop step** (append-only active turn), sementara mid-turn compact hanya aktif pada ambang darurat (`>= 200K` est. token, default `keepTail=10`) dengan prompt user aktif tetap utuh.
-  - Tambah 2 regression test di `test/session.test.js` & `test/agent.test.js` → `npm test` **58/58 pass**.
+  - Perbaikan 2 false-positive Read-Loop Guard di `src/agent.js`:
+    1. `search_files` kini memakai `args?.query ?? args?.pattern` (sebelumnya selalu kosong sehingga 2 query berbeda di folder sama dianggap duplikat).
+    2. `read_file` kini melacak tumpang-tindih rentang baris (`rangesSignificantlyOverlap`, toleransi <=10 baris pagination), sehingga pembacaan chunk non-overlapping pada file besar tidak memicu false-positive, dan `edit_file`/`write_file` mereset counter progres.
+  - Tambah regression test di `test/agent.test.js` (**12/12 pass**).
 - **Known gaps / notes:**
-  - Ada perubahan TUI theme/background dari sesi agent lain yang juga masih uncommitted di working tree (`src/tui/...`); jangan di-overwrite tanpa koordinasi.
+  - `npm test` penuh: **60/61 pass**; 1 fail di `test/tui.test.js:638` berasal dari editan `src/tui/ink/Timeline.js` sesi `acode` yang sempat terpotong sebelum selesai update `App.js` & test (sengaja tidak disentuh).
 - **Next recommended step:**
-  - Lanjutkan verifikasi/commit perubahan tema TUI + fix `autoCompact` ini secara terpisah atau sekaligus sesuai arahan owner.
+  - Lanjutkan sesi `acode` untuk menyelesaikan editan collapsible thinking/diff di `App.js` + `test/tui.test.js:638`, lalu verifikasi `npm test` 61/61 pass.
+
+## [2026-12-22 14:00] - Antigravity
+- **Task:** Perbaiki false-positive Read-Loop Guard pada chunk non-overlapping file besar & parameter `query` di `search_files`
+- **Changed files:** `src/agent.js`, `test/agent.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `node --test test/agent.test.js` (12/12 pass); `npm test` (60/61 pass — 1 fail di `test/tui.test.js:638` dari WIP `Timeline.js` sesi `acode`)
+- **Next step / Blockers:** `acode` kini aman melanjutkan pengerjaan `src/tui/ink/App.js` & `test/tui.test.js` tanpa kepotong false-positive loop guard.
+
+## [2026-12-22 13:21] - Antigravity
+- **Task:** Sinkronkan Model Picker TUI (`Ctrl+P` / `/models`) dari live `GET /v1/models` sesuai API key paket user
+- **Changed files:** `src/client.js`, `src/tui/ink/App.js`, `src/tui/ink/Modals.js`, `test/tui.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `npm test` (60/60 pass, 0 fail, 16.0s) + live `/v1/models` check
+- **Next step / Blockers:** Siap commit / rilis jika diperlukan.
 
 ## [2026-12-22 02:51] - Antigravity
 - **Task:** Cegah mid-turn `autoCompact` menghapus prompt user aktif & picu read-loop

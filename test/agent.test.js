@@ -807,3 +807,79 @@ test("runAgentTurn does not mid-turn auto-compact normal reads and preserves act
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("runAgentTurn loop guard allows non-overlapping chunks of large file and distinct search_files queries", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-loop-fp-"));
+  const bigLines = Array.from({ length: 600 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n") + "\n";
+  writeFileTool(ws, { path: "big.js", content: bigLines });
+
+  const calls = [
+    { name: "read_file", args: { path: "big.js", start_line: 1, end_line: 100 } },
+    { name: "read_file", args: { path: "big.js", start_line: 101, end_line: 200 } },
+    { name: "read_file", args: { path: "big.js", start_line: 201, end_line: 300 } },
+    { name: "read_file", args: { path: "big.js", start_line: 301, end_line: 400 } },
+    { name: "read_file", args: { path: "big.js", start_line: 401, end_line: 500 } },
+    { name: "read_file", args: { path: "big.js", start_line: 501, end_line: 600 } },
+    { name: "search_files", args: { path: ".", query: "line_10" } },
+    { name: "search_files", args: { path: ".", query: "line_500" } },
+    { name: "search_files", args: { path: ".", query: "line_599" } },
+  ];
+
+  let idx = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (idx < calls.length) {
+        const c = calls[idx++];
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [{ id: `c_${idx}`, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } }],
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Selesai membaca semua 6 chunk & 3 query." } }] }));
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const messages = [{ role: "user", content: "audit seluruh big.js" }];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 15,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.ok(!res.loopDetected);
+    assert.equal(events.some((e) => e.type === "loop_detected"), false);
+    const toolMsgs = messages.filter((m) => m.role === "tool");
+    assert.equal(toolMsgs.length, calls.length);
+    assert.equal(toolMsgs.some((m) => String(m.content).includes("[LOOP GUARD]")), false);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

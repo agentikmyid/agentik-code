@@ -17,6 +17,15 @@ export function ModalOverlay({ state, palette }) {
 
   if (state.modal === "models") {
     const activeModel = state.config?.model;
+    const modelList =
+      Array.isArray(state.availableModels) && state.availableModels.length > 0
+        ? state.availableModels
+        : VERIFIED_MODELS;
+    const subtitle = state.modelsSynced
+      ? "↑/↓ pilih · Enter aktifkan · Esc tutup · Sinkron sesuai paket API Key"
+      : state.modelsLoading
+        ? "↑/↓ pilih · Enter aktifkan · Esc tutup · Menyinkronkan model paket..."
+        : "↑/↓ pilih · Enter aktifkan · Esc tutup";
     return h(
       Box,
       {
@@ -30,10 +39,10 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.goldBright, bold: true }, "■ MODEL PICKER — Pilih Model AI Agentik"),
-      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · Enter aktifkan · Esc tutup"),
+      h(Text, { color: palette.muted, dimColor: true }, subtitle),
       h(Box, { flexDirection: "column", marginTop: 1 },
-        ...VERIFIED_MODELS.map((m, idx) => {
-          const isSel = idx === state.modalIdx % VERIFIED_MODELS.length;
+        ...modelList.map((m, idx) => {
+          const isSel = idx === state.modalIdx % modelList.length;
           const isCur = m.id === activeModel;
           return h(
             Text,
@@ -43,7 +52,7 @@ export function ModalOverlay({ state, palette }) {
               bold: isSel,
               inverse: isSel,
             },
-            `${isSel ? "▸ " : "  "}${m.id.padEnd(28)} ${m.context.padEnd(6)} ${clip(m.role, 36)}${isCur ? " [AKTIF]" : ""}`
+            `${isSel ? "▸ " : "  "}${m.id.padEnd(28)} ${String(m.context || "128K").padEnd(6)} ${clip(m.role, 36)}${isCur ? " [AKTIF]" : ""}`
           );
         })
       )

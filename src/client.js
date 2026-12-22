@@ -4,6 +4,8 @@
  * and tool-call delta accumulation.
  */
 
+import { VERIFIED_MODELS } from "./config.js";
+
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 export function formatApiError(status, errText = "") {
@@ -433,4 +435,89 @@ export async function parseSseStream(body, callbacks = null) {
     reasoning,
     usage,
   };
+}
+
+function formatContextBadge(contextLength) {
+  const num = Number(contextLength || 0);
+  if (!Number.isFinite(num) || num <= 0) return "128K";
+  if (num >= 1_000_000) return `${Math.round(num / 1_000_000)}M`;
+  if (num >= 1_000) return `${Math.round(num / 1_000)}K`;
+  return String(num);
+}
+
+export function mergeLiveModelsWithCatalog(liveItems, catalog = VERIFIED_MODELS) {
+  if (!Array.isArray(liveItems) || liveItems.length === 0) return [];
+  const liveById = new Map();
+  for (const raw of liveItems) {
+    const id = typeof raw === "string" ? raw.trim() : String(raw?.id || "").trim();
+    if (!id || liveById.has(id)) continue;
+    liveById.set(id, typeof raw === "object" && raw ? raw : { id });
+  }
+  if (liveById.size === 0) return [];
+
+  const ordered = [];
+  const seen = new Set();
+  for (const item of catalog) {
+    if (liveById.has(item.id)) {
+      const liveMeta = liveById.get(item.id);
+      ordered.push({
+        ...item,
+        context: liveMeta.context_length ? formatContextBadge(liveMeta.context_length) : item.context,
+      });
+      seen.add(item.id);
+    }
+  }
+  for (const [id, liveMeta] of liveById.entries()) {
+    if (seen.has(id)) continue;
+    ordered.push({
+      id,
+      alias: id,
+      label: id,
+      context: formatContextBadge(liveMeta.context_length),
+      role: String(liveMeta.description || "Model live sesuai paket aktif"),
+    });
+  }
+  return ordered;
+}
+
+export async function fetchAvailableModels({ baseUrl, apiKey, timeoutMs = 6000, signal } = {}) {
+  const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
+  const cleanKey = String(apiKey || "").trim();
+  if (!cleanBase || !cleanKey) {
+    return { ok: false, models: [...VERIFIED_MODELS], error: "API Key atau Base URL belum dikonfigurasi." };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || 6000));
+  const onParentAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(`${cleanBase}/models`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cleanKey}`,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, models: [...VERIFIED_MODELS], error: `HTTP ${res.status}` };
+    }
+    const json = await res.json();
+    const list = Array.isArray(json?.data) ? json.data : [];
+    const merged = mergeLiveModelsWithCatalog(list, VERIFIED_MODELS);
+    if (merged.length === 0) {
+      return { ok: false, models: [...VERIFIED_MODELS], error: "Daftar model kosong." };
+    }
+    return { ok: true, models: merged };
+  } catch (err) {
+    return { ok: false, models: [...VERIFIED_MODELS], error: err?.message || "Gagal mengambil daftar model." };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onParentAbort);
+  }
 }

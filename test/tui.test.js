@@ -1,5 +1,6 @@
-import { parseSseStream } from "../src/client.js";
+import { fetchAvailableModels, mergeLiveModelsWithCatalog, parseSseStream } from "../src/client.js";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import React from "react";
@@ -17,7 +18,15 @@ import {
 import { formatElapsed } from "../src/tui/constants.js";
 import { getInkIcons, getInkPalette, resolveIconMode, resolveThemeName, THEME_PRESETS } from "../src/tui/ink/theme.js";
 import { resolveRenderRows } from "../src/tui/ink/App.js";
-import { getToolVisualMeta } from "../src/tui/ink/Timeline.js";
+import {
+  extractSelectedTimelineText,
+  getToolVisualMeta,
+  hasTruncatedDiff,
+  normalizeSelectionRange,
+  resolveThinkingExpanded,
+  Timeline,
+  toggleTimelineClickTarget,
+} from "../src/tui/ink/Timeline.js";
 import { createInputParser } from "../src/tui/input.js";
 import {
   charWidth,
@@ -626,7 +635,7 @@ test("TUI renders animated thinking indicator while waiting and during active re
   assert.match(streamF3, /⠸ THINKING \(\d+s\)/);
   assert.doesNotMatch(streamF3, /Menganalisis kode▌/);
 
-  // 3. Settled state once turn finishes
+  // 3. Settled state once turn finishes (defaults to compact clickable dropdown preview)
   const doneFrame = stripAnsi(
     renderTuiFrame(
       { ...base, busy: false, statusText: "", timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 0 },
@@ -634,7 +643,8 @@ test("TUI renders animated thinking indicator while waiting and during active re
       24
     ).frame
   );
-  assert.match(doneFrame, /◈ THINKING/);
+  assert.match(doneFrame, /▸ THINKING \(1 baris · klik untuk buka\)/);
+  assert.match(doneFrame, /│ ⋯ Menganalisis kode/);
   assert.doesNotMatch(doneFrame, /▰▱▱▱▱/);
 });
 
@@ -1254,4 +1264,353 @@ test("resolveRenderRows keeps Windows frame 1 row below viewport to preserve Ink
   );
   assert.equal(rendered.frame.split("\n").length, 29);
 });
+
+test("fetchAvailableModels and Model Picker sync strictly to API key package models (no Bundle leak into Gemini)", async () => {
+  let seenAuth = "";
+  const server = createServer((req, res) => {
+    seenAuth = req.headers.authorization || "";
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (seenAuth.includes("bundle")) {
+      res.end(
+        JSON.stringify({
+          object: "list",
+          data: [
+            { id: "deepseek-v4.1-flash", context_length: 1048576 },
+            { id: "glm-5.3", context_length: 1048576 },
+          ],
+        })
+      );
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        object: "list",
+        data: [
+          { id: "gemini-4-hydrogen", context_length: 1048576 },
+          { id: "gemini-4-hydrogen-thinking", context_length: 1048576 },
+          { id: "gemini-4-neon", context_length: 1048576 },
+        ],
+      })
+    );
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    // 1. Builder key -> ONLY 3 Gemini models (zero DeepSeek/GLM)
+    const builderRes = await fetchAvailableModels({
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: "agtk_live_builder_mock",
+    });
+    assert.equal(builderRes.ok, true);
+    assert.equal(seenAuth, "Bearer agtk_live_builder_mock");
+    assert.deepEqual(
+      builderRes.models.map((m) => m.id),
+      ["gemini-4-hydrogen", "gemini-4-hydrogen-thinking", "gemini-4-neon"]
+    );
+
+    const pickerFrame = stripAnsi(
+      renderTuiFrame(
+        {
+          workspaceName: "demo",
+          gitBranch: "main",
+          workspaceFiles: [],
+          config: { model: "gemini-4-hydrogen", showThinking: true, verbose: false },
+          usageTotals: { prompt: 0, completion: 0, total: 0 },
+          timeline: [],
+          input: "",
+          cursor: 0,
+          scrollOffset: 0,
+          busy: false,
+          busyStartedAt: 0,
+          statusText: "",
+          spinnerFrame: 0,
+          modal: "models",
+          modalIdx: 0,
+          availableModels: builderRes.models,
+          modelsSynced: true,
+          slashIdx: 0,
+          pendingConfirm: null,
+          toast: "",
+        },
+        104,
+        26
+      ).frame
+    );
+    assert.match(pickerFrame, /Sinkron sesuai paket API Key/);
+    assert.match(pickerFrame, /gemini-4-neon/);
+    assert.doesNotMatch(pickerFrame, /deepseek-v4\.1-flash/);
+    assert.doesNotMatch(pickerFrame, /glm-5\.3/);
+
+    // 2. Bundle key -> ONLY DeepSeek/GLM models (zero Gemini)
+    const bundleRes = await fetchAvailableModels({
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: "agtk_live_bundle_mock",
+    });
+    assert.equal(bundleRes.ok, true);
+    assert.deepEqual(
+      bundleRes.models.map((m) => m.id),
+      ["deepseek-v4.1-flash", "glm-5.3"]
+    );
+
+    // 3. Unknown future server model is also preserved cleanly
+    const extra = mergeLiveModelsWithCatalog([{ id: "gemini-5-alpha", context_length: 2000000, description: "Next gen" }]);
+    assert.equal(extra[0].id, "gemini-5-alpha");
+    assert.equal(extra[0].context, "2M");
+  } finally {
+    server.close();
+  }
+});
+
+test("TUI supports clickable dropdown expand/collapse for edit_file diffs and THINKING blocks", () => {
+  const longOld = Array.from({ length: 8 }, (_, i) => `oldLine_${i + 1}`).join("\n");
+  const longNew = Array.from({ length: 8 }, (_, i) => `newLine_${i + 1}`).join("\n");
+  const editEntry = {
+    kind: "tool",
+    id: "edit-1",
+    name: "edit_file",
+    summary: "edit_file(src/app.js)",
+    status: "ok",
+    durationMs: 18,
+    args: { path: "src/app.js", target: longOld, replacement: longNew },
+  };
+  const assistantEntry = {
+    kind: "assistant",
+    reasoning: "Langkah 1: cek file\nLangkah 2: bandingkan diff\nLangkah 3: verifikasi test",
+    text: "Sudah diperbaiki.",
+  };
+  const state = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-neon", theme: "opencode", showThinking: true, verbose: false },
+    usageTotals: { prompt: 100, completion: 50, total: 150 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    timeline: [{ kind: "user", text: "ubah src/app.js" }, assistantEntry, editEntry],
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  assert.equal(hasTruncatedDiff(editEntry, false), true);
+  assert.equal(resolveThinkingExpanded(assistantEntry, { collapsed: false, isThinkingActive: false }), false);
+  assert.equal(resolveThinkingExpanded(assistantEntry, { collapsed: false, isThinkingActive: true }), true);
+
+  // 1. Default collapsed/compact state
+  const initial = renderTuiFrame(state, 100, 34);
+  const initialPlain = stripAnsi(initial.frame);
+  assert.match(initialPlain, /▸ THINKING \(3 baris · klik untuk buka\)/);
+  assert.doesNotMatch(initialPlain, /Langkah 1: cek file/);
+  assert.match(initialPlain, /edit_file\(src\/app\.js\).*▸/);
+  assert.match(initialPlain, /klik untuk lihat semua/);
+  assert.doesNotMatch(initialPlain, /newLine_8/);
+
+  const thinkTarget = initial.visibleClickTargets.find((t) => t?.kind === "thinking");
+  const diffTarget = initial.visibleClickTargets.find((t) => t?.kind === "diff");
+  assert.ok(thinkTarget, "visibleClickTargets should expose clickable thinking target");
+  assert.ok(diffTarget, "visibleClickTargets should expose clickable diff target");
+
+  // 2. Click thinking & diff -> both expand fully
+  assert.equal(toggleTimelineClickTarget(thinkTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(diffTarget, state), true);
+  const expanded = renderTuiFrame(state, 100, 46);
+  const expandedPlain = stripAnsi(expanded.frame);
+  assert.match(expandedPlain, /▾ THINKING \(3 baris · klik untuk tutup\)/);
+  assert.match(expandedPlain, /Langkah 1: cek file/);
+  assert.match(expandedPlain, /Langkah 3: verifikasi test/);
+  assert.match(expandedPlain, /edit_file\(src\/app\.js\).*▾/);
+  assert.match(expandedPlain, /newLine_8/);
+  assert.doesNotMatch(expandedPlain, /klik untuk lihat semua/);
+
+  // 3. Click again -> both collapse back to compact preview
+  assert.equal(toggleTimelineClickTarget(thinkTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(diffTarget, state), true);
+  const collapsedAgain = stripAnsi(renderTuiFrame(state, 100, 34).frame);
+  assert.match(collapsedAgain, /▸ THINKING \(3 baris · klik untuk buka\)/);
+  assert.match(collapsedAgain, /edit_file\(src\/app\.js\).*▸/);
+  assert.doesNotMatch(collapsedAgain, /newLine_8/);
+});
+
+test("Timeline drag-to-select normalizes ranges, extracts clean text, and isolates selection from Sidebar", () => {
+  // Forward & reverse normalization
+  assert.deepEqual(
+    normalizeSelectionRange({ anchorRow: 3, anchorCol: 10, focusRow: 1, focusCol: 4 }),
+    { startRow: 1, startCol: 4, endRow: 3, endCol: 10 }
+  );
+  assert.deepEqual(
+    normalizeSelectionRange({ anchorRow: 2, anchorCol: 8, focusRow: 2, focusCol: 2 }),
+    { startRow: 2, startCol: 2, endRow: 2, endCol: 8 }
+  );
+
+  const plainLines = [
+    "  Analisis alur mouse click dan scroll",
+    "  di src/tui/ink/App.js dan Timeline.js   ",
+    "  saat terminal di-resize.",
+  ];
+  assert.equal(
+    extractSelectedTimelineText(plainLines, { anchorRow: 0, anchorCol: 2, focusRow: 0, focusCol: 9 }),
+    "Analisis"
+  );
+  assert.equal(
+    extractSelectedTimelineText(plainLines, { anchorRow: 0, anchorCol: 11, focusRow: 2, focusCol: 14 }),
+    "alur mouse click dan scroll\n  di src/tui/ink/App.js dan Timeline.js\n  saat terminal"
+  );
+  // Reverse drag produces identical extracted text
+  assert.equal(
+    extractSelectedTimelineText(plainLines, { anchorRow: 2, anchorCol: 14, focusRow: 0, focusCol: 11 }),
+    "alur mouse click dan scroll\n  di src/tui/ink/App.js dan Timeline.js\n  saat terminal"
+  );
+
+  // Rendering with an active selection alongside open Sidebar succeeds cleanly
+  const rendered = renderTuiFrame(
+    {
+      workspaceName: "agentik-code",
+      gitBranch: "main",
+      workspaceFiles: ["AGENTS.md"],
+      gitChangedFiles: [],
+      sidebarOpen: true,
+      config: { model: "gemini-4-neon", theme: "opencode", showThinking: true, verbose: false },
+      usageTotals: { prompt: 10, completion: 10, total: 20 },
+      input: "",
+      cursor: 0,
+      scrollOffset: 0,
+      hasUnreadBelow: false,
+      busy: false,
+      busyStartedAt: 0,
+      statusText: "",
+      spinnerFrame: 0,
+      timeline: [
+        { kind: "user", text: "uji seleksi teks" },
+        { kind: "assistant", text: "Baris pertama di timeline\nBaris kedua di timeline" },
+      ],
+      selection: { anchorRow: 0, anchorCol: 0, focusRow: 2, focusCol: 12 },
+      modal: null,
+      modalIdx: 0,
+      slashIdx: 0,
+      pendingConfirm: null,
+      toast: "",
+    },
+    120,
+    28
+  );
+  const plainFrame = stripAnsi(rendered.frame);
+  assert.match(plainFrame, /Baris pertama di timeline/);
+  assert.match(plainFrame, /WORKSPACE/);
+});
+
+test("TUI supports clickable dropdown expand/collapse for run_command, search_files, and list_dir outputs", () => {
+  const longRunOut = Array.from({ length: 10 }, (_, i) => `run_line_${i + 1}`).join("\n");
+  const longSearchOut = Array.from({ length: 9 }, (_, i) => `src/file_${i + 1}.js:10: match`).join("\n");
+  const longDirOut = Array.from({ length: 8 }, (_, i) => `dir_item_${i + 1}/`).join("\n");
+  const runEntry = {
+    kind: "tool",
+    id: "run-1",
+    name: "run_command",
+    summary: "run_command(npm test)",
+    status: "ok",
+    durationMs: 120,
+    preview: longRunOut.split("\n").slice(0, 5).join("\n"),
+    fullPreview: longRunOut,
+  };
+  const searchEntry = {
+    kind: "tool",
+    id: "search-1",
+    name: "search_files",
+    summary: "search_files(Timeline)",
+    status: "ok",
+    durationMs: 14,
+    preview: longSearchOut.split("\n").slice(0, 5).join("\n"),
+    fullPreview: longSearchOut,
+  };
+  const dirEntry = {
+    kind: "tool",
+    id: "dir-1",
+    name: "list_dir",
+    summary: "list_dir(.)",
+    status: "ok",
+    durationMs: 6,
+    preview: longDirOut.split("\n").slice(0, 5).join("\n"),
+    fullPreview: longDirOut,
+  };
+  const state = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-neon", theme: "opencode", showThinking: true, verbose: true },
+    usageTotals: { prompt: 10, completion: 10, total: 20 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    timeline: [{ kind: "user", text: "cek test, cari & dir" }, runEntry, searchEntry, dirEntry],
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  // 1. Default compact dropdown state (even with verbose=true)
+  const initial = renderTuiFrame(state, 100, 42);
+  const initialPlain = stripAnsi(initial.frame);
+  assert.match(initialPlain, /run_command\(npm test\).*▸/);
+  assert.match(initialPlain, /search_files\(Timeline\).*▸/);
+  assert.match(initialPlain, /list_dir\(\.\).*▸/);
+  assert.match(initialPlain, /5 baris lainnya — klik untuk lihat semua/);
+  assert.match(initialPlain, /4 baris lainnya — klik untuk lihat semua/);
+  assert.match(initialPlain, /3 baris lainnya — klik untuk lihat semua/);
+  assert.doesNotMatch(initialPlain, /run_line_10/);
+  assert.doesNotMatch(initialPlain, /src\/file_9\.js/);
+  assert.doesNotMatch(initialPlain, /dir_item_8\//);
+
+  const runTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "run-1");
+  const searchTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "search-1");
+  const dirTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "dir-1");
+  assert.ok(runTarget, "run_command should expose clickable output target");
+  assert.ok(searchTarget, "search_files should expose clickable output target");
+  assert.ok(dirTarget, "list_dir should expose clickable output target");
+
+  // 2. Click all three -> expand full output
+  assert.equal(toggleTimelineClickTarget(runTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(searchTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(dirTarget, state), true);
+  const expandedPlain = stripAnsi(renderTuiFrame(state, 100, 58).frame);
+  assert.match(expandedPlain, /run_command\(npm test\).*▾/);
+  assert.match(expandedPlain, /search_files\(Timeline\).*▾/);
+  assert.match(expandedPlain, /list_dir\(\.\).*▾/);
+  assert.match(expandedPlain, /run_line_10/);
+  assert.match(expandedPlain, /src\/file_9\.js/);
+  assert.match(expandedPlain, /dir_item_8\//);
+  assert.doesNotMatch(expandedPlain, /klik untuk lihat semua/);
+
+  // 3. Click again -> collapse back to compact preview
+  assert.equal(toggleTimelineClickTarget(runTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(searchTarget, state), true);
+  assert.equal(toggleTimelineClickTarget(dirTarget, state), true);
+  const collapsedAgain = stripAnsi(renderTuiFrame(state, 100, 42).frame);
+  assert.match(collapsedAgain, /run_command\(npm test\).*▸/);
+  assert.match(collapsedAgain, /search_files\(Timeline\).*▸/);
+  assert.match(collapsedAgain, /list_dir\(\.\).*▸/);
+  assert.doesNotMatch(collapsedAgain, /run_line_10/);
+  assert.doesNotMatch(collapsedAgain, /src\/file_9\.js/);
+  assert.doesNotMatch(collapsedAgain, /dir_item_8\//);
+});
+
 

@@ -9,7 +9,7 @@ import {
   getThinkingPhaseInfo,
   SPINNER_FRAMES,
 } from "../constants.js";
-import { renderMarkdownLines, wrapPlainText } from "../text.js";
+import { charWidth, renderMarkdownLines, stripAnsi, wrapPlainText } from "../text.js";
 import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
@@ -49,6 +49,93 @@ export function computeDiffStats(entry) {
     return { added, removed: 0, badge: added > 0 ? `[+${added}]` : "" };
   }
   return { added: 0, removed: 0, badge: "" };
+}
+
+export function hasTruncatedDiff(entry, isConfirm = false) {
+  const args = entry?.args || {};
+  if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
+    const limit = isConfirm ? 6 : 4;
+    const oldCount = String(args.target || "").split(/\r?\n/).length;
+    const newCount = String(args.replacement || "").split(/\r?\n/).length;
+    return oldCount > limit || newCount > limit;
+  }
+  if (entry?.name === "write_file" && args.content !== undefined) {
+    const limit = isConfirm ? 8 : 6;
+    const count = String(args.content || "").split(/\r?\n/).length;
+    return count > limit;
+  }
+  return false;
+}
+
+export function isExpandableOutputTool(name) {
+  return name === "run_command" || name === "search_files" || name === "list_dir";
+}
+
+export const COMPACT_OUTPUT_LIMIT = 5;
+
+export function hasTruncatedToolOutput(entry) {
+  if (!isExpandableOutputTool(entry?.name)) return false;
+  const output = entry.fullPreview || entry.preview || "";
+  if (!output) return false;
+  return String(output).split(/\r?\n/).length > COMPACT_OUTPUT_LIMIT;
+}
+
+export function resolveThinkingExpanded(entry, { collapsed = false, isThinkingActive = false } = {}) {
+  if (typeof entry?.thinkingExpanded === "boolean") {
+    return entry.thinkingExpanded;
+  }
+  if (collapsed) return false;
+  return Boolean(isThinkingActive);
+}
+
+export function toggleTimelineClickTarget(target, state) {
+  if (!target || !target.entry || !state) return false;
+  const entry = target.entry;
+  if (target.kind === "thinking") {
+    const isExpanded = resolveThinkingExpanded(entry, {
+      collapsed: Boolean(state.collapsedBlocks),
+      isThinkingActive: Boolean(target.isThinkingActive),
+    });
+    entry.thinkingExpanded = !isExpanded;
+    return true;
+  }
+  if (target.kind === "diff") {
+    const isConfirm = Boolean(state.pendingConfirm && state.pendingConfirm.toolId === entry.id);
+    if (isConfirm) {
+      const next = !state.pendingConfirm.showFullDiff;
+      state.pendingConfirm.showFullDiff = next;
+      entry.showFullDiff = next;
+      entry.diffHidden = false;
+      return true;
+    }
+    if (state.collapsedBlocks && !entry.showFullDiff) {
+      entry.showFullDiff = true;
+      entry.diffHidden = false;
+      return true;
+    }
+    if (hasTruncatedDiff(entry, false)) {
+      entry.showFullDiff = !entry.showFullDiff;
+      entry.diffHidden = false;
+      return true;
+    }
+    entry.diffHidden = !entry.diffHidden;
+    return true;
+  }
+  if (target.kind === "output") {
+    if (state.collapsedBlocks && !entry.showFullOutput) {
+      entry.showFullOutput = true;
+      entry.outputHidden = false;
+      return true;
+    }
+    if (hasTruncatedToolOutput(entry, Boolean(state.config?.verbose))) {
+      entry.showFullOutput = !entry.showFullOutput;
+      entry.outputHidden = false;
+      return true;
+    }
+    entry.outputHidden = !entry.outputHidden;
+    return true;
+  }
+  return false;
 }
 
 function colorizeDiffBadgeSegments(text, baseTone, bold = false, dimColor = false) {
@@ -122,7 +209,7 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
       }
     }
     if (oldLines.length > oldShown.length) {
-      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
+      const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
       lines.push({
         text: `  │ … (${oldLines.length - oldShown.length} baris lama lainnya${hint})`,
         tone: "muted",
@@ -139,7 +226,7 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
       }
     }
     if (newLines.length > newShown.length) {
-      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
+      const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
       lines.push({
         text: `  │ … (${newLines.length - newShown.length} baris baru lainnya${hint})`,
         tone: "muted",
@@ -165,12 +252,17 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
       }
     }
     if (contentLines.length > shown.length) {
-      const hint = isConfirm ? " — tekan [D] untuk diff penuh" : "";
+      const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
       lines.push({
         text: `  │ … (${contentLines.length - shown.length} baris lainnya${hint})`,
         tone: "muted",
         dimColor: true,
       });
+    }
+  }
+  if (opts.clickTarget) {
+    for (let i = 0; i < lines.length; i++) {
+      lines[i].clickTarget = opts.clickTarget;
     }
   }
   return lines;
@@ -204,12 +296,16 @@ function getEntryCacheKey(entry, ctx) {
     const tLen = entry.text ? entry.text.length : 0;
     const rLen = entry.reasoning ? entry.reasoning.length : 0;
     const hasTel = entry.telemetry ? 1 : 0;
+    const thinkExp = typeof entry.thinkingExpanded === "boolean" ? (entry.thinkingExpanded ? 1 : 0) : 2;
     const animKey = isStreaming ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}|${ctx.currentStep}` : "";
-    return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
+    return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${thinkExp}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
   }
   if (entry.kind === "tool") {
     const showFullDiff =
       Boolean(entry.showFullDiff) || (ctx.pendingId && entry.id === ctx.pendingId && ctx.pendingFullDiff);
+    const diffHidden = Boolean(entry.diffHidden);
+    const showFullOutput = Boolean(entry.showFullOutput);
+    const outputHidden = Boolean(entry.outputHidden);
     const runSec = entry.status === "running" && entry.startedAt
       ? Math.max(0, Math.floor((ctx.now - entry.startedAt) / 1000))
       : "";
@@ -225,7 +321,7 @@ function getEntryCacheKey(entry, ctx) {
         : "done";
     const pLen = entry.preview ? entry.preview.length : 0;
     const fpLen = entry.fullPreview ? entry.fullPreview.length : 0;
-    return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${spinKey}|${revealKey}|${pLen}|${fpLen}`;
+    return `t|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${entry.status || ""}|${entry.durationMs ?? ""}|${showFullDiff ? 1 : 0}|${diffHidden ? 1 : 0}|${showFullOutput ? 1 : 0}|${outputHidden ? 1 : 0}|${spinKey}|${revealKey}|${pLen}|${fpLen}`;
   }
   if (entry.kind === "system") {
     return `s|${ctx.width}|${entry.level || ""}|${String(entry.text || "").length}`;
@@ -356,14 +452,17 @@ export function buildTimelineLines(state, contentWidth) {
 
       if (entry.reasoning && showThinking) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
-        if (collapsed) {
+        const isThinkingExpanded = resolveThinkingExpanded(entry, { collapsed, isThinkingActive });
+        const thinkClickTarget = { kind: "thinking", entry, isThinkingActive };
+        if (!isThinkingExpanded) {
           if (isThinkingActive) {
             lines.push({
               prefix: `  ${anim.spinner} `,
               prefixTone: "cyan",
-              text: `THINKING (${rLines.length} baris · ${elapsedSec}s · /collapse untuk buka)`,
+              text: `THINKING (${rLines.length} baris · ${elapsedSec}s · klik untuk buka)`,
               tone: "indigo",
               bold: true,
+              clickTarget: thinkClickTarget,
             });
             const latestThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
             if (latestThought) {
@@ -371,26 +470,49 @@ export function buildTimelineLines(state, contentWidth) {
                 text: `  │ ⋯ ${latestThought}${anim.cursor}`,
                 tone: "muted",
                 dimColor: true,
+                clickTarget: thinkClickTarget,
               });
             }
-          } else {
+          } else if (collapsed) {
             lines.push({
-              text: `  ▸ THINKING (${rLines.length} baris diringkas · /collapse untuk buka)`,
+              text: `  ▸ THINKING (${rLines.length} baris diringkas · klik / /collapse untuk buka)`,
               tone: "indigo",
               dimColor: true,
+              clickTarget: thinkClickTarget,
             });
+          } else {
+            lines.push({
+              text: `  ▸ THINKING (${rLines.length} baris · klik untuk buka)`,
+              tone: "indigo",
+              clickTarget: thinkClickTarget,
+            });
+            const previewThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
+            if (previewThought) {
+              lines.push({
+                text: `  │ ⋯ ${previewThought}`,
+                tone: "muted",
+                dimColor: true,
+                clickTarget: thinkClickTarget,
+              });
+            }
           }
         } else {
           if (isThinkingActive) {
             lines.push({
               prefix: `  ${anim.spinner} `,
               prefixTone: "cyan",
-              text: `THINKING (${elapsedSec}s)`,
+              text: `THINKING (${elapsedSec}s) ▾`,
               tone: "indigo",
               bold: true,
+              clickTarget: thinkClickTarget,
             });
           } else {
-            lines.push({ text: "  ◈ THINKING", tone: "indigo", bold: true });
+            lines.push({
+              text: `  ▾ THINKING (${rLines.length} baris · klik untuk tutup)`,
+              tone: "indigo",
+              bold: true,
+              clickTarget: thinkClickTarget,
+            });
           }
           const wrappedReasoning = [];
           for (const rl of rLines) {
@@ -400,7 +522,12 @@ export function buildTimelineLines(state, contentWidth) {
           }
           for (let rIdx = 0; rIdx < wrappedReasoning.length; rIdx++) {
             const suffix = isThinkingActive && rIdx === wrappedReasoning.length - 1 ? anim.cursor : "";
-            lines.push({ text: `  │ ${wrappedReasoning[rIdx]}${suffix}`, tone: "muted", dimColor: true });
+            lines.push({
+              text: `  │ ${wrappedReasoning[rIdx]}${suffix}`,
+              tone: "muted",
+              dimColor: true,
+              clickTarget: thinkClickTarget,
+            });
           }
         }
       } else if (isThinkingActive) {
@@ -481,22 +608,55 @@ export function buildTimelineLines(state, contentWidth) {
       const maxLabelLen = verbose ? 200 : 140;
       const label = rawLabel.length > maxLabelLen ? `${rawLabel.slice(0, maxLabelLen - 1)}…` : rawLabel;
       const isCompleted = entry.status === "ok" || entry.status === "declined" || entry.status === "aborted";
+      const showFullDiff =
+        Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
+      const diffClickTarget =
+        isFileEdit && (entry.status === "ok" || entry.status === "confirm") ? { kind: "diff", entry } : undefined;
+      const isOutputDropdown =
+        isExpandableOutputTool(entry.name) &&
+        (entry.status === "ok" || entry.status === "error") &&
+        Boolean(entry.fullPreview || entry.preview);
+      const showFullOutput = Boolean(entry.showFullOutput);
+      const outputHidden = Boolean(entry.outputHidden) && !showFullOutput;
+      const outputClickTarget = isOutputDropdown ? { kind: "output", entry } : undefined;
+      const toolClickTarget = diffClickTarget || outputClickTarget;
+      const isGloballyCollapsed =
+        collapsed && isCompleted && !(isFileEdit && showFullDiff) && !(isOutputDropdown && showFullOutput);
 
-      if (collapsed && isCompleted) {
+      if (isGloballyCollapsed) {
         const badgeSuffix = diffStats.badge ? ` ${diffStats.badge}` : "";
-        for (const w of wrapPlainText(`${icon} ${label}${badgeSuffix}${dur} · ringkas`, width)) {
+        const collapsedLabel = toolClickTarget
+          ? `${icon} ▸ ${label}${badgeSuffix}${dur} · klik untuk buka`
+          : `${icon} ${label}${badgeSuffix}${dur} · ringkas`;
+        for (const w of wrapPlainText(collapsedLabel, width)) {
           const segments = diffStats.badge ? colorizeDiffBadgeSegments(w, tone, false, true) : null;
           lines.push({
             text: w,
             tone,
             dimColor: true,
             ...(segments ? { segments } : {}),
+            ...(toolClickTarget ? { clickTarget: toolClickTarget } : {}),
           });
         }
       } else {
         const badgeSuffix = diffStats.badge ? ` ${diffStats.badge}` : "";
         const revealTag = isRevealingDiff ? " · menerapkan patch..." : "";
-        const headerText = `${toolMeta.glyph} ${label}${badgeSuffix}${dur}${revealTag}`;
+        const truncated = isFileEdit && hasTruncatedDiff(entry, entry.status === "confirm");
+        const diffHidden = Boolean(entry.diffHidden) && !showFullDiff && entry.status !== "confirm";
+        const isDiffExpanded = isFileEdit && !diffHidden && (showFullDiff || !truncated);
+        const isOutputExpanded =
+          isOutputDropdown && !outputHidden && (showFullOutput || !hasTruncatedToolOutput(entry));
+        const dropdownArrow =
+          diffClickTarget && !isRevealingDiff
+            ? isDiffExpanded
+              ? " ▾"
+              : " ▸"
+            : outputClickTarget
+              ? isOutputExpanded
+                ? " ▾"
+                : " ▸"
+              : "";
+        const headerText = `${toolMeta.glyph} ${label}${badgeSuffix}${dur}${revealTag}${dropdownArrow}`;
         const wrappedHeader = wrapPlainText(headerText, Math.max(20, width - 2));
         for (let hi = 0; hi < wrappedHeader.length; hi++) {
           const lineText = hi === 0 ? wrappedHeader[hi] : `  ${wrappedHeader[hi]}`;
@@ -509,6 +669,7 @@ export function buildTimelineLines(state, contentWidth) {
               tone,
               bold: true,
               ...(segments ? { segments } : {}),
+              ...(toolClickTarget ? { clickTarget: toolClickTarget } : {}),
             });
           } else {
             lines.push({
@@ -516,18 +677,18 @@ export function buildTimelineLines(state, contentWidth) {
               tone,
               bold: true,
               ...(segments ? { segments } : {}),
+              ...(toolClickTarget ? { clickTarget: toolClickTarget } : {}),
             });
           }
         }
 
-        const showFullDiff =
-          Boolean(entry.showFullDiff) || (pendingId && entry.id === pendingId && pendingFullDiff);
         const shouldRenderDiff =
-          isFileEdit && (entry.status === "confirm" || showFullDiff || entry.status === "ok");
+          isFileEdit && !diffHidden && (entry.status === "confirm" || showFullDiff || entry.status === "ok");
         let renderedDiffCount = 0;
         if (shouldRenderDiff) {
           const allDiffLines = buildDiffLines(entry, showFullDiff, width, {
             compact: entry.status === "ok" && !showFullDiff,
+            clickTarget: diffClickTarget,
           });
           renderedDiffCount = allDiffLines.length;
           if (isRevealingDiff && allDiffLines.length > 0) {
@@ -590,6 +751,35 @@ export function buildTimelineLines(state, contentWidth) {
               tone: "muted",
               dimColor: true,
             });
+          }
+        } else if (isOutputDropdown) {
+          if (!outputHidden) {
+            const output = entry.fullPreview || entry.preview;
+            const rawOutLines = String(output).split(/\r?\n/);
+            const allOutLines = showFullOutput ? rawOutLines : rawOutLines.slice(0, COMPACT_OUTPUT_LIMIT);
+            const hiddenOut = Math.max(0, rawOutLines.length - allOutLines.length);
+            const wrappedOut = [];
+            for (const ol of allOutLines) {
+              for (const w of wrapPlainText(ol, width - 4)) {
+                wrappedOut.push(w);
+              }
+            }
+            for (let oi = 0; oi < wrappedOut.length; oi++) {
+              lines.push({
+                text: `  │ ${wrappedOut[oi]}`,
+                tone: "muted",
+                dimColor: true,
+                clickTarget: outputClickTarget,
+              });
+            }
+            if (hiddenOut > 0) {
+              lines.push({
+                text: `  │ … (${hiddenOut} baris lainnya — klik untuk lihat semua)`,
+                tone: "muted",
+                dimColor: true,
+                clickTarget: outputClickTarget,
+              });
+            }
           }
         } else {
           const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
@@ -974,6 +1164,117 @@ function renderTimelineLineAnsi(line, palette) {
   return ansi;
 }
 
+export function normalizeSelectionRange(selection) {
+  if (!selection) return null;
+  const { anchorRow, anchorCol, focusRow, focusCol } = selection;
+  if (
+    !Number.isFinite(anchorRow) ||
+    !Number.isFinite(anchorCol) ||
+    !Number.isFinite(focusRow) ||
+    !Number.isFinite(focusCol)
+  ) {
+    return null;
+  }
+  if (anchorRow < focusRow || (anchorRow === focusRow && anchorCol <= focusCol)) {
+    return { startRow: anchorRow, startCol: anchorCol, endRow: focusRow, endCol: focusCol };
+  }
+  return { startRow: focusRow, startCol: focusCol, endRow: anchorRow, endCol: anchorCol };
+}
+
+export function getTimelineLinePlainText(line) {
+  if (!line) return "";
+  const prefix = line.prefix ? stripAnsi(String(line.prefix)) : "";
+  if (Array.isArray(line.segments) && line.segments.length > 0) {
+    return prefix + line.segments.map((s) => stripAnsi(String(s.text || ""))).join("");
+  }
+  return prefix + stripAnsi(String(line.text || ""));
+}
+
+function sliceByVisualCols(text, startCol, endCol) {
+  const str = String(text || "");
+  let col = 0;
+  let out = "";
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    i += ch.length;
+    const w = charWidth(ch);
+    if (col >= startCol && (endCol === Infinity || col <= endCol)) {
+      out += ch;
+    }
+    col += w;
+  }
+  return out;
+}
+
+export function extractSelectedTimelineText(plainLines, selection) {
+  const range = normalizeSelectionRange(selection);
+  if (!range || !Array.isArray(plainLines) || plainLines.length === 0) return "";
+  const r0 = Math.max(0, Math.min(plainLines.length - 1, range.startRow));
+  const r1 = Math.max(0, Math.min(plainLines.length - 1, range.endRow));
+  const out = [];
+  for (let r = r0; r <= r1; r++) {
+    const lineText = String(plainLines[r] || "");
+    let part;
+    if (r0 === r1) {
+      part = sliceByVisualCols(lineText, range.startCol, range.endCol);
+    } else if (r === r0) {
+      part = sliceByVisualCols(lineText, range.startCol, Infinity);
+    } else if (r === r1) {
+      part = sliceByVisualCols(lineText, 0, range.endCol);
+    } else {
+      part = lineText;
+    }
+    out.push(part.replace(/\s+$/, ""));
+  }
+  return out.join("\n");
+}
+
+function applySelectionHighlightAnsi(ansiStr, startCol, endCol, palette) {
+  const str = String(ansiStr || "");
+  const mode = palette?.mode || "truecolor";
+  const selOpen =
+    mode === "truecolor"
+      ? `\x1b[0m${bgColorToAnsi(palette?.indigo || "#6366F1")}${colorToAnsi(palette?.text || "#F8FAFC")}`
+      : "\x1b[7m";
+  let out = "";
+  let activeSgr = "";
+  let col = 0;
+  let inSel = false;
+
+  for (let i = 0; i < str.length; ) {
+    if (str[i] === "\x1b" && str[i + 1] === "[") {
+      let j = i + 2;
+      while (j < str.length && !/[A-Za-z]/.test(str[j])) j++;
+      const seq = str.slice(i, Math.min(j + 1, str.length));
+      i = Math.min(j + 1, str.length);
+      if (seq.endsWith("m")) {
+        activeSgr = seq === "\x1b[0m" || seq === "\x1b[m" ? "" : activeSgr + seq;
+      }
+      if (!inSel) out += seq;
+      continue;
+    }
+    const cp = str.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    i += ch.length;
+    const w = charWidth(ch);
+    const shouldSel = col >= startCol && (endCol === Infinity || col <= endCol);
+    if (shouldSel && !inSel) {
+      out += selOpen;
+      inSel = true;
+    } else if (!shouldSel && inSel) {
+      out += "\x1b[0m" + activeSgr;
+      inSel = false;
+    }
+    out += ch;
+    col += w;
+  }
+  if (inSel) {
+    out += "\x1b[0m";
+  }
+  return out;
+}
+
 export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
   // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
@@ -986,11 +1287,19 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
   const maxScroll = Math.max(0, lines.length - effectiveHeight);
   const clampedOffset = Math.min(Math.max(0, state.scrollOffset || 0), maxScroll);
 
-  if (typeof onLayout === "function") {
-    onLayout({ entryLineOffsets, totalContentLines: lines.length, viewportHeight: effectiveHeight, maxScroll });
-  }
-
   if (isEmpty) {
+    if (typeof onLayout === "function") {
+      onLayout({
+        entryLineOffsets,
+        totalContentLines: 0,
+        viewportHeight: effectiveHeight,
+        displayHeight: effectiveHeight,
+        maxScroll: 0,
+        startIdx: 0,
+        visibleClickTargets: [],
+        getPlainLines: () => [],
+      });
+    }
     return h(WelcomeScreen, { state, palette });
   }
 
@@ -1001,8 +1310,32 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
   const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
 
+  if (typeof onLayout === "function") {
+    onLayout({
+      entryLineOffsets,
+      totalContentLines: lines.length,
+      viewportHeight: effectiveHeight,
+      displayHeight,
+      maxScroll,
+      startIdx,
+      visibleClickTargets: visible.map((l) => l?.clickTarget || null),
+      getPlainLines: () => lines.map(getTimelineLinePlainText),
+    });
+  }
+
   // Pre-render visible lines into a single ANSI text block to avoid 30-60 Yoga <Text> nodes per frame
-  const timelineText = visible.map((line) => renderTimelineLineAnsi(line, palette)).join("\n");
+  const selRange = normalizeSelectionRange(state.selection);
+  const timelineText = visible
+    .map((line, idx) => {
+      const baseAnsi = renderTimelineLineAnsi(line, palette);
+      if (!selRange) return baseAnsi;
+      const absRow = startIdx + idx;
+      if (absRow < selRange.startRow || absRow > selRange.endRow) return baseAnsi;
+      const sc = absRow === selRange.startRow ? selRange.startCol : 0;
+      const ec = absRow === selRange.endRow ? selRange.endCol : Infinity;
+      return applySelectionHighlightAnsi(baseAnsi, sc, ec, palette);
+    })
+    .join("\n");
 
   // Vertical scrollbar thumb calculation when content overflows viewport
   let scrollbarText = null;

@@ -3,6 +3,7 @@ import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
 import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
+import { fetchAvailableModels } from "../../client.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import { initAgentsMd } from "../../init.js";
 import {
@@ -50,7 +51,7 @@ import {
   resolveThemeName,
   THEME_PRESETS,
 } from "./theme.js";
-import { DIFF_REVEAL_DURATION_MS, Timeline } from "./Timeline.js";
+import { DIFF_REVEAL_DURATION_MS, extractSelectedTimelineText, Timeline, toggleTimelineClickTarget } from "./Timeline.js";
 
 const h = React.createElement;
 
@@ -238,8 +239,18 @@ export function AgentikTuiApp({
   const lastBumpAtRef = useRef(0);
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
-  const layoutRef = useRef({ entryLineOffsets: new Map(), totalContentLines: 0, viewportHeight: 1, maxScroll: 0 });
+  const layoutRef = useRef({
+    entryLineOffsets: new Map(),
+    totalContentLines: 0,
+    viewportHeight: 1,
+    displayHeight: 1,
+    maxScroll: 0,
+    startIdx: 0,
+    visibleClickTargets: [],
+    getPlainLines: () => [],
+  });
   const draggingScrollbarRef = useRef(false);
+  const selectionDragRef = useRef(null);
 
   // Mutable state ref + tick counter for fast batched Ink re-renders
   const stateRef = useRef(null);
@@ -283,6 +294,9 @@ export function AgentikTuiApp({
       statusText: "",
       spinnerFrame: 0,
       modal: null,
+      availableModels: [...VERIFIED_MODELS],
+      modelsSynced: false,
+      modelsLoading: false,
       modalIdx: Math.max(
         VERIFIED_MODELS.findIndex((m) => m.id === config.model),
         0
@@ -304,7 +318,7 @@ export function AgentikTuiApp({
     };
   }
 
-  const STREAM_BUMP_INTERVAL_MS = 140;
+  const STREAM_BUMP_INTERVAL_MS = 240;
   const [, setTick] = useState(0);
   const bump = useCallback(() => {
     if (streamBumpTimerRef.current) {
@@ -365,7 +379,7 @@ export function AgentikTuiApp({
     [exit, onExitCode]
   );
 
-  // Low-CPU spinner ticker: 420ms (~2.4 FPS) during normal busy wait, 140ms during brief 420ms diff reveal
+  // Low-CPU spinner ticker: 600ms (~1.7 FPS) during normal busy wait, 200ms during brief 420ms diff reveal
   useEffect(() => {
     let tick = 0;
     const timer = setInterval(() => {
@@ -379,13 +393,47 @@ export function AgentikTuiApp({
       // Skip redundant render if streaming already refreshed recently
       if (!revealing && Date.now() - lastBumpAtRef.current < STREAM_BUMP_INTERVAL_MS) return;
       bump();
-    }, 140);
+    }, 200);
     timer.unref?.();
     return () => clearInterval(timer);
   }, [bump]);
 
-  // Background npm update check
+  const getPickerModels = useCallback(() => {
+    const list = stateRef.current?.availableModels;
+    return Array.isArray(list) && list.length > 0 ? list : VERIFIED_MODELS;
+  }, []);
+
+  const syncAvailableModels = useCallback(() => {
+    const st = stateRef.current;
+    if (!st || cleanedUpRef.current || st.modelsLoading) return;
+    if (!config?.baseUrl || !config?.apiKey) return;
+    st.modelsLoading = true;
+    if (st.modal === "models") bump();
+    fetchAvailableModels({ baseUrl: config.baseUrl, apiKey: config.apiKey, timeoutMs: 5000 })
+      .then((res) => {
+        if (cleanedUpRef.current) return;
+        st.modelsLoading = false;
+        if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
+          st.availableModels = res.models;
+          st.modelsSynced = true;
+          if (st.modal === "models") {
+            st.modalIdx = Math.max(res.models.findIndex((m) => m.id === config.model), 0);
+          }
+          bump();
+        } else if (st.modal === "models") {
+          bump();
+        }
+      })
+      .catch(() => {
+        if (cleanedUpRef.current) return;
+        st.modelsLoading = false;
+        if (st.modal === "models") bump();
+      });
+  }, [bump, config]);
+
+  // Background npm update check & live /models sync sesuai paket API key
   useEffect(() => {
+    syncAvailableModels();
     checkForUpdates()
       .then((info) => {
         if (cleanedUpRef.current || !info) return;
@@ -457,10 +505,20 @@ export function AgentikTuiApp({
   const toggleCollapsedBlocks = useCallback(() => {
     const st = stateRef.current;
     st.collapsedBlocks = !st.collapsedBlocks;
+    if (Array.isArray(st.timeline)) {
+      for (const entry of st.timeline) {
+        if (!entry || typeof entry !== "object") continue;
+        delete entry.thinkingExpanded;
+        delete entry.showFullDiff;
+        delete entry.diffHidden;
+        delete entry.showFullOutput;
+        delete entry.outputHidden;
+      }
+    }
     showToast(
       st.collapsedBlocks
-        ? "Blok thinking & tool diringkas (/collapse untuk buka)"
-        : "Blok thinking & tool ditampilkan penuh",
+        ? "Blok thinking & tool diringkas (klik item atau /collapse untuk buka)"
+        : "Blok thinking & tool kembali ke tampilan standar",
       2600
     );
   }, [showToast]);
@@ -594,16 +652,21 @@ export function AgentikTuiApp({
           st.modal = "help";
           bump();
           return;
-        case "/models":
+        case "/models": {
+          const list = getPickerModels();
           st.modal = "models";
-          st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+          st.modalIdx = Math.max(list.findIndex((m) => m.id === config.model), 0);
           bump();
+          if (!st.modelsSynced) syncAvailableModels();
           return;
+        }
         case "/model":
           if (!arg) {
+            const list = getPickerModels();
             st.modal = "models";
-            st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+            st.modalIdx = Math.max(list.findIndex((m) => m.id === config.model), 0);
             bump();
+            if (!st.modelsSynced) syncAvailableModels();
           } else {
             config.model = resolveModelAlias(arg);
             try {
@@ -1133,12 +1196,16 @@ export function AgentikTuiApp({
                   st.streamingTools.push(targetTool);
                 }
                 const tName = ev.name || targetTool.name || "tool";
-                if (!targetTool.cachedPath && ev.argumentsSoFar) {
-                  const parsedPath = extractPartialJsonString(ev.argumentsSoFar, "path");
-                  if (parsedPath?.complete && parsedPath.value) {
-                    targetTool.cachedPath = parsedPath.value;
-                  } else if (parsedPath?.value) {
-                    targetTool.cachedPath = "";
+                if (!targetTool.cachedPath && tName !== "run_command" && ev.argumentsSoFar) {
+                  const len = ev.argumentsSoFar.length;
+                  if (len <= 512 || (ev.argumentsChunk && (ev.argumentsChunk.includes("path") || len - (targetTool.lastPathScanLen || 0) >= 2048))) {
+                    targetTool.lastPathScanLen = len;
+                    const parsedPath = extractPartialJsonString(ev.argumentsSoFar, "path");
+                    if (parsedPath?.complete && parsedPath.value) {
+                      targetTool.cachedPath = parsedPath.value;
+                    } else if (parsedPath?.value) {
+                      targetTool.cachedPath = "";
+                    }
                   }
                 }
                 const tPath =
@@ -1217,7 +1284,7 @@ export function AgentikTuiApp({
                     entry.status = "ok";
                     entry.completedAt = Date.now();
                     const fullText = String(ev.result || "");
-                    entry.fullPreview = fullText.slice(0, 3000);
+                    entry.fullPreview = fullText.slice(0, 12000);
                     entry.preview = fullText.split(/\r?\n/).slice(0, 5).join("\n").slice(0, 400);
                   } else if (ev.declined) {
                     entry.status = "declined";
@@ -1225,7 +1292,9 @@ export function AgentikTuiApp({
                     entry.status = "aborted";
                   } else {
                     entry.status = "error";
-                    entry.preview = ev.error || "Tool error";
+                    const errText = String(ev.error || "Tool error");
+                    entry.fullPreview = errText.slice(0, 12000);
+                    entry.preview = errText.split(/\r?\n/).slice(0, 5).join("\n").slice(0, 400);
                   }
                 }
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
@@ -1375,7 +1444,7 @@ export function AgentikTuiApp({
     const applyScrollbarY = (y) => {
       const st = stateRef.current;
       const maxScroll = layoutRef.current.maxScroll || 0;
-      const vpHeight = Math.max(1, layoutRef.current.viewportHeight || 1);
+      const vpHeight = Math.max(1, layoutRef.current.displayHeight || layoutRef.current.viewportHeight || 1);
       if (maxScroll <= 0) return;
       const trackTop = 4; // 1-indexed row right below 3-line Header
       const clamped = Math.max(0, Math.min(vpHeight - 1, y - trackTop));
@@ -1388,37 +1457,116 @@ export function AgentikTuiApp({
       const st = stateRef.current;
       if (!ev || st.modal) {
         draggingScrollbarRef.current = false;
-        return;
-      }
-      if (ev.action === "up") {
-        draggingScrollbarRef.current = false;
+        selectionDragRef.current = null;
+        if (st.selection) {
+          st.selection = null;
+          bump();
+        }
         return;
       }
       const maxScroll = layoutRef.current.maxScroll || 0;
-      if (maxScroll <= 0) return;
       const showSidebar = Boolean(st.sidebarOpen) && cols >= 104;
       const sidebarWidth = showSidebar ? 34 : 0;
       const scrollbarCol = cols - sidebarWidth;
-      const vpHeight = Math.max(1, layoutRef.current.viewportHeight || 1);
+      const vpHeight = Math.max(1, layoutRef.current.displayHeight || layoutRef.current.viewportHeight || 1);
       const trackTop = 4;
       const trackBottom = trackTop + vpHeight - 1;
+      const contentRight = maxScroll > 0 ? scrollbarCol - 4 : scrollbarCol;
+
+      if (ev.action === "up") {
+        draggingScrollbarRef.current = false;
+        const drag = selectionDragRef.current;
+        selectionDragRef.current = null;
+        if (!drag) return;
+        if (drag.moved && st.selection) {
+          const plainLines = typeof layoutRef.current.getPlainLines === "function" ? layoutRef.current.getPlainLines() : [];
+          const selectedText = extractSelectedTimelineText(plainLines, st.selection);
+          st.selection = null;
+          if (selectedText.trim().length > 0) {
+            const res = copyToClipboard(selectedText);
+            const ok = typeof res === "boolean" ? res : Boolean(res?.ok);
+            const lineCount = selectedText.split("\n").length;
+            showToast(
+              ok
+                ? `Disalin ${lineCount} baris (${selectedText.length} karakter) ke clipboard`
+                : `Gagal menyalin ke clipboard${res?.error ? `: ${res.error}` : ""}`,
+              2200
+            );
+          } else {
+            bump();
+          }
+        } else {
+          if (st.selection) {
+            st.selection = null;
+            bump();
+          }
+          const targets = layoutRef.current.visibleClickTargets;
+          const target = Array.isArray(targets) ? targets[drag.rowIdx] : null;
+          if (target && toggleTimelineClickTarget(target, st)) {
+            bump();
+          }
+        }
+        return;
+      }
 
       if (ev.action === "down") {
-        if (ev.x >= scrollbarCol - 3 && ev.x <= scrollbarCol + 1 && ev.y >= trackTop && ev.y <= trackBottom) {
-          draggingScrollbarRef.current = true;
-          applyScrollbarY(ev.y);
+        if (st.selection) {
+          st.selection = null;
+          bump();
         }
-      } else if (ev.action === "drag" && draggingScrollbarRef.current) {
-        applyScrollbarY(ev.y);
+        if (maxScroll > 0 && ev.x >= scrollbarCol - 3 && ev.x <= scrollbarCol + 1 && ev.y >= trackTop && ev.y <= trackBottom) {
+          draggingScrollbarRef.current = true;
+          selectionDragRef.current = null;
+          applyScrollbarY(ev.y);
+          return;
+        }
+        if (ev.x >= 1 && ev.x <= contentRight && ev.y >= trackTop && ev.y <= trackBottom) {
+          const rowIdx = ev.y - trackTop;
+          const absRow = (layoutRef.current.startIdx || 0) + rowIdx;
+          const col = Math.max(0, ev.x - 2);
+          selectionDragRef.current = {
+            anchorRow: absRow,
+            anchorCol: col,
+            startX: ev.x,
+            startY: ev.y,
+            rowIdx,
+            moved: false,
+          };
+        }
+      } else if (ev.action === "drag") {
+        if (draggingScrollbarRef.current && maxScroll > 0) {
+          applyScrollbarY(ev.y);
+          return;
+        }
+        const drag = selectionDragRef.current;
+        if (drag) {
+          if (ev.x !== drag.startX || ev.y !== drag.startY) {
+            drag.moved = true;
+          }
+          if (drag.moved) {
+            const clampedRowIdx = Math.max(0, Math.min(vpHeight - 1, ev.y - trackTop));
+            const absRow = (layoutRef.current.startIdx || 0) + clampedRowIdx;
+            const col = Math.max(0, Math.min(Math.max(0, contentRight - 2), ev.x - 2));
+            st.selection = {
+              anchorRow: drag.anchorRow,
+              anchorCol: drag.anchorCol,
+              focusRow: absRow,
+              focusCol: col,
+            };
+            bump();
+          }
+        }
       }
     };
     mouseEmitter.on("wheel", onWheel);
     mouseEmitter.on("pointer", onPointer);
     return () => {
+      draggingScrollbarRef.current = false;
+      selectionDragRef.current = null;
       mouseEmitter.off?.("wheel", onWheel);
       mouseEmitter.off?.("pointer", onPointer);
     };
-  }, [mouseEmitter, cols, bump]);
+  }, [mouseEmitter, cols, bump, showToast]);
 
   // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V & multi-line paste)
   usePaste((pasted) => {
@@ -1465,14 +1613,15 @@ export function AgentikTuiApp({
 
     // Modal handlers
     if (st.modal === "models") {
+      const list = getPickerModels();
       if (key.escape || (key.ctrl && input === "p")) {
         st.modal = null;
       } else if (key.upArrow) {
-        st.modalIdx = (st.modalIdx - 1 + VERIFIED_MODELS.length) % VERIFIED_MODELS.length;
+        st.modalIdx = (st.modalIdx - 1 + list.length) % list.length;
       } else if (key.downArrow) {
-        st.modalIdx = (st.modalIdx + 1) % VERIFIED_MODELS.length;
+        st.modalIdx = (st.modalIdx + 1) % list.length;
       } else if (key.return) {
-        const picked = VERIFIED_MODELS[st.modalIdx % VERIFIED_MODELS.length];
+        const picked = list[st.modalIdx % list.length];
         if (picked) {
           config.model = picked.id;
           try {
@@ -1698,9 +1847,11 @@ export function AgentikTuiApp({
 
     // Global shortcuts
     if (key.ctrl && input === "p") {
+      const list = getPickerModels();
       st.modal = "models";
-      st.modalIdx = Math.max(VERIFIED_MODELS.findIndex((m) => m.id === config.model), 0);
+      st.modalIdx = Math.max(list.findIndex((m) => m.id === config.model), 0);
       bump();
+      if (!st.modelsSynced) syncAvailableModels();
       return;
     }
     if (key.ctrl && input === "o" && !st.busy) {

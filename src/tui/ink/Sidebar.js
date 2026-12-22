@@ -61,7 +61,60 @@ function getGitCodeColor(code, palette) {
 const INNER_WIDTH = 30;
 const DIVIDER = '─'.repeat(INNER_WIDTH);
 
+const NAMED_FG = {
+  black: '\x1b[30m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  magenta: '\x1b[35m',
+  cyan: '\x1b[36m',
+  white: '\x1b[37m',
+  gray: '\x1b[90m',
+  grey: '\x1b[90m',
+  redBright: '\x1b[91m',
+  greenBright: '\x1b[92m',
+  yellowBright: '\x1b[93m',
+  blueBright: '\x1b[94m',
+  magentaBright: '\x1b[95m',
+  cyanBright: '\x1b[96m',
+  whiteBright: '\x1b[97m',
+};
+
+const fgAnsiCache = new Map();
+
+function fgAnsi(colorVal) {
+  if (!colorVal || typeof colorVal !== 'string') return '';
+  const cached = fgAnsiCache.get(colorVal);
+  if (cached !== undefined) return cached;
+  let code = '';
+  if (NAMED_FG[colorVal]) {
+    code = NAMED_FG[colorVal];
+  } else if (colorVal[0] === '#' && colorVal.length === 7) {
+    const r = parseInt(colorVal.slice(1, 3), 16);
+    const g = parseInt(colorVal.slice(3, 5), 16);
+    const b = parseInt(colorVal.slice(5, 7), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      code = `\x1b[38;2;${r};${g};${b}m`;
+    }
+  }
+  fgAnsiCache.set(colorVal, code);
+  return code;
+}
+
+function paint(text, colorVal, { bold = false, dim = false, mode = 'truecolor' } = {}) {
+  const str = String(text ?? '');
+  if (!str || mode === 'none') return str;
+  let open = '';
+  if (bold) open += '\x1b[1m';
+  if (dim) open += '\x1b[2m';
+  const fg = fgAnsi(colorVal);
+  if (fg) open += fg;
+  return open ? `${open}${str}\x1b[22m\x1b[39m` : str;
+}
+
 function SidebarBase({ state, palette, height = 24 }) {
+  const mode = palette?.mode || 'truecolor';
   const icons = getInkIcons(state.config?.icons);
   const model = state.config?.model || 'gemini-4-hydrogen';
   const usage = state.usageTotals || { prompt: 0, completion: 0, total: 0 };
@@ -120,6 +173,82 @@ function SidebarBase({ state, palette, height = 24 }) {
       ? '^B hide · ^T traj (' + trajCount + ')'
       : '^B hide · ^T traj';
 
+  // Pre-render Sidebar into a single ANSI Text block to avoid ~25 Yoga nodes per frame
+  const rows = [];
+  rows.push(paint(clip(icons.session + ' SESSION', INNER_WIDTH), palette.goldBright, { bold: true, mode }));
+  rows.push(
+    paint('Ctx ', palette.muted, { mode }) +
+      paint(buildCtxBar(ctxPct, 16), ctxColor, { mode }) +
+      paint(' ' + ctxPct + '%', ctxColor, { bold: true, mode })
+  );
+  rows.push(
+    paint(
+      clip(formatTokens(activeCtx) + '/' + formatTokens(effectiveCtxLimit) + ' · auto @' + formatTokens(compactAt), INNER_WIDTH),
+      palette.muted,
+      { dim: true, mode }
+    )
+  );
+  rows.push(
+    paint(
+      clip(formatTokens(usage.total) + ' (in ' + formatTokens(usage.prompt) + ' out ' + formatTokens(usage.completion) + ')', INNER_WIDTH),
+      palette.text,
+      { mode }
+    )
+  );
+  rows.push(paint(clip('Turns: ' + turnCount + ' · Tools: ' + toolCount, INNER_WIDTH), palette.muted, { mode }));
+  if (modeBadges.length > 0) {
+    rows.push(
+      modeBadges
+        .map((b, i) => (i > 0 ? paint(' · ', palette.muted, { mode }) : '') + paint(b.label, b.color, { bold: true, mode }))
+        .join('')
+    );
+  }
+  rows.push(paint(DIVIDER, palette.border, { dim: true, mode }));
+  rows.push(paint(clip(icons.workspace + ' WORKSPACE', INNER_WIDTH), palette.goldBright, { bold: true, mode }));
+  rows.push(
+    paint(icons.folder + wsNameLabel, palette.text, { mode }) +
+      (branchLabel ? paint(' (' + icons.branch + branchLabel + ')', palette.cyan, { mode }) : '')
+  );
+  rows.push(
+    paint('Files: ' + workspaceFiles.length + ' · ', palette.muted, { mode }) +
+      paint(
+        hasAgentsMd ? 'AGENTS.md ' + icons.check : 'AGENTS.md —',
+        hasAgentsMd ? palette.emerald : palette.muted,
+        { dim: !hasAgentsMd, mode }
+      )
+  );
+  rows.push(paint(DIVIDER, palette.border, { dim: true, mode }));
+  rows.push(
+    paint(
+      clip(icons.modified + ' MODIFIED (' + changed.length + ')', INNER_WIDTH),
+      changed.length > 0 ? palette.amber : palette.muted,
+      { bold: true, mode }
+    )
+  );
+  if (changed.length === 0) {
+    rows.push(paint(clip('Working tree bersih ' + icons.check, INNER_WIDTH), palette.muted, { dim: true, mode }));
+  } else {
+    for (const f of visibleChanged) {
+      const { code, file } = parseChangedFile(f);
+      const codeColor = getGitCodeColor(code, palette);
+      const codeCol = code ? code.padEnd(2, ' ') + ' ' : '  ';
+      const maxFileLen = Math.max(8, INNER_WIDTH - codeCol.length);
+      rows.push(
+        paint(codeCol, codeColor, { bold: true, mode }) +
+          paint(clipPathStart(file, maxFileLen), palette.text, { mode })
+      );
+    }
+    if (hiddenChangedCount > 0) {
+      rows.push(paint('+' + hiddenChangedCount + ' lainnya', palette.muted, { dim: true, mode }));
+    }
+  }
+
+  // Push footer hint to the bottom of the sidebar panel
+  while (rows.length < innerHeight - 1) {
+    rows.push('');
+  }
+  rows.push(paint(clip(footerHint, INNER_WIDTH), palette.muted, { dim: true, mode }));
+
   return h(
     Box,
     {
@@ -133,99 +262,7 @@ function SidebarBase({ state, palette, height = 24 }) {
       paddingX: 1,
       overflow: 'hidden',
     },
-    h(
-      Box,
-      { flexDirection: 'column', flexShrink: 0 },
-      h(Text, { color: palette.goldBright, bold: true }, icons.session + ' SESSION'),
-      h(
-        Box,
-        { flexDirection: 'row' },
-        h(Text, { color: palette.muted }, 'Ctx '),
-        h(Text, { color: ctxColor }, buildCtxBar(ctxPct, 16)),
-        h(Text, { color: ctxColor, bold: true }, ' ' + ctxPct + '%')
-      ),
-      h(
-        Text,
-        { color: palette.muted, dimColor: true, wrap: 'truncate-end' },
-        formatTokens(activeCtx) + '/' + formatTokens(effectiveCtxLimit) + ' · auto @' + formatTokens(compactAt)
-      ),
-      h(
-        Text,
-        { color: palette.text, wrap: 'truncate-end' },
-        formatTokens(usage.total) + ' (in ' + formatTokens(usage.prompt) + ' out ' + formatTokens(usage.completion) + ')'
-      ),
-      h(
-        Text,
-        { color: palette.muted, wrap: 'truncate-end' },
-        'Turns: ' + turnCount + ' · Tools: ' + toolCount
-      ),
-      modeBadges.length > 0
-        ? h(
-            Text,
-            { wrap: 'truncate-end' },
-            ...modeBadges.flatMap((b, i) => [
-              i > 0 ? h(Text, { key: 'sp-' + i, color: palette.muted }, ' · ') : null,
-              h(Text, { key: 'bd-' + i, color: b.color, bold: true }, b.label),
-            ])
-          )
-        : null
-    ),
-    h(Text, { color: palette.border, dimColor: true }, DIVIDER),
-    h(
-      Box,
-      { flexDirection: 'column', flexShrink: 0 },
-      h(Text, { color: palette.goldBright, bold: true }, icons.workspace + ' WORKSPACE'),
-      h(
-        Text,
-        { color: palette.text, wrap: 'truncate-end' },
-        icons.folder + wsNameLabel,
-        branchLabel ? h(Text, { color: palette.cyan }, ' (' + icons.branch + branchLabel + ')') : null
-      ),
-      h(
-        Text,
-        { wrap: 'truncate-end' },
-        h(Text, { color: palette.muted }, 'Files: ' + workspaceFiles.length + ' · '),
-        h(
-          Text,
-          { color: hasAgentsMd ? palette.emerald : palette.muted, dimColor: !hasAgentsMd },
-          hasAgentsMd ? 'AGENTS.md ' + icons.check : 'AGENTS.md —'
-        )
-      )
-    ),
-    h(Text, { color: palette.border, dimColor: true }, DIVIDER),
-    h(
-      Box,
-      { flexDirection: 'column', flexGrow: 1, overflow: 'hidden' },
-      h(
-        Text,
-        { color: changed.length > 0 ? palette.amber : palette.muted, bold: true },
-        icons.modified + ' MODIFIED (' + changed.length + ')'
-      ),
-      changed.length === 0
-        ? h(Text, { color: palette.muted, dimColor: true }, 'Working tree bersih ' + icons.check)
-        : [
-            ...visibleChanged.map((f, idx) => {
-              const { code, file } = parseChangedFile(f);
-              const codeColor = getGitCodeColor(code, palette);
-              const codeCol = code ? code.padEnd(2, ' ') + ' ' : '  ';
-              const maxFileLen = Math.max(8, INNER_WIDTH - codeCol.length);
-              return h(
-                Text,
-                { key: 'chg-' + idx, color: palette.text, wrap: 'truncate-end' },
-                h(Text, { color: codeColor, bold: true }, codeCol),
-                clipPathStart(file, maxFileLen)
-              );
-            }),
-            hiddenChangedCount > 0
-              ? h(Text, { key: 'chg-more', color: palette.muted, dimColor: true }, '+' + hiddenChangedCount + ' lainnya')
-              : null,
-          ]
-    ),
-    h(
-      Box,
-      { flexShrink: 0, marginTop: 1 },
-      h(Text, { color: palette.muted, dimColor: true, wrap: 'truncate-end' }, footerHint)
-    )
+    h(Text, { wrap: 'none' }, rows.join('\n'))
   );
 }
 

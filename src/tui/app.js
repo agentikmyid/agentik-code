@@ -54,6 +54,7 @@ export function renderTuiFrame(state, cols = 100, rows = 30) {
     entryLineOffsets: layout.entryLineOffsets,
     totalContentLines: layout.totalContentLines,
     viewportHeight: layout.viewportHeight,
+    visibleClickTargets: layout.visibleClickTargets || [],
     cursor: isFocused ? { row: Math.max(1, rows - 2), col: 5 } : null,
   };
 }
@@ -237,7 +238,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         exitOnCtrlC: false,
         patchConsole: false,
         incrementalRendering: true,
-        maxFps: 20,
+        maxFps: 10,
       }
     );
     await instance.waitUntilExit();
