@@ -869,7 +869,7 @@ export function AgentikTuiApp({
       const arg = rest.join(" ").trim();
       const normalizedCmd = cmd.toLowerCase();
 
-      if (st.busy && ["/cd", "/workspace", "/ws", "/sessions", "/undo", "/compact", "/clear"].includes(normalizedCmd)) {
+      if (st.busy && ["/cd", "/workspace", "/ws", "/sessions", "/undo", "/compact", "/clear", "/new"].includes(normalizedCmd)) {
         showToast(`Tunggu agent selesai (atau Ctrl+C) sebelum menjalankan ${normalizedCmd}`, 3000);
         return;
       }
@@ -1278,6 +1278,14 @@ export function AgentikTuiApp({
         }
         case "/clear":
           st.search = null;
+          st.timeline = [];
+          st.scrollOffset = 0;
+          st.hasUnreadBelow = false;
+          pushSystem("Layar dibersihkan — konteks percakapan masih aktif. Ketik /new untuk sesi baru.");
+          showToast("Layar dibersihkan (konteks masih aktif).");
+          return;
+        case "/new":
+          st.search = null;
           messagesRef.current.length = 1;
           sessionIdRef.current = createSessionId();
           sessionTitleRef.current = "";
@@ -1285,13 +1293,18 @@ export function AgentikTuiApp({
           st.scrollOffset = 0;
           st.hasUnreadBelow = false;
           st.lastPromptTokens = 0;
+          st.pendingAttachments = [];
+          usageTotals.prompt = 0;
+          usageTotals.completion = 0;
+          usageTotals.total = 0;
+          usageTotals.cached = 0;
           try {
             st.latestWorkspaceSession = getLatestSessionSummary(workspaceRootRef.current);
           } catch {
             st.latestWorkspaceSession = null;
           }
           st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
-          showToast("Riwayat percakapan di-reset (sesi baru dimulai).");
+          showToast("Sesi baru dimulai (konteks & token di-reset).");
           return;
         case "/update":
           showToast("Mengecek versi terbaru di npm...", 3000);

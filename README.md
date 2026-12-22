@@ -142,7 +142,8 @@ acode help                      # Bantuan lengkap semua opsi CLI
 | `/tokens` | Cek total pemakaian token sesi (`in`/`out`) |
 | `/diff` | Lihat ringkasan `git diff --stat` hasil edit agent |
 | `/update` | Cek versi terbaru `agentikcode` di npm |
-| `/clear` | Reset riwayat percakapan (mulai sesi baru) |
+| `/clear` | Bersihkan layar chat (konteks percakapan tetap aktif) |
+| `/new` | Mulai sesi baru & reset konteks percakapan |
 | `/help` | Tampilkan panduan shortcut & perintah |
 | `/exit` | Keluar dari sesi |
 

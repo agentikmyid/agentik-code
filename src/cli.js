@@ -134,7 +134,8 @@ Slash Commands di Dalam Sesi:
   /thinking           Toggle tampilan reasoning/thinking model
   /tokens             Lihat total token sesi
   /diff               Lihat git diff di workspace
-  /clear              Reset percakapan
+  /clear              Bersihkan layar chat (konteks percakapan tetap aktif)
+  /new                Mulai sesi baru & reset konteks percakapan
   /exit               Keluar
 
 Tips Cepat:
@@ -667,7 +668,7 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /plan, /init [--force], /cd <path>, /workspace <path>, /undo, /rewind, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /exit"
+              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /plan, /init [--force], /cd <path>, /workspace <path>, /undo, /rewind, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /new, /exit"
             );
             continue;
           case "/plan":
@@ -852,8 +853,17 @@ export async function runCli(
             }
             continue;
           case "/clear":
+            if (process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
+            io.log(style.dim("Layar dibersihkan — konteks percakapan masih aktif. Ketik /new untuk sesi baru."));
+            continue;
+          case "/new":
             messages.length = 1;
-            io.log(style.dim("Riwayat percakapan di-reset."));
+            pendingAttachments = [];
+            usageTotals.prompt = 0;
+            usageTotals.completion = 0;
+            usageTotals.total = 0;
+            usageTotals.cached = 0;
+            io.log(style.dim("Sesi baru dimulai (konteks & token di-reset)."));
             continue;
           case "/update": {
             io.log(style.dim("Mengecek versi terbaru di npm..."));
