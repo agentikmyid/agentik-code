@@ -2,3 +2,7 @@ node_modules/
 .env
 .env.local
 *.log
+
+# Local-only AI agent workspace & handoff notes (never push to public GitHub)
+.ai/
+AGENTS.md
