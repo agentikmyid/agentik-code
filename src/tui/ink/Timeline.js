@@ -279,10 +279,13 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
     }
     if (oldLines.length > oldShown.length) {
       const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
+      const label = `… (${oldLines.length - oldShown.length} baris lama lainnya${hint})`;
       lines.push({
-        text: `  │ … (${oldLines.length - oldShown.length} baris lama lainnya${hint})`,
-        tone: "muted",
-        dimColor: true,
+        text: `  │ ${label}`,
+        segments: [
+          { text: "  │ ", tone: "muted", dimColor: true },
+          { text: label, tone: "cyan", dimColor: true },
+        ],
       });
     }
     if (oldShown.length > 0 && newShown.length > 0) {
@@ -296,10 +299,13 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
     }
     if (newLines.length > newShown.length) {
       const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
+      const label = `… (${newLines.length - newShown.length} baris baru lainnya${hint})`;
       lines.push({
-        text: `  │ … (${newLines.length - newShown.length} baris baru lainnya${hint})`,
-        tone: "muted",
-        dimColor: true,
+        text: `  │ ${label}`,
+        segments: [
+          { text: "  │ ", tone: "muted", dimColor: true },
+          { text: label, tone: "cyan", dimColor: true },
+        ],
       });
     }
   } else if (entry.name === "write_file" && args.content !== undefined) {
@@ -322,10 +328,13 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
     }
     if (contentLines.length > shown.length) {
       const hint = isConfirm ? " — klik / tekan [D] untuk diff penuh" : " — klik untuk lihat semua";
+      const label = `… (${contentLines.length - shown.length} baris lainnya${hint})`;
       lines.push({
-        text: `  │ … (${contentLines.length - shown.length} baris lainnya${hint})`,
-        tone: "muted",
-        dimColor: true,
+        text: `  │ ${label}`,
+        segments: [
+          { text: "  │ ", tone: "muted", dimColor: true },
+          { text: label, tone: "cyan", dimColor: true },
+        ],
       });
     }
   }
@@ -890,10 +899,13 @@ export function buildTimelineLines(state, contentWidth) {
               });
             }
             if (hiddenOut > 0) {
+              const label = `… (${hiddenOut} baris lainnya — klik untuk lihat semua)`;
               lines.push({
-                text: `  │ … (${hiddenOut} baris lainnya — klik untuk lihat semua)`,
-                tone: "muted",
-                dimColor: true,
+                text: `  │ ${label}`,
+                segments: [
+                  { text: "  │ ", tone: "muted", dimColor: true },
+                  { text: label, tone: "cyan", dimColor: true },
+                ],
                 clickTarget: outputClickTarget,
               });
             }
