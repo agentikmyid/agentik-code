@@ -1946,7 +1946,7 @@ test("IDR pricing estimator, /tokens summary, and Sidebar render session cost an
 });
 
 
-test("All 13 TUI themes pass WCAG AA contrast for muted and primary text without double-dimming", () => {
+test("All 13 TUI themes balance readable muted contrast with clear text/muted hierarchy and no double-dimming", () => {
   const relLum = (hex) => {
     const r = parseInt(hex.slice(1, 3), 16) / 255;
     const g = parseInt(hex.slice(3, 5), 16) / 255;
@@ -1966,10 +1966,12 @@ test("All 13 TUI themes pass WCAG AA contrast for muted and primary text without
     const textOnSurf = ratio(text, surface);
     const mutedOnBg = ratio(muted, bg);
     const mutedOnSurf = ratio(muted, surface);
+    const textVsMuted = ratio(text, muted);
     assert.ok(textOnBg >= 7.0, `${preset.id}: text on bg contrast ${textOnBg.toFixed(2)} < 7.0`);
     assert.ok(textOnSurf >= 6.5, `${preset.id}: text on surface contrast ${textOnSurf.toFixed(2)} < 6.5`);
-    assert.ok(mutedOnBg >= 4.5, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} < 4.5`);
-    assert.ok(mutedOnSurf >= 4.5, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 4.5`);
+    assert.ok(mutedOnBg >= 3.5 && mutedOnBg <= 4.6, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} out of [3.5, 4.6]`);
+    assert.ok(mutedOnSurf >= 3.2, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 3.2`);
+    assert.ok(textVsMuted >= 2.25, `${preset.id}: text/muted separation ${textVsMuted.toFixed(2)} < 2.25`);
   }
 
   // Verify truecolor Rose Pine frame does not apply \x1b[2m dim to muted text labels
@@ -2004,7 +2006,7 @@ test("All 13 TUI themes pass WCAG AA contrast for muted and primary text without
     120,
     28
   );
-  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;162;157;186m/);
+  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;125;120;150m/);
   assert.match(stripAnsi(rendered.frame), /Working tree bersih/);
 });
 
