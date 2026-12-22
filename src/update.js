@@ -153,6 +153,7 @@ export function installLatestUpdateAsync(options = {}) {
     spawnImpl = spawn,
     platform = process.platform,
     verbose = false,
+    onLog = null,
   } = options;
   const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
   const args = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
@@ -163,9 +164,25 @@ export function installLatestUpdateAsync(options = {}) {
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let pendingLine = "";
+    const emitChunk = (chunk) => {
+      const str = String(chunk);
+      if (typeof onLog !== "function") return;
+      pendingLine += str;
+      const parts = pendingLine.split(/\r?\n/);
+      pendingLine = parts.pop() || "";
+      for (const line of parts) {
+        const clean = line.trim();
+        if (clean) onLog(clean);
+      }
+    };
     const finish = (payload) => {
       if (settled) return;
       settled = true;
+      if (typeof onLog === "function" && pendingLine.trim()) {
+        onLog(pendingLine.trim());
+        pendingLine = "";
+      }
       resolve(payload);
     };
     let child;
@@ -188,9 +205,11 @@ export function installLatestUpdateAsync(options = {}) {
     }
     child.stdout?.on("data", (chunk) => {
       stdout += String(chunk);
+      emitChunk(chunk);
     });
     child.stderr?.on("data", (chunk) => {
       stderr += String(chunk);
+      emitChunk(chunk);
     });
     child.on("error", (err) => {
       finish({

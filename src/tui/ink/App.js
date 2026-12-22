@@ -383,6 +383,7 @@ export function AgentikTuiApp({
   initialSession = null,
   mouseEmitter = null,
   onToggleMouseMode = null,
+  onRequestRelaunch = null,
   onExitCode,
 }) {
   const { exit } = useApp();
@@ -491,7 +492,8 @@ export function AgentikTuiApp({
       fileIdx: 0,
       pendingConfirm: null,
       updateInfo: null,
-      toast: initialSession ? `Melanjutkan sesi: ${initialSession.title || initialSession.id}` : "",
+      updateModal: null,
+      toast: initialSession ? `Melanjutkan sesi: ${initialSession.title || initialSession.id}` : "", 
     };
   }
 
@@ -605,7 +607,10 @@ export function AgentikTuiApp({
       const st = stateRef.current;
       if (!st || cleanedUpRef.current) return;
       const revealing = hasActiveDiffReveal(st.timeline);
-      if (!st.busy && !revealing) {
+      const updatingModal =
+        st.modal === "update" &&
+        (st.updateModal?.phase === "checking" || st.updateModal?.phase === "installing");
+      if (!st.busy && !revealing && !updatingModal) {
         if (spinnerTimerRef.current) {
           clearTimeout(spinnerTimerRef.current);
           spinnerTimerRef.current = null;
@@ -613,15 +618,18 @@ export function AgentikTuiApp({
         return;
       }
       if (spinnerTimerRef.current) return;
-      const delay = revealing ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
+      const delay = revealing || updatingModal ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
       spinnerTimerRef.current = setTimeout(() => {
         spinnerTimerRef.current = null;
         const cur = stateRef.current;
         if (!cur || cleanedUpRef.current) return;
         const stillRevealing = hasActiveDiffReveal(cur.timeline);
-        if (!cur.busy && !stillRevealing) return;
+        const stillUpdatingModal =
+          cur.modal === "update" &&
+          (cur.updateModal?.phase === "checking" || cur.updateModal?.phase === "installing");
+        if (!cur.busy && !stillRevealing && !stillUpdatingModal) return;
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
-        if (stillRevealing || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
+        if (stillRevealing || stillUpdatingModal || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
           bump();
         } else {
           scheduleNext();
@@ -882,6 +890,147 @@ export function AgentikTuiApp({
     },
     [config, showToast, usageTotals]
   );
+
+  const startUpdateInstall = useCallback(
+    (info) => {
+      const st = stateRef.current;
+      if (!info || st.updating) return;
+      st.updating = true;
+      st.updateInfo = info;
+      st.modal = "update";
+      st.updateModal = {
+        phase: "installing",
+        currentVersion: info.currentVersion || VERSION,
+        info,
+        logs: [],
+        error: "",
+        status: 0,
+      };
+      bump();
+      installLatestUpdateAsync({
+        verbose: true,
+        onLog: (line) => {
+          if (cleanedUpRef.current) return;
+          const cur = stateRef.current;
+          if (!cur.updateModal) return;
+          cur.updateModal.logs = [...cur.updateModal.logs.slice(-19), line];
+          if (cur.modal === "update") bumpStream();
+        },
+      })
+        .then((res) => {
+          if (cleanedUpRef.current) return;
+          const cur = stateRef.current;
+          if (res.ok) {
+            cur.updateInfo = null;
+            cur.updateModal = {
+              ...(cur.updateModal || {}),
+              phase: "success",
+              currentVersion: info.currentVersion || VERSION,
+              info,
+              error: "",
+              status: 0,
+            };
+            pushSystem(
+              `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tekan Enter di popup update atau /exit lalu buka lagi acode.`,
+              "success"
+            );
+            if (cur.modal !== "update") {
+              cur.modal = "update";
+            }
+            bump();
+          } else {
+            cur.updateModal = {
+              ...(cur.updateModal || {}),
+              phase: "error",
+              currentVersion: info.currentVersion || VERSION,
+              info,
+              error: res.error || "npm install gagal",
+              status: res.status || 1,
+            };
+            pushSystem(
+              `[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Coba jalankan manual: ${info.command}`,
+              "error"
+            );
+            if (cur.modal !== "update") {
+              cur.modal = "update";
+            }
+            bump();
+          }
+        })
+        .catch((err) => {
+          if (cleanedUpRef.current) return;
+          const cur = stateRef.current;
+          cur.updateModal = {
+            ...(cur.updateModal || {}),
+            phase: "error",
+            currentVersion: info.currentVersion || VERSION,
+            info,
+            error: err?.message || String(err),
+            status: 1,
+          };
+          cur.modal = "update";
+          bump();
+        })
+        .finally(() => {
+          stateRef.current.updating = false;
+        });
+    },
+    [bump, bumpStream, pushSystem]
+  );
+
+  const runUpdateFlow = useCallback(() => {
+    const st = stateRef.current;
+    if (st.updating) {
+      st.modal = "update";
+      bump();
+      return;
+    }
+    st.updating = true;
+    st.modal = "update";
+    st.updateModal = {
+      phase: "checking",
+      currentVersion: VERSION,
+      info: st.updateInfo || null,
+      logs: [],
+      error: "",
+      status: 0,
+    };
+    bump();
+    checkForUpdates({ force: true })
+      .then((info) => {
+        if (cleanedUpRef.current) return;
+        const cur = stateRef.current;
+        cur.updating = false;
+        if (!info) {
+          cur.updateInfo = null;
+          cur.updateModal = {
+            phase: "up-to-date",
+            currentVersion: VERSION,
+            info: null,
+            logs: [],
+            error: "",
+            status: 0,
+          };
+          bump();
+          return;
+        }
+        startUpdateInstall(info);
+      })
+      .catch((err) => {
+        if (cleanedUpRef.current) return;
+        const cur = stateRef.current;
+        cur.updating = false;
+        cur.updateModal = {
+          phase: "error",
+          currentVersion: VERSION,
+          info: cur.updateInfo || null,
+          logs: [],
+          error: err?.message || "Gagal mengecek registry npm.",
+          status: 1,
+        };
+        bump();
+      });
+  }, [bump, startUpdateInstall]);
 
   const handleSlashCommand = useCallback(
     (rawInput) => {
@@ -1340,53 +1489,7 @@ export function AgentikTuiApp({
           showToast("Sesi baru dimulai (konteks & token di-reset).");
           return;
         case "/update":
-          if (st.updating) {
-            showToast("Proses update sedang berjalan...", 2500);
-            return;
-          }
-          st.updating = true;
-          showToast("Mengecek versi terbaru di npm...", 3000);
-          checkForUpdates({ force: true })
-            .then(async (info) => {
-              if (cleanedUpRef.current) return;
-              if (!info) {
-                st.updateInfo = null;
-                pushSystem(
-                  `Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`,
-                  "success"
-                );
-                showToast("Sudah versi terbaru.", 2500);
-                return;
-              }
-              st.updateInfo = info;
-              pushSystem(
-                `Update tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Menginstall via "${info.command}"...`,
-                "warn"
-              );
-              showToast(`Menginstall v${info.latestVersion}...`, 15000);
-              const res = await installLatestUpdateAsync();
-              if (cleanedUpRef.current) return;
-              if (res.ok) {
-                st.updateInfo = null;
-                pushSystem(
-                  `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tutup (/exit) dan buka lagi acode untuk memakai versi baru.`,
-                  "success"
-                );
-                showToast(`Berhasil update ke v${info.latestVersion}!`, 5000);
-              } else {
-                pushSystem(
-                  `[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Coba jalankan manual: ${info.command}`,
-                  "error"
-                );
-                showToast("Update gagal. Lihat detail di timeline.", 4500);
-              }
-            })
-            .catch(() => {
-              if (!cleanedUpRef.current) showToast("Gagal mengecek update.", 2500);
-            })
-            .finally(() => {
-              st.updating = false;
-            });
+          runUpdateFlow();
           return;
         default:
           showToast(`Slash command tidak dikenal: ${cmd} (ketik /help)`);
@@ -1400,6 +1503,7 @@ export function AgentikTuiApp({
       openWorkspaceModal,
       pushSystem,
       quit,
+      runUpdateFlow,
       showToast,
       switchWorkspace,
       toggleCollapsedBlocks,
@@ -2316,6 +2420,77 @@ export function AgentikTuiApp({
     }
 
     if (st.modal === "help") {
+      if (key.escape || key.return || input === "q") {
+        st.modal = null;
+        bump();
+      }
+      return;
+    }
+
+    if (st.modal === "update") {
+      const phase = st.updateModal?.phase || "checking";
+      if (phase === "checking") {
+        if (key.escape) {
+          st.modal = null;
+          bump();
+        }
+        return;
+      }
+      if (phase === "installing") {
+        if (key.escape) {
+          st.modal = null;
+          showToast("Update berjalan di background — ketik /update untuk lihat progress.", 3500);
+        }
+        return;
+      }
+      if (phase === "available") {
+        if (key.return || input === "y" || input === "Y") {
+          if (st.updateModal?.info) startUpdateInstall(st.updateModal.info);
+        } else if (key.escape || input === "n" || input === "N" || input === "q") {
+          st.modal = null;
+          bump();
+        }
+        return;
+      }
+      if (phase === "success") {
+        if (key.return) {
+          const hasSession = messagesRef.current.length > 1;
+          if (hasSession) {
+            try {
+              saveSession({
+                id: sessionIdRef.current,
+                workspaceRoot: workspaceRootRef.current,
+                model: config.model,
+                title: sessionTitleRef.current || "Sesi Agentik Code",
+                usageTotals,
+                messages: messagesRef.current,
+                timeline: st.timeline,
+              });
+            } catch {
+              // ignore save errors on relaunch
+            }
+          }
+          onRequestRelaunch?.(hasSession ? sessionIdRef.current : "");
+          quit(0);
+        } else if (key.escape || input === "q") {
+          st.modal = null;
+          bump();
+        }
+        return;
+      }
+      if (phase === "error") {
+        if (input === "r" || input === "R") {
+          if (st.updateModal?.info) {
+            startUpdateInstall(st.updateModal.info);
+          } else {
+            runUpdateFlow();
+          }
+        } else if (key.escape || key.return || input === "q") {
+          st.modal = null;
+          bump();
+        }
+        return;
+      }
       if (key.escape || key.return || input === "q") {
         st.modal = null;
         bump();

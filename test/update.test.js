@@ -386,3 +386,114 @@ test("maybeAutoUpdateOnStartup supports confirmUpdateImpl prompt and installLate
   assert.match(failRes.error, /EACCES/);
 });
 
+test("installLatestUpdateAsync streams onLog lines and update popup modal renders all phases", async () => {
+  const streamed = [];
+  const res = await installLatestUpdateAsync({
+    platform: "linux",
+    verbose: true,
+    onLog: (line) => streamed.push(line),
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stderr.emit("data", "npm http fetch GET 200 https://registry.npmjs.org/agentikcode\n");
+        child.stdout.emit("data", "added 1 package in 2s");
+        child.emit("close", 0);
+      });
+      return child;
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(streamed.length, 2);
+  assert.match(streamed[0], /npm http fetch GET 200/);
+  assert.match(streamed[1], /added 1 package/);
+
+  const baseState = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    timeline: [],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 2,
+    modal: "update",
+    modalIdx: 0,
+    sessionList: [],
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const installingFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        updateModal: {
+          phase: "installing",
+          currentVersion: "2.2.7",
+          info: {
+            currentVersion: "2.2.7",
+            latestVersion: "2.2.8",
+            unpackedSize: 512000,
+            fileCount: 29,
+            command: UPDATE_COMMAND,
+          },
+          logs: ["npm http fetch GET 200 https://registry.npmjs.org/agentikcode"],
+        },
+      },
+      100,
+      28
+    ).frame
+  );
+  assert.match(installingFrame, /AGENTIK CODE · UPDATE/);
+  assert.match(installingFrame, /v2\.2\.7\s+→\s+v2\.2\.8/);
+  assert.match(installingFrame, /LOG NPM/);
+  assert.match(installingFrame, /npm http fetch GET 200/);
+
+  const successFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        updateModal: {
+          phase: "success",
+          currentVersion: "2.2.7",
+          info: { currentVersion: "2.2.7", latestVersion: "2.2.8", command: UPDATE_COMMAND },
+          logs: [],
+        },
+      },
+      100,
+      28
+    ).frame
+  );
+  assert.match(successFrame, /Berhasil update ke Agentik Code v2\.2\.8/);
+  assert.match(successFrame, /Enter restart otomatis/);
+
+  const errorFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        updateModal: {
+          phase: "error",
+          currentVersion: "2.2.7",
+          info: { currentVersion: "2.2.7", latestVersion: "2.2.8", command: UPDATE_COMMAND },
+          status: 1,
+          error: "EACCES permission denied",
+          logs: [],
+        },
+      },
+      100,
+      28
+    ).frame
+  );
+  assert.match(errorFrame, /Update gagal \(exit 1\)/);
+  assert.match(errorFrame, /EACCES permission denied/);
+  assert.match(errorFrame, /r coba lagi/);
+});
+

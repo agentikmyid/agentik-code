@@ -391,9 +391,9 @@ test("resolveResumedWorkspaceRoot restores saved workspace unless explicitCwd or
 test("deleteSession, clearAllSessions, and sessions modal delete UI work safely", () => {
   const fakeHome = mkdtempSync(join(tmpdir(), "acode-delsess-"));
   try {
-    saveSession({ id: "sess-1", title: "Sesi Pertama", model: "gemini-4-hydrogen" }, fakeHome);
-    saveSession({ id: "sess-2", title: "Sesi Kedua", model: "gemini-4-neon" }, fakeHome);
-    saveSession({ id: "sess-3", title: "Sesi Ketiga", model: "glm-5.3" }, fakeHome);
+    saveSession({ id: "sess-1", title: "Sesi Pertama", workspaceRoot: "D:\\github\\agentik-code", model: "gemini-4-hydrogen" }, fakeHome);
+    saveSession({ id: "sess-2", title: "Sesi Kedua", workspaceRoot: "/tmp/proyek-lain", model: "gemini-4-neon" }, fakeHome);
+    saveSession({ id: "sess-3", title: "Sesi Ketiga", workspaceRoot: "/home/user/demo-app", model: "glm-5.3" }, fakeHome);
     assert.equal(listSessions(fakeHome).length, 3);
 
     // Delete one specific session
@@ -434,6 +434,10 @@ test("deleteSession, clearAllSessions, and sessions modal delete UI work safely"
     const normalModal = stripAnsi(renderTuiFrame(baseModalState, 100, 26).frame);
     assert.match(normalModal, /d\/Del hapus/);
     assert.match(normalModal, /c hapus semua/);
+    assert.match(normalModal, /\(agentik-code\)/);
+    assert.match(normalModal, /\(demo-app\)/);
+    assert.doesNotMatch(normalModal, /\(gemini-4-hydrogen\)/);
+    assert.doesNotMatch(normalModal, /\(glm-5\.3\)/);
 
     const confirmModal = stripAnsi(
       renderTuiFrame({ ...baseModalState, confirmDeleteAllSessions: true }, 100, 26).frame

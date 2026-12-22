@@ -172,7 +172,7 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel, onMousePointe
 /**
  * Run the full-screen Ink TUI with AGENTIK Executive Command Center theme.
  */
-export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSession = null }) {
+export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSession = null, onRequestRelaunch = null }) {
   const stdout = process.stdout;
   let exitCode = 0;
   let restored = false;
@@ -230,6 +230,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         initialSession,
         mouseEmitter,
         onToggleMouseMode: setMouseTracking,
+        onRequestRelaunch,
         onExitCode: (code) => {
           exitCode = code;
         },

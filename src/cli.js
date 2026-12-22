@@ -595,7 +595,35 @@ export async function runCli(
 
   // Full-screen OpenCode-style TUI when running interactively in a TTY (unless --plain)
   if (!flags.plain && process.stdin.isTTY && process.stdout.isTTY) {
-    return runTuiApp({ workspaceRoot, config, usageTotals, initialSession });
+    let relaunchSessionId = null;
+    const code = await runTuiApp({
+      workspaceRoot,
+      config,
+      usageTotals,
+      initialSession,
+      onRequestRelaunch: (sessionId) => {
+        relaunchSessionId = sessionId || "";
+      },
+    });
+    if (relaunchSessionId !== null) {
+      const entry = process.argv[1];
+      if (entry) {
+        const nextArgv = argv.filter((a, i, arr) => {
+          if (a === "--resume" || a === "-r") return false;
+          if (i > 0 && (arr[i - 1] === "--resume" || arr[i - 1] === "-r") && !a.startsWith("-")) return false;
+          return true;
+        });
+        if (relaunchSessionId) {
+          nextArgv.push("--resume", relaunchSessionId);
+        }
+        const child = spawnSync(process.execPath, [entry, ...nextArgv], {
+          stdio: "inherit",
+          env: { ...process.env, AGENTIK_SKIP_STARTUP_UPDATE: "1" },
+        });
+        return typeof child.status === "number" ? child.status : 0;
+      }
+    }
+    return code;
   }
 
   // Fallback classic interactive REPL (--plain or non-TTY)
@@ -755,7 +783,14 @@ export async function runCli(
               } else {
                 io.log(style.bold("Daftar sesi tersimpan:"));
                 for (const s of list) {
-                  io.log(`  ${style.cyan(s.id)}  ${s.title} ${style.dim(`(${s.model || "-"})`)}`);
+                  const wsName =
+                    String(s.workspaceRoot || "")
+                      .trim()
+                      .replace(/[\\/]+$/, "")
+                      .split(/[\\/]/)
+                      .filter(Boolean)
+                      .pop() || "-";
+                  io.log(`  ${style.cyan(s.id)}  ${s.title} ${style.dim(`(${wsName})`)}`);
                 }
                 io.log(style.dim("Hapus satu: /sessions delete <id> · Hapus semua: /sessions clear"));
               }
