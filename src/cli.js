@@ -876,7 +876,10 @@ export async function runCli(
             );
             continue;
           case "/tokens": {
-            const cachedNote = usageTotals.cached > 0 ? `, cached=${usageTotals.cached}` : "";
+            const cachedNote =
+              usageTotals.cached > 0
+                ? `, cached=${usageTotals.cached} (hemat ${Math.round(usageTotals.cached * 0.5)} / -50%)`
+                : "";
             io.log(
               `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`
             );

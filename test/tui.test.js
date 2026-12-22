@@ -1433,7 +1433,7 @@ test("Sidebar and verbose telemetry render Prompt Prefix Cache (-50%) badge when
       26
     ).frame
   );
-  assert.match(frame, /Cache: 32\.0k \(80% · -50%\)/);
+  assert.match(frame, /Hemat: 16\.0k \(80% cache\)/);
   assert.match(frame, /cache 32000 \(-50%\)/);
 });
 
@@ -1927,7 +1927,7 @@ test("Sidebar omits price estimate and redundant VERBOSE/AUTO badges while keepi
   );
   assert.doesNotMatch(frame, /Est:/);
   assert.doesNotMatch(frame, /VERBOSE\s*·\s*AUTO/);
-  assert.match(frame, /Cache: 80\.0k \(80% · -50%\)/);
+  assert.match(frame, /Hemat: 40\.0k \(80% cache\)/);
 });
 
 

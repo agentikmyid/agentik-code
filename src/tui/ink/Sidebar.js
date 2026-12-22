@@ -147,6 +147,7 @@ function SidebarBase({ state, palette, height = 24 }) {
   const trajCount = buildTrajectoryItems(timeline).length;
 
   const cachedTok = Math.max(0, Number(usage.cached) || 0);
+  const savedTok = Math.round(cachedTok * 0.5);
   const cachePct = usage.prompt > 0 && cachedTok > 0 ? Math.min(99, Math.round((cachedTok / usage.prompt) * 100)) : 0;
   const innerHeight = Math.max(12, (Number(height) || 24) - 2);
   const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
@@ -196,9 +197,13 @@ function SidebarBase({ state, palette, height = 24 }) {
     )
   );
   if (cachedTok > 0) {
+    const cacheLabel =
+      cachePct > 0
+        ? 'Hemat: ' + formatTokens(savedTok) + ' (' + cachePct + '% cache)'
+        : 'Hemat: ' + formatTokens(savedTok) + ' (cache -50%)';
     rows.push(
       paint(
-        clip('Cache: ' + formatTokens(cachedTok) + (cachePct > 0 ? ' (' + cachePct + '% · -50%)' : ' (-50%)'), INNER_WIDTH),
+        clip(cacheLabel, INNER_WIDTH),
         palette.emerald,
         { mode }
       )
