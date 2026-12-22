@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export const IGNORED_DIRS = new Set([
   ".git",
@@ -332,7 +332,13 @@ export const TOOL_SCHEMAS = Object.freeze([
 
 function isOutsideRoot(root, candidate) {
   const rel = relative(root, candidate);
-  return rel.startsWith("..") || rel === ".." || (sep === "\\" && /^[a-zA-Z]:/.test(rel));
+  return (
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    rel.startsWith("../") ||
+    (sep === "\\" && /^[a-zA-Z]:/.test(rel)) ||
+    isAbsolute(rel)
+  );
 }
 
 export function resolveInsideWorkspace(workspaceRoot, relPath = ".") {
@@ -447,10 +453,20 @@ export function readFileTool(workspaceRoot, args = {}) {
   if (!args.path) throw new Error("Parameter path wajib diisi.");
   const full = resolveInsideWorkspace(workspaceRoot, args.path);
   if (!existsSync(full)) throw new Error(`File tidak ditemukan: ${args.path}`);
+  const st = statSync(full);
+  if (st.isDirectory()) {
+    throw new Error(`Path adalah direktori, bukan file: ${args.path} (gunakan list_dir untuk melihat isinya).`);
+  }
 
   const lines = readFileSync(full, "utf8").split(/\r?\n/);
-  const start = Math.max(Number(args.start_line) || 1, 1);
-  const end = Math.min(Number(args.end_line) || start + 249, lines.length);
+  const rawStart = Number(args.start_line);
+  const start = Number.isFinite(rawStart) && rawStart >= 1 ? Math.floor(rawStart) : 1;
+  if (start > lines.length) {
+    return `File: ${args.path} (baris diminta ${start} melebihi total ${lines.length} baris)`;
+  }
+  const rawEnd = Number(args.end_line);
+  const requestedEnd = Number.isFinite(rawEnd) && rawEnd >= 1 ? Math.floor(rawEnd) : start + 249;
+  const end = Math.min(Math.max(requestedEnd, start), lines.length);
   const slice = lines.slice(start - 1, end);
   const numbered = slice.map((line, idx) => `${start + idx}: ${line}`).join("\n");
   const header = `File: ${args.path} (baris ${start}-${end} dari ${lines.length})`;
@@ -786,8 +802,32 @@ export function moveFileTool(workspaceRoot, args = {}) {
   const st = statSync(fromFull);
   if (!st.isFile()) throw new Error(`Sumber bukan file: ${args.from}`);
   if (fromFull === toFull) return `File tidak berubah (sumber dan tujuan sama): ${args.from}`;
+  const sameCaseInsensitive =
+    process.platform === "win32" &&
+    fromFull.toLowerCase() === toFull.toLowerCase() &&
+    fromFull !== toFull;
+  if (sameCaseInsensitive) {
+    try {
+      renameSync(fromFull, toFull);
+    } catch {
+      const tmpPath = `${fromFull}.acode-tmp-${process.pid}-${Date.now()}`;
+      renameSync(fromFull, tmpPath);
+      try {
+        renameSync(tmpPath, toFull);
+      } catch (err2) {
+        try {
+          renameSync(tmpPath, fromFull);
+        } catch {}
+        throw err2;
+      }
+    }
+    return `File berhasil dipindahkan: ${args.from} -> ${args.to}`;
+  }
   if (existsSync(toFull) && !args.overwrite) {
     throw new Error(`File tujuan sudah ada: ${args.to} (set overwrite: true jika ingin menimpa).`);
+  }
+  if (existsSync(toFull) && statSync(toFull).isDirectory()) {
+    throw new Error(`Tujuan adalah direktori: ${args.to}`);
   }
   mkdirSync(dirname(toFull), { recursive: true });
   try {
@@ -820,6 +860,42 @@ export function stripHtmlToText(html) {
     .replace(/\n[ \t]+/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+async function readResponseTextLimited(res, maxBytes) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const full = await res.text();
+    const truncatedByBytes = Buffer.byteLength(full, "utf8") > maxBytes;
+    return { text: truncatedByBytes ? full.slice(0, maxBytes) : full, truncatedByBytes };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let totalBytes = 0;
+  let text = "";
+  let truncatedByBytes = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - totalBytes;
+      if (value.byteLength > remaining) {
+        text += decoder.decode(value.subarray(0, remaining), { stream: false });
+        totalBytes += remaining;
+        truncatedByBytes = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+      totalBytes += value.byteLength;
+    }
+    if (!truncatedByBytes) {
+      text += decoder.decode();
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return { text, truncatedByBytes };
 }
 
 export async function webFetchTool(args = {}, options = {}) {
@@ -861,13 +937,23 @@ export async function webFetchTool(args = {}, options = {}) {
       },
     });
     const contentType = res.headers.get("content-type") || "unknown";
-    const rawText = await res.text();
     const isHtml = /text\/html|application\/xhtml\+xml/i.test(contentType);
+    const maxBytes = isHtml
+      ? Math.min(Math.max(maxChars * 8, 256 * 1024), 1024 * 1024)
+      : Math.min(Math.max(maxChars * 4, 64 * 1024), 512 * 1024);
+    const { text: rawText, truncatedByBytes } = await readResponseTextLimited(res, maxBytes);
     const cleaned = isHtml ? stripHtmlToText(rawText) : rawText;
-    const body =
-      cleaned.length > maxChars
-        ? `${cleaned.slice(0, maxChars)}\n... [dipotong ${cleaned.length - maxChars} karakter]`
-        : cleaned;
+    let body;
+    if (cleaned.length > maxChars) {
+      const reason = truncatedByBytes
+        ? `dipotong: batas stream ${Math.round(maxBytes / 1024)} KB & ${maxChars} karakter tercapai`
+        : `dipotong ${cleaned.length - maxChars} karakter`;
+      body = `${cleaned.slice(0, maxChars)}\n... [${reason}]`;
+    } else if (truncatedByBytes) {
+      body = `${cleaned}\n... [dipotong: respons melebihi batas baca ${Math.round(maxBytes / 1024)} KB]`;
+    } else {
+      body = cleaned;
+    }
     return `URL: ${res.url || parsedUrl.toString()}\nStatus: ${res.status} ${res.statusText}\nContent-Type: ${contentType}\n\n${body || "(konten kosong)"}`;
   } catch (err) {
     if (parentSignal?.aborted) {

@@ -9,6 +9,7 @@ import {
   formatMcpStatusSummary,
   formatMcpToolName,
   loadMcpServerConfigs,
+  resolveMcpSpawnSpec,
 } from "../src/mcp.js";
 import { executeTool } from "../src/tools.js";
 
@@ -179,3 +180,97 @@ test("createMcpManager connects stdio MCP server, exposes schemas, respects SAFE
     await cleanupTempDir(root);
   }
 });
+
+test("resolveMcpSpawnSpec wraps .cmd/.bat via cmd.exe on win32 and leaves .exe/posix direct", () => {
+  const winCmd = resolveMcpSpawnSpec("C:\\My Tools\\npx.cmd", ["-y", "@pkg/mcp", "dir with space"], {
+    platform: "win32",
+    env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+  });
+  assert.equal(winCmd.command, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(winCmd.windowsVerbatimArguments, true);
+  assert.deepEqual(winCmd.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.match(winCmd.args[3], /"C:\\My Tools\\npx\.cmd"/); 
+  assert.match(winCmd.args[3], /"dir with space"/);
+
+  const winExe = resolveMcpSpawnSpec("C:\\Program Files\\nodejs\\node.exe", ["server.js"], {
+    platform: "win32",
+    env: {},
+  });
+  assert.equal(winExe.command, "C:\\Program Files\\nodejs\\node.exe");
+  assert.equal(winExe.windowsVerbatimArguments, false);
+
+  const linuxCmd = resolveMcpSpawnSpec("npx", ["-y", "@pkg/mcp"], { platform: "linux", env: {} });
+  assert.equal(linuxCmd.command, "npx");
+  assert.equal(linuxCmd.windowsVerbatimArguments, false);
+});
+
+test("createMcpManager executes .cmd shim on Windows and survives mid-session server crash without uncaught EPIPE", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agentik-mcp-edge-"));
+  const fakeHome = join(root, "home");
+  const ws = join(root, "ws");
+  const binDir = join(root, "bin with space");
+  mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+
+  const crashServerScript = join(root, "crash-mcp.mjs");
+  writeFileSync(
+    crashServerScript,
+    `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  if (msg.id === undefined) return;
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} } } }) + "\\n");
+    return;
+  }
+  if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping", description: "ping" }, { name: "crash_now", description: "crash" }] } }) + "\\n");
+    return;
+  }
+  if (msg.method === "tools/call") {
+    if (msg.params?.name === "crash_now") {
+      process.exit(1);
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "PONG" }] } }) + "\\n");
+  }
+});
+`,
+    "utf8"
+  );
+
+  let command = process.execPath;
+  let args = [crashServerScript];
+  if (process.platform === "win32") {
+    const shimPath = join(binDir, "mock-mcp.cmd");
+    writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${crashServerScript}" %*\r\n`, "utf8");
+    command = shimPath;
+    args = [];
+  }
+
+  const manager = createMcpManager({
+    workspaceRoot: ws,
+    home: fakeHome,
+    extraServers: { crashdemo: { command, args } },
+  });
+  try {
+    const status = await manager.connectAll();
+    assert.equal(status.servers[0].ok, true);
+    const pong = await manager.callTool("mcp__crashdemo__ping", {});
+    assert.equal(pong, "PONG");
+
+    // Trigger crash mid-session -> must reject cleanly, never crash host process with EPIPE
+    await assert.rejects(() => manager.callTool("mcp__crashdemo__crash_now", {}), /berhenti|terputus|tidak aktif/i);
+    // Subsequent call after crash must also reject cleanly
+    await assert.rejects(() => manager.callTool("mcp__crashdemo__ping", {}), /tidak berjalan|tidak aktif/i);
+  } finally {
+    await manager.closeAll();
+    await cleanupTempDir(root);
+  }
+});
+

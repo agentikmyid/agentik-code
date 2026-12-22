@@ -116,6 +116,66 @@ export function formatMcpResult(result) {
   return JSON.stringify(result, null, 2);
 }
 
+function quoteWindowsCmdArg(arg) {
+  const s = String(arg ?? "");
+  if (!s) return '""';
+  if (!/[\s"&|<>^()!%]/.test(s)) return s;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function findWindowsCommandInPath(command, env = process.env) {
+  const pathStr = env.PATH || env.Path || "";
+  if (!pathStr) return null;
+  const pathExt = String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const hasExt = /\.[a-z0-9]+$/i.test(command);
+  const dirs = pathStr
+    .split(";")
+    .map((d) => d.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    if (hasExt) {
+      const candidate = join(dir, command);
+      if (existsSync(candidate)) return candidate;
+    } else {
+      for (const ext of pathExt) {
+        const candidate = join(dir, `${command}${ext}`);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveMcpSpawnSpec(command, args = [], opts = {}) {
+  const platform = opts.platform || process.platform;
+  const env = opts.env || process.env;
+  const cleanArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  if (platform !== "win32") {
+    return { command, args: cleanArgs, windowsVerbatimArguments: false };
+  }
+
+  let resolved = command;
+  if (!/[\\/]/.test(command) && !/\.exe$/i.test(command)) {
+    const found = findWindowsCommandInPath(command, env);
+    if (found) resolved = found;
+  }
+
+  if (/\.(cmd|bat)$/i.test(resolved)) {
+    const comspec = env.ComSpec || env.COMSPEC || "cmd.exe";
+    const cmdLine = `"${[quoteWindowsCmdArg(resolved), ...cleanArgs.map(quoteWindowsCmdArg)].join(" ")}"`;
+    return {
+      command: comspec,
+      args: ["/d", "/s", "/c", cmdLine],
+      windowsVerbatimArguments: true,
+    };
+  }
+
+  return { command: resolved, args: cleanArgs, windowsVerbatimArguments: false };
+}
+
 function killProcessTree(child) {
   if (!child || child.killed || child.exitCode !== null) return;
   try {
@@ -182,7 +242,15 @@ export function createMcpServerClient(serverConfig) {
   }
 
   function sendMessage(payload) {
-    if (!child || !child.stdin || child.stdin.destroyed) {
+    if (
+      !child ||
+      child.killed ||
+      child.exitCode !== null ||
+      !child.stdin ||
+      child.stdin.destroyed ||
+      child.stdin.writableEnded ||
+      !child.stdin.writable
+    ) {
       throw new Error(`Koneksi stdin MCP '${serverConfig.name}' tidak aktif.`);
     }
     child.stdin.write(JSON.stringify(payload) + "\n");
@@ -232,15 +300,27 @@ export function createMcpServerClient(serverConfig) {
 
   async function connect() {
     closed = false;
-    child = spawn(serverConfig.command, serverConfig.args, {
+    const env = { ...process.env, ...serverConfig.env };
+    const spawnSpec = resolveMcpSpawnSpec(serverConfig.command, serverConfig.args, { env });
+    const proc = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: serverConfig.cwd,
-      env: { ...process.env, ...serverConfig.env },
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments || undefined,
+    });
+    child = proc;
+
+    proc.stdin?.on("error", (err) => {
+      if (child === proc) {
+        rejectAllPending(
+          new Error(`Koneksi stdin MCP '${serverConfig.name}' terputus: ${err?.message || err}`)
+        );
+      }
     });
 
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
       buffer += chunk;
       let idx;
       while ((idx = buffer.indexOf("\n")) !== -1) {
@@ -249,18 +329,26 @@ export function createMcpServerClient(serverConfig) {
         handleLine(line);
       }
     });
+    proc.stdout.on("end", () => {
+      if (buffer.trim()) {
+        handleLine(buffer);
+        buffer = "";
+      }
+    });
 
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (chunk) => {
       stderrChunks.push(chunk);
       if (stderrChunks.length > 20) stderrChunks.shift();
     });
 
-    child.on("error", (err) => {
+    proc.on("error", (err) => {
+      if (child === proc) child = null;
       rejectAllPending(new Error(`Gagal menjalankan MCP '${serverConfig.name}': ${err.message}`));
     });
 
-    child.on("exit", (code) => {
+    proc.on("exit", (code) => {
+      if (child === proc) child = null;
       const tail = stderrChunks.join("").trim().slice(-300);
       rejectAllPending(
         new Error(

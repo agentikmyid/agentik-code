@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,3 +213,90 @@ test("editFileTool supports atomic multi-edit edits[] with CRLF preservation and
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("resolveInsideWorkspace allows filenames starting with '..' while still blocking traversal", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-dotdot-"));
+  try {
+    writeFileTool(ws, { path: "..env", content: "SECRET=1\n" });
+    writeFileTool(ws, { path: "..config.json", content: "{}\n" });
+    assert.equal(readFileSync(resolveInsideWorkspace(ws, "..env"), "utf8"), "SECRET=1\n");
+    assert.equal(readFileSync(resolveInsideWorkspace(ws, "..config.json"), "utf8"), "{}\n");
+    assert.throws(() => resolveInsideWorkspace(ws, ".."), /di luar workspace/i);
+    assert.throws(() => resolveInsideWorkspace(ws, "../escape.txt"), /di luar workspace/i);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("moveFileTool handles case-only rename safely without overwrite error or file loss", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-case-move-"));
+  try {
+    writeFileTool(ws, { path: "Foo.js", content: "export const n = 42;\n" });
+    const msg = moveFileTool(ws, { from: "Foo.js", to: "foo.js" });
+    assert.match(msg, /berhasil dipindahkan/i);
+    assert.equal(readFileSync(join(ws, "foo.js"), "utf8"), "export const n = 42;\n");
+    const entries = readdirSync(ws);
+    assert.ok(entries.includes("foo.js"), `Expected foo.js in ${JSON.stringify(entries)}`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("readFileTool handles directory target and out-of-range/inverted line bounds cleanly", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-read-edge-"));
+  try {
+    mkdirSync(join(ws, "folder"), { recursive: true });
+    writeFileTool(ws, { path: "short.txt", content: "line1\nline2\nline3" });
+
+    assert.throws(() => readFileTool(ws, { path: "folder" }), /direktori, bukan file/i);
+
+    const pastEof = readFileTool(ws, { path: "short.txt", start_line: 99, end_line: 120 });
+    assert.match(pastEof, /melebihi total 3 baris/i);
+
+    const inverted = readFileTool(ws, { path: "short.txt", start_line: 3, end_line: 1 });
+    assert.match(inverted, /baris 3-3 dari 3/);
+    assert.match(inverted, /3: line3/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("webFetchTool caps streamed response bytes without buffering huge bodies into RAM", async () => {
+  const chunk = "X".repeat(32 * 1024);
+  let chunksSent = 0;
+  let timer = null;
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    let closed = false;
+    res.on("close", () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+    });
+    const pump = () => {
+      if (closed || chunksSent >= 50) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      chunksSent++;
+      res.write(chunk);
+      timer = setTimeout(pump, 10);
+    };
+    pump();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const out = await webFetchTool({ url: `http://127.0.0.1:${port}/huge`, max_chars: 1000 });
+    assert.match(out, /Status: 200/);
+    assert.match(out, /batas stream 64 KB/i);
+    assert.ok(out.length < 2500, `Output too large: ${out.length}`);
+    // Must stop well before all 50 chunks (~1.6 MB) are sent
+    assert.ok(chunksSent < 20, `Expected early stream cancel, got ${chunksSent} chunks`);
+  } finally {
+    if (timer) clearTimeout(timer);
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+

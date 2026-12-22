@@ -531,31 +531,6 @@ export function AgentikTuiApp({
     }
   }, [bump]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const mgr = createMcpManager({
-      workspaceRoot: workspaceRootRef.current,
-      extraServers: config.mcpServers,
-    });
-    mcpManagerRef.current = mgr;
-    mgr
-      .connectAll()
-      .then((status) => {
-        if (cancelled || cleanedUpRef.current) return;
-        const okCount = status.servers.filter((s) => s.ok).length;
-        if (okCount > 0) {
-          stateRef.current.toast = `MCP terhubung: ${okCount} server (${status.tools.length} tool)`;
-          bump();
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      mgr.closeAll().catch(() => {});
-      if (mcpManagerRef.current === mgr) mcpManagerRef.current = null;
-    };
-  }, [config.mcpServers, bump]);
-
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
       stateRef.current.toast = msg;
@@ -572,6 +547,37 @@ export function AgentikTuiApp({
     [bump]
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    const mgr = createMcpManager({
+      workspaceRoot: workspaceRootRef.current,
+      extraServers: config.mcpServers,
+    });
+    mcpManagerRef.current = mgr;
+    mgr
+      .connectAll()
+      .then((status) => {
+        if (cancelled || cleanedUpRef.current || mcpManagerRef.current !== mgr) {
+          if (cancelled || cleanedUpRef.current) mgr.closeAll().catch(() => {});
+          return;
+        }
+        const okCount = status.servers.filter((s) => s.ok).length;
+        if (okCount > 0) {
+          showToast(`MCP terhubung: ${okCount} server (${status.tools.length} tool)`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      const active = mcpManagerRef.current;
+      mcpManagerRef.current = null;
+      if (active && active !== mgr) {
+        active.closeAll().catch(() => {});
+      }
+      mgr.closeAll().catch(() => {});
+    };
+  }, [config.mcpServers, showToast]);
+
   const quit = useCallback(
     (code = 0) => {
       if (cleanedUpRef.current) return;
@@ -581,6 +587,11 @@ export function AgentikTuiApp({
       streamBumpTimerRef.current = null;
       clearTimeout(spinnerTimerRef.current);
       spinnerTimerRef.current = null;
+      const activeMcp = mcpManagerRef.current;
+      if (activeMcp) {
+        mcpManagerRef.current = null;
+        activeMcp.closeAll().catch(() => {});
+      }
       if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
         activeControllerRef.current.abort();
       }
@@ -1177,11 +1188,20 @@ export function AgentikTuiApp({
             pushSystem("Menghubungkan ulang MCP servers...", "info");
             Promise.resolve(prev?.closeAll?.())
               .catch(() => {})
-              .then(() => nextMgr.connectAll())
+              .then(() => {
+                if (cleanedUpRef.current || mcpManagerRef.current !== nextMgr) return null;
+                return nextMgr.connectAll();
+              })
               .then((status) => {
+                if (!status) return;
+                if (cleanedUpRef.current || mcpManagerRef.current !== nextMgr) {
+                  nextMgr.closeAll().catch(() => {});
+                  return;
+                }
                 pushSystem(formatMcpStatusSummary(status), "info");
               })
               .catch((err) => {
+                if (cleanedUpRef.current || mcpManagerRef.current !== nextMgr) return;
                 pushSystem(`Gagal reload MCP: ${err?.message || String(err)}`, "error");
               });
             return;

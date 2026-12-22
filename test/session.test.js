@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -687,6 +687,47 @@ test("compactConversation preserves latest active user prompt even during long m
   assert.equal(copyManual[3].role, "assistant");
   assert.equal(copyManual.filter((m) => m.role === "user").length, 1);
 });
+
+test("undoManager returns false for invalid/dir paths and preserves binary files byte-for-byte", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-undo-bin-"));
+  try {
+    const undo = createUndoManager(ws);
+    mkdirSync(join(ws, "subdir"), { recursive: true });
+
+    // Invalid outside-workspace paths and directories must return false without pushing
+    assert.equal(undo.recordBeforeMutate("../escape.txt", "write_file"), false);
+    assert.equal(undo.recordBeforeMutate("subdir", "delete_file"), false);
+    assert.equal(undo.recordBeforeMove("../escape.txt", "a.bin", "move_file"), false);
+    assert.equal(undo.recordBeforeMove("subdir", "subdir2", "move_file"), false);
+    assert.equal(undo.count(), 0);
+
+    // Binary file delete + undo must restore exact raw bytes
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80]);
+    const binPath = join(ws, "logo.png");
+    writeFileSync(binPath, rawBytes);
+    assert.equal(undo.recordBeforeMutate("logo.png", "delete_file"), true);
+    unlinkSync(binPath);
+    assert.equal(existsSync(binPath), false);
+
+    const r1 = undo.undoLast();
+    assert.equal(r1.ok, true);
+    assert.equal(Buffer.compare(readFileSync(binPath), rawBytes), 0);
+
+    // Binary file move + undo must also restore exact raw bytes
+    const movedPath = join(ws, "moved.png");
+    assert.equal(undo.recordBeforeMove("logo.png", "moved.png", "move_file"), true);
+    writeFileSync(movedPath, rawBytes);
+    unlinkSync(binPath);
+
+    const r2 = undo.undoLast();
+    assert.equal(r2.ok, true);
+    assert.equal(existsSync(movedPath), false);
+    assert.equal(Buffer.compare(readFileSync(binPath), rawBytes), 0);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 
 

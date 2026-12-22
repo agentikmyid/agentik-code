@@ -341,6 +341,62 @@ export async function parseSseStream(body, callbacks = null) {
     signal.addEventListener("abort", onAbort, { once: true });
   }
 
+  const processRawEvent = (rawEvent) => {
+    const dataLines = rawEvent
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim());
+
+    for (const payload of dataLines) {
+      if (!payload || payload === "[DONE]") continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      if (parsed.usage) usage = parsed.usage;
+
+      const delta = parsed?.choices?.[0]?.delta;
+      if (!delta) continue;
+
+      const reasoningChunk = extractReasoningField(delta);
+      if (reasoningChunk.length > 0) {
+        emitReasoning(reasoningChunk);
+      }
+
+      if (typeof delta.content === "string" && delta.content.length > 0) {
+        processContentChunk(delta.content);
+      }
+
+      if (Array.isArray(delta.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = tc.index ?? 0;
+          if (!toolMap.has(idx)) {
+            toolMap.set(idx, {
+              id: tc.id || `call_${idx}`,
+              type: "function",
+              function: { name: "", arguments: "" },
+            });
+          }
+          const entry = toolMap.get(idx);
+          if (tc.id) entry.id = tc.id;
+          if (tc.function?.name) entry.function.name += tc.function.name;
+          if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+          if (onToolCallDelta) {
+            onToolCallDelta({
+              index: idx,
+              id: entry.id,
+              name: entry.function.name,
+              argumentsChunk: tc.function?.arguments || "",
+              argumentsSoFar: entry.function.arguments,
+            });
+          }
+        }
+      }
+    }
+  };
+
   try {
     while (true) {
       const { value, done } = await reader.read();
@@ -350,66 +406,23 @@ export async function parseSseStream(body, callbacks = null) {
         err.name = "AbortError";
         throw err;
       }
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const rawEvent of buffer.split(/\r?\n\r?\n/)) {
+            if (rawEvent.trim()) processRawEvent(rawEvent);
+          }
+          buffer = "";
+        }
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
 
       const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() || "";
 
       for (const rawEvent of events) {
-        const dataLines = rawEvent
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trim());
-
-        for (const payload of dataLines) {
-          if (!payload || payload === "[DONE]") continue;
-          let parsed;
-          try {
-            parsed = JSON.parse(payload);
-          } catch {
-            continue;
-          }
-          if (parsed.usage) usage = parsed.usage;
-
-          const delta = parsed?.choices?.[0]?.delta;
-          if (!delta) continue;
-
-          const reasoningChunk = extractReasoningField(delta);
-          if (reasoningChunk.length > 0) {
-            emitReasoning(reasoningChunk);
-          }
-
-          if (typeof delta.content === "string" && delta.content.length > 0) {
-            processContentChunk(delta.content);
-          }
-
-          if (Array.isArray(delta.tool_calls)) {
-            for (const tc of delta.tool_calls) {
-              const idx = tc.index ?? 0;
-              if (!toolMap.has(idx)) {
-                toolMap.set(idx, {
-                  id: tc.id || `call_${idx}`,
-                  type: "function",
-                  function: { name: "", arguments: "" },
-                });
-              }
-              const entry = toolMap.get(idx);
-              if (tc.id) entry.id = tc.id;
-              if (tc.function?.name) entry.function.name += tc.function.name;
-              if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
-              if (onToolCallDelta) {
-                onToolCallDelta({
-                  index: idx,
-                  id: entry.id,
-                  name: entry.function.name,
-                  argumentsChunk: tc.function?.arguments || "",
-                  argumentsSoFar: entry.function.arguments,
-                });
-              }
-            }
-          }
-        }
+        processRawEvent(rawEvent);
       }
     }
   } finally {

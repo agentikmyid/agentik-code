@@ -787,8 +787,7 @@ export async function runAgentTurn({
           (toolName === "edit_file" || toolName === "write_file" || toolName === "delete_file") &&
           parsedArgs.path
         ) {
-          undoManager.recordBeforeMutate(parsedArgs.path, toolName);
-          recordedUndo = true;
+          recordedUndo = undoManager.recordBeforeMutate(parsedArgs.path, toolName) !== false;
         } else if (
           undoManager &&
           toolName === "move_file" &&
@@ -796,8 +795,7 @@ export async function runAgentTurn({
           parsedArgs.to &&
           typeof undoManager.recordBeforeMove === "function"
         ) {
-          undoManager.recordBeforeMove(parsedArgs.from, parsedArgs.to, toolName);
-          recordedUndo = true;
+          recordedUndo = undoManager.recordBeforeMove(parsedArgs.from, parsedArgs.to, toolName) !== false;
         }
         let result = await executeTool(workspaceRoot, toolName, parsedArgs, {
           signal,
@@ -806,6 +804,8 @@ export async function runAgentTurn({
             emit({ type: "tool_output_delta", id: tc.id, name: toolName, chunk });
           },
         });
+        // File mutation already succeeded on disk; keep snapshot even if post-edit hooks fail/abort.
+        recordedUndo = false;
         if (loopCheck.action === "warn") {
           result = `${loopCheck.warning}\n\n${result}`;
         }

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildSystemPrompt, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, formatApiError } from "../src/client.js";
+import { createUndoManager } from "../src/session.js";
 import { writeFileTool } from "../src/tools.js";
 
 test("end-to-end SSE streaming agentic loop executes read_file and edit_file", async () => {
@@ -923,3 +924,204 @@ test("buildSystemPrompt encourages parallel read batching & multi-edit edits[] a
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("runAgentTurn preserves prior undo snapshot when a failed tool call does not record a snapshot", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-undo-safe-"));
+  writeFileTool(ws, { path: "good.txt", content: "v1\n" });
+  const undo = createUndoManager(ws);
+
+  let step = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      step++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (step === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "ok_edit",
+                      type: "function",
+                      function: {
+                        name: "edit_file",
+                        arguments: JSON.stringify({ path: "good.txt", target: "v1", replacement: "v2" }),
+                      },
+                    },
+                    {
+                      id: "bad_outside",
+                      type: "function",
+                      function: {
+                        name: "write_file",
+                        arguments: JSON.stringify({ path: "../outside.txt", content: "nope" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Selesai." } }] }));
+      }
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "edit lalu coba tulis di luar" },
+    ];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 4,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      undoManager: undo,
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+    });
+    assert.equal(res.finished, true);
+    assert.equal(readFileSync(join(ws, "good.txt"), "utf8"), "v2\n");
+    // Snapshot for good.txt MUST still exist even though ../outside.txt failed
+    assert.equal(undo.count(), 1);
+    const u = undo.undoLast();
+    assert.equal(u.ok, true);
+    assert.equal(readFileSync(join(ws, "good.txt"), "utf8"), "v1\n");
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("runAgentTurn keeps undo snapshot when post-edit hook confirmation aborts after file mutation", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-undo-hook-"));
+  writeFileTool(ws, { path: "app.js", content: "export const x = 1;\n" });
+  writeFileTool(ws, {
+    path: ".agentik-hooks.json",
+    content: JSON.stringify({ post_edit: [{ match: "*.js", command: "echo ok" }] }),
+  });
+  const undo = createUndoManager(ws);
+
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "edit_1",
+                    type: "function",
+                    function: {
+                      name: "edit_file",
+                      arguments: JSON.stringify({ path: "app.js", target: "x = 1", replacement: "x = 2" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+      );
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "ubah app.js" },
+    ];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 4,
+        stream: false,
+        hooksTrustHome: ws,
+        persistHookTrust: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      undoManager: undo,
+      confirmAction: async (toolName) => {
+        if (toolName === "run_hooks") {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        return true;
+      },
+      io: { log: () => {}, error: () => {}, write: () => {} },
+    });
+    assert.equal(res.aborted, true);
+    assert.equal(readFileSync(join(ws, "app.js"), "utf8"), "export const x = 2;\n");
+    // Snapshot must NOT be discarded because edit_file already mutated app.js
+    assert.equal(undo.count(), 1);
+    assert.equal(undo.undoLast().ok, true);
+    assert.equal(readFileSync(join(ws, "app.js"), "utf8"), "export const x = 1;\n");
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("createChatCompletion flushes final SSE event without trailing blank line at EOF", async () => {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("data: " + JSON.stringify({ choices: [{ delta: { content: "Halo " } }] }) + "\n\n");
+      // Final chunk ends at EOF with no trailing \n\n
+      res.end(
+        "data: " +
+          JSON.stringify({
+            choices: [{ delta: { content: "dunia!" } }],
+            usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+          })
+      );
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const res = await createChatCompletion({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-hydrogen",
+      messages: [{ role: "user", content: "hi" }],
+      stream: true,
+    });
+    assert.equal(res.message.content, "Halo dunia!");
+    assert.deepEqual(res.usage, { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 });
+  } finally {
+    server.close();
+  }
+});
+
+

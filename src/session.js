@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -202,15 +203,29 @@ export function createUndoManager(workspaceRoot) {
 
   const restoreEntry = (entry) => {
     if (entry.kind === "move") {
-      if (entry.fromExisted) {
-        mkdirSync(dirname(entry.fromFull), { recursive: true });
-        writeFileSync(entry.fromFull, entry.fromContent ?? "", "utf8");
-      }
-      if (entry.toExisted) {
-        mkdirSync(dirname(entry.toFull), { recursive: true });
-        writeFileSync(entry.toFull, entry.toPreviousContent ?? "", "utf8");
-      } else if (existsSync(entry.toFull)) {
-        unlinkSync(entry.toFull);
+      const sameCaseInsensitive =
+        process.platform === "win32" &&
+        entry.fromFull.toLowerCase() === entry.toFull.toLowerCase() &&
+        entry.fromFull !== entry.toFull;
+      if (sameCaseInsensitive) {
+        if (existsSync(entry.toFull)) {
+          renameSync(entry.toFull, entry.fromFull);
+        }
+        if (entry.fromExisted) {
+          mkdirSync(dirname(entry.fromFull), { recursive: true });
+          writeFileSync(entry.fromFull, entry.fromContent ?? "");
+        }
+      } else {
+        if (entry.fromExisted) {
+          mkdirSync(dirname(entry.fromFull), { recursive: true });
+          writeFileSync(entry.fromFull, entry.fromContent ?? "");
+        }
+        if (entry.toExisted) {
+          mkdirSync(dirname(entry.toFull), { recursive: true });
+          writeFileSync(entry.toFull, entry.toPreviousContent ?? "");
+        } else if (entry.toFull !== entry.fromFull && existsSync(entry.toFull)) {
+          unlinkSync(entry.toFull);
+        }
       }
       return {
         ok: true,
@@ -220,7 +235,7 @@ export function createUndoManager(workspaceRoot) {
     }
     if (entry.existed) {
       mkdirSync(dirname(entry.full), { recursive: true });
-      writeFileSync(entry.full, entry.previousContent ?? "", "utf8");
+      writeFileSync(entry.full, entry.previousContent ?? "");
       return {
         ok: true,
         path: entry.path,
@@ -247,7 +262,10 @@ export function createUndoManager(workspaceRoot) {
       try {
         const full = resolveInsideWorkspace(workspaceRoot, relPath);
         const existed = existsSync(full);
-        const previousContent = existed ? readFileSync(full, "utf8") : null;
+        if (existed && statSync(full).isDirectory()) {
+          return false;
+        }
+        const previousContent = existed ? readFileSync(full) : null;
         stack.push({
           path: relPath,
           full,
@@ -258,9 +276,9 @@ export function createUndoManager(workspaceRoot) {
           timestamp: Date.now(),
         });
         if (stack.length > 60) stack.shift();
-        return previousContent;
+        return true;
       } catch {
-        return null;
+        return false;
       }
     },
 
@@ -269,9 +287,15 @@ export function createUndoManager(workspaceRoot) {
         const fromFull = resolveInsideWorkspace(workspaceRoot, fromRelPath);
         const toFull = resolveInsideWorkspace(workspaceRoot, toRelPath);
         const fromExisted = existsSync(fromFull);
-        const fromContent = fromExisted ? readFileSync(fromFull, "utf8") : null;
+        if (fromExisted && statSync(fromFull).isDirectory()) {
+          return false;
+        }
         const toExisted = existsSync(toFull);
-        const toPreviousContent = toExisted ? readFileSync(toFull, "utf8") : null;
+        if (toExisted && statSync(toFull).isDirectory()) {
+          return false;
+        }
+        const fromContent = fromExisted ? readFileSync(fromFull) : null;
+        const toPreviousContent = toExisted ? readFileSync(toFull) : null;
         stack.push({
           kind: "move",
           path: `${fromRelPath} -> ${toRelPath}`,
@@ -288,9 +312,9 @@ export function createUndoManager(workspaceRoot) {
           timestamp: Date.now(),
         });
         if (stack.length > 60) stack.shift();
-        return fromContent;
+        return true;
       } catch {
-        return null;
+        return false;
       }
     },
 
