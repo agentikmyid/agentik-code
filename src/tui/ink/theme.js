@@ -439,3 +439,36 @@ export function getInkPalette(themeNameOrEnv = DEFAULT_THEME, env = process.env)
   if (mode === "basic") return BASE_PALETTES.basic;
   return TRUECOLOR_CACHE.get(themeName) || TRUECOLOR_CACHE.get(DEFAULT_THEME);
 }
+
+/**
+ * Converts a #RRGGBB hex color into an ANSI truecolor background escape (SGR 48;2).
+ * Returns an empty string for invalid or non-hex values.
+ */
+export function hexToBgAnsi(hex) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(String(hex || "").trim());
+  if (!m) return "";
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `\x1b[48;2;${r};${g};${b}m`;
+}
+
+/**
+ * Paints spare bottom row(s) left unpainted on Windows (rawRows > renderRows)
+ * using the exact SGR background color of the active theme, without moving Ink's
+ * cursor or scrolling the terminal buffer.
+ */
+export function buildBottomRowFillEscape(rawRows, renderRows, bgHex) {
+  const total = Math.max(0, Math.floor(Number(rawRows) || 0));
+  const rendered = Math.max(0, Math.floor(Number(renderRows) || 0));
+  if (total <= rendered) return "";
+  const sgrBg = hexToBgAnsi(bgHex);
+  if (!sgrBg) return "";
+  let seq = "\x1b7";
+  for (let r = rendered + 1; r <= total; r++) {
+    seq += `\x1b[${r};1H${sgrBg}\x1b[2K`;
+  }
+  seq += "\x1b[0m\x1b8";
+  return seq;
+}

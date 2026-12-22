@@ -46,6 +46,7 @@ import { InputBar } from "./InputBar.js";
 import { ModalOverlay } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
+  buildBottomRowFillEscape,
   DEFAULT_ICON_MODE,
   DEFAULT_THEME,
   getInkPalette,
@@ -390,7 +391,8 @@ export function AgentikTuiApp({
   const { exit } = useApp();
   const winSize = useWindowSize();
   const cols = winSize?.columns || process.stdout.columns || 100;
-  const rows = resolveRenderRows(winSize?.rows || process.stdout.rows || 30);
+  const rawRows = winSize?.rows || process.stdout.rows || 30;
+  const rows = resolveRenderRows(rawRows);
 
   const workspaceRootRef = useRef(initialWorkspaceRoot);
   const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
@@ -2519,11 +2521,12 @@ export function AgentikTuiApp({
     try {
       const oscBg = `\x1b]11;${activePalette.bg}\x07`;
       const oscFg = activePalette.text ? `\x1b]10;${activePalette.text}\x07` : "";
-      process.stdout.write(`${oscBg}${oscFg}`);
+      const bottomRowFill = buildBottomRowFillEscape(rawRows, rows, activePalette.bg);
+      process.stdout.write(`${oscBg}${oscFg}${bottomRowFill}`);
     } catch {
       // ignore
     }
-  }, [activePalette?.bg, activePalette?.text]);
+  }, [activePalette?.bg, activePalette?.text, rawRows, rows, cols]);
 
   const handleLayout = useCallback((layout) => {
     layoutRef.current = layout;

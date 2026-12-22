@@ -12,7 +12,7 @@ import {
   resolveSlashEnter,
 } from "./constants.js";
 import { AgentikTuiApp, AgentikTuiView } from "./ink/App.js";
-import { getInkPalette } from "./ink/theme.js";
+import { getInkPalette, hexToBgAnsi } from "./ink/theme.js";
 
 export {
   AgentikTuiApp,
@@ -205,7 +205,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
   const initialPalette = getInkPalette(config?.theme);
   const oscBg = initialPalette.bg ? `\x1b]11;${initialPalette.bg}\x07` : "";
   const oscFg = initialPalette.text ? `\x1b]10;${initialPalette.text}\x07` : "";
-  stdout.write(`\x1b[?1049h\x1b]0;AgentikCode\x07${oscBg}${oscFg}\x1b[2J\x1b[H`);
+  const sgrBg = hexToBgAnsi(initialPalette.bg);
+  stdout.write(`\x1b[?1049h\x1b]0;AgentikCode\x07${oscBg}${oscFg}${sgrBg}\x1b[2J\x1b[0m\x1b[H`);
   if (process.stdin.isTTY) {
     setMouseTracking(true);
   }

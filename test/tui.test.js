@@ -17,7 +17,15 @@ import {
   resolveSlashEnter,
 } from "../src/tui/app.js";
 import { formatElapsed } from "../src/tui/constants.js";
-import { getInkIcons, getInkPalette, resolveIconMode, resolveThemeName, THEME_PRESETS } from "../src/tui/ink/theme.js";
+import {
+  buildBottomRowFillEscape,
+  getInkIcons,
+  getInkPalette,
+  hexToBgAnsi,
+  resolveIconMode,
+  resolveThemeName,
+  THEME_PRESETS,
+} from "../src/tui/ink/theme.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1277,6 +1285,10 @@ test("resolveRenderRows keeps Windows frame 1 row below viewport to preserve Ink
     resolveRenderRows(30, "win32")
   );
   assert.equal(rendered.frame.split("\n").length, 29);
+  assert.equal(hexToBgAnsi("#08090A"), "\x1b[48;2;8;9;10m");
+  assert.equal(hexToBgAnsi("invalid"), "");
+  assert.equal(buildBottomRowFillEscape(30, 30, "#08090A"), "");
+  assert.equal(buildBottomRowFillEscape(30, 29, "#08090A"), "\x1b7\x1b[30;1H\x1b[48;2;8;9;10m\x1b[2K\x1b[0m\x1b8");
 });
 
 test("fetchAvailableModels and Model Picker sync strictly to API key package models (no Bundle leak into Gemini)", async () => {
