@@ -289,7 +289,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload)", args: "[reload]" },
   { cmd: "/clear", desc: "Bersihkan layar chat (konteks percakapan tetap aktif)", args: "" },
   { cmd: "/new", desc: "Mulai sesi baru & reset konteks percakapan", args: "" },
-  { cmd: "/update", desc: "Cek versi terbaru Agentik Code di npm", args: "" },
+  { cmd: "/update", desc: "Cek & langsung install versi terbaru Agentik Code", args: "" },
   { cmd: "/help", desc: "Tampilkan panduan shortcut & perintah", args: "" },
   { cmd: "/exit", desc: "Keluar dari Agentik Code", args: "" },
 ];

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { VERSION } from "./config.js";
 export const PACKAGE_NAME = "agentikcode";
 export const NPM_LATEST_URL = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`;
 export const UPDATE_COMMAND = `npm i -g ${PACKAGE_NAME}@latest`;
-export const DEFAULT_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 export const DEFAULT_TIMEOUT_MS = 2500;
 
 function parseSemver(raw) {
@@ -145,6 +145,78 @@ export function installLatestUpdate(options = {}) {
 }
 
 /**
+ * Async variant of installLatestUpdate for non-blocking execution inside the TUI.
+ * Returns Promise<{ ok, status, command, stdout, stderr, error }>.
+ */
+export function installLatestUpdateAsync(options = {}) {
+  const {
+    spawnImpl = spawn,
+    platform = process.platform,
+    verbose = false,
+  } = options;
+  const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
+  const args = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
+  if (verbose) {
+    args.push("--loglevel=http");
+  }
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    let child;
+    try {
+      child = spawnImpl(npmCmd, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: platform === "win32",
+        windowsHide: true,
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        status: 1,
+        command: UPDATE_COMMAND,
+        stdout: "",
+        stderr: "",
+        error: err?.message || String(err),
+      });
+      return;
+    }
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (err) => {
+      finish({
+        ok: false,
+        status: 1,
+        command: UPDATE_COMMAND,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        error: err?.message || String(err),
+      });
+    });
+    child.on("close", (code) => {
+      const status = typeof code === "number" ? code : 1;
+      finish({
+        ok: status === 0,
+        status,
+        command: UPDATE_COMMAND,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        error: status === 0 ? "" : stderr.trim().split(/\r?\n/).slice(-3).join(" ").trim(),
+      });
+    });
+  });
+}
+
+/**
  * Non-blocking check against npm registry with local cache and short timeout.
  * Returns { currentVersion, latestVersion, command, fromCache } when a newer version exists, or null.
  */
@@ -260,6 +332,7 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
     isDevCheckout = isLocalDevCheckout(),
     checkForUpdatesImpl = checkForUpdates,
     installLatestUpdateImpl = installLatestUpdate,
+    confirmUpdateImpl = null,
     relaunchImpl = null,
     currentVersion = VERSION,
   } = options;
@@ -279,12 +352,26 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
     return { status: "up-to-date" };
   }
 
-  io.log(
-    `Update baru tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Auto-updating via "${info.command}"...`
-  );
-  const details = formatUpdateDetails(info);
-  if (details) {
-    io.log(details);
+  if (typeof confirmUpdateImpl === "function") {
+    io.log(`Update baru tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}).`);
+    const details = formatUpdateDetails(info);
+    if (details) {
+      io.log(details);
+    }
+    const approved = await confirmUpdateImpl(info);
+    if (!approved) {
+      io.log(`Update dilewati. Ketik /update kapan saja untuk menginstall v${info.latestVersion}.`);
+      return { status: "declined", info };
+    }
+    io.log(`Menginstall v${info.latestVersion} via "${info.command}"...`);
+  } else {
+    io.log(
+      `Update baru tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Auto-updating via "${info.command}"...`
+    );
+    const details = formatUpdateDetails(info);
+    if (details) {
+      io.log(details);
+    }
   }
   const res = installLatestUpdateImpl();
   if (!res.ok) {

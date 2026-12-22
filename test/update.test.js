@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
   formatUpdateDetails,
   formatUpdateNotice,
   installLatestUpdate,
+  installLatestUpdateAsync,
   isNewerVersion,
   maybeAutoUpdateOnStartup,
   UPDATE_COMMAND,
@@ -297,3 +299,90 @@ test("transparent download details, metadata caching, and verbose HTTP npm loggi
     rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("maybeAutoUpdateOnStartup supports confirmUpdateImpl prompt and installLatestUpdateAsync", async () => {
+  const logs = [];
+  const io = { log: (m) => logs.push(m), error: (m) => logs.push(m) };
+  const mockUpdateInfo = {
+    currentVersion: "2.2.3",
+    latestVersion: "2.2.4",
+    command: UPDATE_COMMAND,
+  };
+
+  // Declined prompt skips installation
+  let installCalls = 0;
+  const declined = await maybeAutoUpdateOnStartup({
+    autoUpdate: true,
+    isTTY: true,
+    isDevCheckout: false,
+    env: {},
+    io,
+    checkForUpdatesImpl: async () => mockUpdateInfo,
+    confirmUpdateImpl: async () => false,
+    installLatestUpdateImpl: () => {
+      installCalls++;
+      return { ok: true, status: 0 };
+    },
+  });
+  assert.equal(declined.status, "declined");
+  assert.equal(installCalls, 0);
+
+  // Approved prompt runs installation and relaunch
+  let relaunched = false;
+  const approved = await maybeAutoUpdateOnStartup({
+    autoUpdate: true,
+    isTTY: true,
+    isDevCheckout: false,
+    env: {},
+    io,
+    checkForUpdatesImpl: async () => mockUpdateInfo,
+    confirmUpdateImpl: async () => true,
+    installLatestUpdateImpl: () => {
+      installCalls++;
+      return { ok: true, status: 0 };
+    },
+    relaunchImpl: () => {
+      relaunched = true;
+      return 0;
+    },
+  });
+  assert.equal(approved.status, "updated-relaunch");
+  assert.equal(installCalls, 1);
+  assert.equal(relaunched, true);
+
+  // Async installer resolves cleanly on close(0) and captures error on failure
+  const okRes = await installLatestUpdateAsync({
+    platform: "linux",
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stdout.emit("data", "added 1 package\n");
+        child.emit("close", 0);
+      });
+      return child;
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.status, 0);
+  assert.match(okRes.stdout, /added 1 package/);
+
+  const failRes = await installLatestUpdateAsync({
+    platform: "linux",
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stderr.emit("data", "EACCES permission denied\n");
+        child.emit("close", 1);
+      });
+      return child;
+    },
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.status, 1);
+  assert.match(failRes.error, /EACCES/);
+});
+

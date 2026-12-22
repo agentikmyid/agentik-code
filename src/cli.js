@@ -461,12 +461,28 @@ export async function runCli(
     return runDoctor(config, io);
   }
 
-  // Startup auto-update (interactive TTY only, skips local dev git checkouts unless --auto-update)
+  // Startup update check & prompt (interactive TTY only, skips local dev git checkouts unless --auto-update)
   if (!flags.prompt && process.stdin.isTTY && process.stdout.isTTY) {
+    const skipPrompt = Boolean(flags.auto || flags["auto-update"]);
     const startupUpdate = await maybeAutoUpdateOnStartup({
       autoUpdate: config.autoUpdate,
       forceAutoUpdate: Boolean(flags["auto-update"]),
       io,
+      confirmUpdateImpl: skipPrompt
+        ? null
+        : async (info) => {
+            const rl = createInterface({ input: process.stdin, output: process.stdout });
+            try {
+              const ans = (
+                await rl.question(`Install v${info.latestVersion} sekarang via "${info.command}"? [Y/n]: `)
+              )
+                .trim()
+                .toLowerCase();
+              return ans === "" || ans === "y" || ans === "yes";
+            } finally {
+              rl.close();
+            }
+          },
       relaunchImpl: () => {
         const entry = process.argv[1];
         if (!entry) return 0;
@@ -871,6 +887,23 @@ export async function runCli(
             if (info) {
               pendingUpdateInfo = null;
               io.log(style.yellow(formatUpdateNotice(info)));
+              const details = formatUpdateDetails(info);
+              if (details) io.log(style.dim(details));
+              io.log(style.cyan(`Menginstall v${info.latestVersion} via ${info.command}...`));
+              const res = installLatestUpdate();
+              if (res.ok) {
+                io.log(
+                  style.green(
+                    `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tutup dan buka lagi acode untuk memakai versi baru.`
+                  )
+                );
+              } else {
+                io.error(
+                  style.red(
+                    `[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Coba jalankan manual: ${info.command}`
+                  )
+                );
+              }
             } else {
               io.log(style.green(`Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`));
             }

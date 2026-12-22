@@ -29,7 +29,7 @@ import {
   resolveWorkspaceTarget,
   saveSession,
 } from "../../session.js";
-import { checkForUpdates, formatUpdateNotice } from "../../update.js";
+import { checkForUpdates, formatUpdateNotice, installLatestUpdateAsync } from "../../update.js";
 import { copyToClipboard } from "../console.js";
 import {
   buildTrajectoryItems,
@@ -667,7 +667,7 @@ export function AgentikTuiApp({
       .then((info) => {
         if (cleanedUpRef.current || !info) return;
         stateRef.current.updateInfo = info;
-        showToast(formatUpdateNotice(info), 6500);
+        showToast(`Update tersedia: v${info.latestVersion} — ketik /update untuk langsung install`, 6500);
       })
       .catch(() => {});
     return () => {
@@ -1307,25 +1307,52 @@ export function AgentikTuiApp({
           showToast("Sesi baru dimulai (konteks & token di-reset).");
           return;
         case "/update":
+          if (st.updating) {
+            showToast("Proses update sedang berjalan...", 2500);
+            return;
+          }
+          st.updating = true;
           showToast("Mengecek versi terbaru di npm...", 3000);
           checkForUpdates({ force: true })
-            .then((info) => {
+            .then(async (info) => {
               if (cleanedUpRef.current) return;
-              if (info) {
-                st.updateInfo = info;
-                pushSystem(formatUpdateNotice(info), "warn");
-                showToast(`Update tersedia: v${info.latestVersion}`, 4500);
-              } else {
+              if (!info) {
                 st.updateInfo = null;
                 pushSystem(
                   `Agentik Code v${VERSION} sudah versi terbaru (atau registry npm tidak terjangkau).`,
                   "success"
                 );
                 showToast("Sudah versi terbaru.", 2500);
+                return;
+              }
+              st.updateInfo = info;
+              pushSystem(
+                `Update tersedia: v${info.latestVersion} (saat ini v${info.currentVersion}). Menginstall via "${info.command}"...`,
+                "warn"
+              );
+              showToast(`Menginstall v${info.latestVersion}...`, 15000);
+              const res = await installLatestUpdateAsync();
+              if (cleanedUpRef.current) return;
+              if (res.ok) {
+                st.updateInfo = null;
+                pushSystem(
+                  `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tutup (/exit) dan buka lagi acode untuk memakai versi baru.`,
+                  "success"
+                );
+                showToast(`Berhasil update ke v${info.latestVersion}!`, 5000);
+              } else {
+                pushSystem(
+                  `[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Coba jalankan manual: ${info.command}`,
+                  "error"
+                );
+                showToast("Update gagal. Lihat detail di timeline.", 4500);
               }
             })
             .catch(() => {
               if (!cleanedUpRef.current) showToast("Gagal mengecek update.", 2500);
+            })
+            .finally(() => {
+              st.updating = false;
             });
           return;
         default:
