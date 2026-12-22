@@ -41,7 +41,11 @@ test("workspace tools operate inside root and block path traversal", async () =>
     assert.match(cmdOut, /Exit code: 0/);
     assert.match(cmdOut, /ok-agentik/);
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -65,7 +69,11 @@ test("editFileTool matches LF targets against CRLF files while preserving CRLF",
       /lebih dari 1 kali/
     );
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -84,7 +92,11 @@ test("runCommandTool supports AbortSignal cancellation", async () => {
       (err) => err.name === "AbortError"
     );
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -124,7 +136,11 @@ test("deleteFileTool and moveFileTool enforce SAFE mutating set, overwrite guard
     assert.equal(undoDel.ok, true);
     assert.equal(readFileSync(join(ws, "b.txt"), "utf8"), "isi-b");
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -210,7 +226,11 @@ test("editFileTool supports atomic multi-edit edits[] with CRLF preservation and
     assert.equal(stats.badge, "[+6 -5]");
     assert.equal(hasTruncatedDiff(entry, false), true);
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -224,7 +244,11 @@ test("resolveInsideWorkspace allows filenames starting with '..' while still blo
     assert.throws(() => resolveInsideWorkspace(ws, ".."), /di luar workspace/i);
     assert.throws(() => resolveInsideWorkspace(ws, "../escape.txt"), /di luar workspace/i);
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -238,7 +262,11 @@ test("moveFileTool handles case-only rename safely without overwrite error or fi
     const entries = readdirSync(ws);
     assert.ok(entries.includes("foo.js"), `Expected foo.js in ${JSON.stringify(entries)}`);
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
@@ -257,7 +285,11 @@ test("readFileTool handles directory target and out-of-range/inverted line bound
     assert.match(inverted, /baris 3-3 dari 3/);
     assert.match(inverted, /3: line3/);
   } finally {
-    rmSync(ws, { recursive: true, force: true });
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold cwd handle after taskkill
+    }
   }
 });
 
