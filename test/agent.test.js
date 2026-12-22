@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildSystemPrompt, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
+import { buildSystemPrompt, hasProjectInstructions, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, formatApiError } from "../src/client.js";
 import { createUndoManager } from "../src/session.js";
 import { writeFileTool } from "../src/tools.js";
@@ -1121,6 +1121,22 @@ test("createChatCompletion flushes final SSE event without trailing blank line a
     assert.deepEqual(res.usage, { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 });
   } finally {
     server.close();
+  }
+});
+
+test("hasProjectInstructions detects AGENTS.md and CLAUDE.md directly even when gitignored", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-agentsmd-"));
+  try {
+    assert.equal(hasProjectInstructions(ws), false);
+    writeFileTool(ws, { path: ".gitignore", content: "AGENTS.md\n" });
+    writeFileTool(ws, { path: "AGENTS.md", content: "# Rules\n" });
+    assert.equal(hasProjectInstructions(ws), true);
+    rmSync(join(ws, "AGENTS.md"), { force: true });
+    assert.equal(hasProjectInstructions(ws), false);
+    writeFileTool(ws, { path: "CLAUDE.md", content: "# Claude Rules\n" });
+    assert.equal(hasProjectInstructions(ws), true);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
   }
 });
 

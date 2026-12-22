@@ -2,7 +2,7 @@ import { execFileSync, execSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
-import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
+import { buildSystemPrompt, hasProjectInstructions, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
 import { fetchAvailableModels } from "../../client.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import { initAgentsMd } from "../../init.js";
@@ -440,6 +440,7 @@ export function AgentikTuiApp({
       gitBranch: readGitBranch(initialWorkspaceRoot),
       gitChangedFiles: readGitChangedFiles(initialWorkspaceRoot),
       workspaceFiles: collectWorkspaceFiles(initialWorkspaceRoot),
+      hasAgentsMd: hasProjectInstructions(initialWorkspaceRoot),
       undoCount: 0,
       sidebarOpen: true,
       mouseMode: true,
@@ -813,6 +814,7 @@ export function AgentikTuiApp({
       st.gitBranch = readGitBranch(nextRoot);
       st.gitChangedFiles = readGitChangedFiles(nextRoot);
       st.workspaceFiles = collectWorkspaceFiles(nextRoot);
+      st.hasAgentsMd = hasProjectInstructions(nextRoot);
       st.undoCount = 0;
       st.timeline = [];
       st.scrollOffset = 0;
@@ -850,6 +852,7 @@ export function AgentikTuiApp({
         st.gitBranch = readGitBranch(nextRoot);
         st.gitChangedFiles = readGitChangedFiles(nextRoot);
         st.workspaceFiles = collectWorkspaceFiles(nextRoot);
+        st.hasAgentsMd = hasProjectInstructions(nextRoot);
         st.undoCount = 0;
       }
       sessionIdRef.current = loaded.id;
@@ -1053,6 +1056,7 @@ export function AgentikTuiApp({
           const res = initAgentsMd(workspaceRootRef.current, { force });
           if (res.created) {
             st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+            st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
             st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
             if (messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
               messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current);
@@ -1326,6 +1330,7 @@ export function AgentikTuiApp({
             st.latestWorkspaceSession = null;
           }
           st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+          st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
           showToast("Sesi baru dimulai (konteks & token di-reset).");
           return;
         case "/update":
@@ -1754,6 +1759,7 @@ export function AgentikTuiApp({
         st.gitBranch = readGitBranch(workspaceRootRef.current);
         st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
         st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
+        st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
         st.undoCount = undoManagerRef.current.count();
         try {
           saveSession({
@@ -1833,17 +1839,40 @@ export function AgentikTuiApp({
   // Mouse wheel & scrollbar drag listener (from SGR mouse proxy in runTuiApp, active when /mouse is ON)
   useEffect(() => {
     if (!mouseEmitter || typeof mouseEmitter.on !== "function") return undefined;
+    const WHEEL_FRAME_MS = 16;
+    let pendingWheelDelta = 0;
+    let wheelTimer = null;
+    let lastWheelAt = 0;
+    const flushWheel = () => {
+      wheelTimer = null;
+      if (pendingWheelDelta === 0) return;
+      const st = stateRef.current;
+      if (st.modal) {
+        pendingWheelDelta = 0;
+        return;
+      }
+      const maxScroll = layoutRef.current.maxScroll || 0;
+      st.scrollOffset = Math.max(0, Math.min(st.scrollOffset + pendingWheelDelta, maxScroll));
+      if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      pendingWheelDelta = 0;
+      lastWheelAt = Date.now();
+      bump();
+    };
     const onWheel = (direction) => {
       const st = stateRef.current;
       if (st.modal) return;
-      const maxScroll = layoutRef.current.maxScroll || 0;
-      if (direction === "up") {
-        st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
-      } else if (direction === "down") {
-        st.scrollOffset = Math.max(st.scrollOffset - 3, 0);
-        if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      const delta = direction === "up" ? 3 : direction === "down" ? -3 : 0;
+      if (delta === 0) return;
+      pendingWheelDelta += delta;
+      const elapsed = Date.now() - lastWheelAt;
+      if (elapsed >= WHEEL_FRAME_MS && !wheelTimer) {
+        flushWheel();
+        return;
       }
-      bump();
+      if (!wheelTimer) {
+        wheelTimer = setTimeout(flushWheel, Math.max(1, WHEEL_FRAME_MS - elapsed));
+        wheelTimer.unref?.();
+      }
     };
     const applyScrollbarY = (y) => {
       const st = stateRef.current;
@@ -1981,6 +2010,10 @@ export function AgentikTuiApp({
     mouseEmitter.on("wheel", onWheel);
     mouseEmitter.on("pointer", onPointer);
     return () => {
+      if (wheelTimer) {
+        clearTimeout(wheelTimer);
+        wheelTimer = null;
+      }
       draggingScrollbarRef.current = false;
       selectionDragRef.current = null;
       mouseEmitter.off?.("wheel", onWheel);

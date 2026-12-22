@@ -239,7 +239,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
         exitOnCtrlC: false,
         patchConsole: false,
         incrementalRendering: true,
-        maxFps: 10,
+        maxFps: 60,
       }
     );
     await instance.waitUntilExit();

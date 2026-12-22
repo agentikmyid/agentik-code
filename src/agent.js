@@ -82,6 +82,19 @@ function readGitContext(workspaceRoot) {
   }
 }
 
+const PROJECT_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+
+export function hasProjectInstructions(workspaceRoot) {
+  if (!workspaceRoot) return false;
+  return PROJECT_INSTRUCTION_FILES.some((name) => {
+    try {
+      return existsSync(join(workspaceRoot, name));
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function buildSystemPrompt(workspaceRoot) {
   let tree = "";
   try {
@@ -90,9 +103,8 @@ export function buildSystemPrompt(workspaceRoot) {
     tree = "(tidak dapat membaca daftar file)";
   }
 
-  const instructionFiles = ["AGENTS.md", "CLAUDE.md"];
   let projectRules = "";
-  for (const name of instructionFiles) {
+  for (const name of PROJECT_INSTRUCTION_FILES) {
     const p = join(workspaceRoot, name);
     if (existsSync(p)) {
       projectRules += `\n\n--- ${name} ---\n${readFileSync(p, "utf8").slice(0, 4000)}`;

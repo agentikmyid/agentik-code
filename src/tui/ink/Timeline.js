@@ -200,6 +200,12 @@ export function resolveThinkingExpanded(entry, { collapsed = false, isThinkingAc
 export function toggleTimelineClickTarget(target, state) {
   if (!target || !target.entry || !state) return false;
   const entry = target.entry;
+  if (
+    Array.isArray(state.timeline) &&
+    (target.kind === "thinking" || target.kind === "diff" || target.kind === "output")
+  ) {
+    timelineBuildCache.delete(state.timeline);
+  }
   if (target.kind === "thinking") {
     const isExpanded = resolveThinkingExpanded(entry, {
       collapsed: Boolean(state.collapsedBlocks),
@@ -404,6 +410,7 @@ function formatVerboseArgs(args) {
 }
 
 const entryLinesCache = new WeakMap();
+const timelineBuildCache = new WeakMap();
 const assistantReasoningWrapCache = new WeakMap();
 const assistantMarkdownCache = new WeakMap();
 
@@ -470,6 +477,25 @@ export function buildTimelineLines(state, contentWidth) {
   const spinner = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
   const now = Date.now();
   const busy = Boolean(state.busy);
+  const iconMode = state.config?.icons || "";
+  const tailEntry = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+  const canUseWholeCache =
+    !busy &&
+    !pendingId &&
+    timeline.length > 0 &&
+    !tailEntry?.streaming &&
+    tailEntry?.status !== "running" &&
+    (!state.animatingUntil || now >= state.animatingUntil);
+  const wholeCacheKey = canUseWholeCache
+    ? `${width}|${timeline.length}|${state.timelineVersion || 0}|${showThinking ? 1 : 0}|${verbose ? 1 : 0}|${collapsed ? 1 : 0}|${iconMode}|${tailEntry?.status || ""}|${tailEntry?.expanded ? 1 : 0}|${tailEntry?.text?.length || 0}|${tailEntry?.reasoning?.length || 0}|${tailEntry?.preview?.length || 0}`
+    : null;
+  if (wholeCacheKey) {
+    const wholeHit = timelineBuildCache.get(timeline);
+    if (wholeHit && wholeHit.key === wholeCacheKey && wholeHit.tailEntry === tailEntry) {
+      return wholeHit.result;
+    }
+  }
+  let allEntriesCacheable = Boolean(wholeCacheKey);
   const streamingTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
   const hasStreamingTools = Boolean(busy && !state.pendingConfirm && streamingTools.length > 0);
   const elapsedSec = busy && state.busyStartedAt
@@ -506,6 +532,8 @@ export function buildTimelineLines(state, contentWidth) {
         for (let c = 0; c < cached.lines.length; c++) lines.push(cached.lines[c]);
         continue;
       }
+    } else {
+      allEntriesCacheable = false;
     }
     const entryStart = lines.length;
 
@@ -1093,7 +1121,11 @@ export function buildTimelineLines(state, contentWidth) {
     lines.push({ text: "", tone: "text" });
   }
 
-  return { lines, entryLineOffsets };
+  const result = { lines, entryLineOffsets };
+  if (wholeCacheKey && allEntriesCacheable) {
+    timelineBuildCache.set(timeline, { key: wholeCacheKey, tailEntry, result });
+  }
+  return result;
 }
 
 function formatRelativeSessionTime(isoStr) {
