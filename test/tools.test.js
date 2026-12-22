@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { computeDiffStats, hasTruncatedDiff } from "../src/tui/ink/Timeline.js";
 import { createUndoManager } from "../src/session.js";
 import {
   deleteFileTool,
@@ -156,5 +157,59 @@ test("webFetchTool fetches HTML/JSON cleanly and rejects non-HTTP protocols", as
     assert.match(jsonOut, /"name":"agentik"/);
   } finally {
     server.close();
+  }
+});
+
+test("editFileTool supports atomic multi-edit edits[] with CRLF preservation and rollback on failure", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-multiedit-"));
+  try {
+    const initial = "const a = 1;\r\nconst b = 2;\r\nconst tag = 'old';\r\nconst tag2 = 'old';\r\n";
+    writeFileTool(ws, { path: "app.js", content: initial });
+
+    // Multi-edit with CRLF + replace_all inside edits[]
+    const msg = editFileTool(ws, {
+      path: "app.js",
+      edits: [
+        { target: "const a = 1;", replacement: "const a = 10;" },
+        { target: "const b = 2;\nconst tag = 'old';", replacement: "const b = 20;\nconst tag = 'old';" },
+        { target: "'old'", replacement: "'new'", replace_all: true },
+      ],
+    });
+    assert.match(msg, /3 edit, 4 penggantian/);
+    const after = readFileSync(join(ws, "app.js"), "utf8");
+    assert.equal(after, "const a = 10;\r\nconst b = 20;\r\nconst tag = 'new';\r\nconst tag2 = 'new';\r\n");
+
+    // Atomic rollback: if edit #2 fails, edit #1 must NOT be written to disk
+    assert.throws(
+      () =>
+        editFileTool(ws, {
+          path: "app.js",
+          edits: [
+            { target: "const a = 10;", replacement: "const a = 999;" },
+            { target: "DOES_NOT_EXIST", replacement: "x" },
+          ],
+        }),
+      /Edit #2: Target teks tidak ditemukan/
+    );
+    assert.equal(readFileSync(join(ws, "app.js"), "utf8"), after);
+
+    // Timeline diff helpers handle multi-edit args cleanly
+    const entry = {
+      name: "edit_file",
+      args: {
+        path: "app.js",
+        edits: [
+          { target: "a\nb\nc", replacement: "a1\nb1\nc1\nd1" },
+          { target: "x\ny", replacement: "x1\ny1" },
+        ],
+      },
+    };
+    const stats = computeDiffStats(entry);
+    assert.equal(stats.removed, 5);
+    assert.equal(stats.added, 6);
+    assert.equal(stats.badge, "[+6 -5]");
+    assert.equal(hasTruncatedDiff(entry, false), true);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
   }
 });

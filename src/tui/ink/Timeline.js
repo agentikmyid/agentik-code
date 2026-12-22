@@ -31,18 +31,35 @@ export function getToolVisualMeta(toolName, iconMode = "unicode") {
   return { category: "other", glyph: icons.toolOther, accentTone: "emerald" };
 }
 
+function getEditFilePairs(args = {}) {
+  if (Array.isArray(args.edits) && args.edits.length > 0) {
+    return args.edits
+      .filter((ed) => ed && (ed.target !== undefined || ed.replacement !== undefined))
+      .map((ed) => ({ target: String(ed.target || ""), replacement: String(ed.replacement || "") }));
+  }
+  if (args.target !== undefined || args.replacement !== undefined) {
+    return [{ target: String(args.target || ""), replacement: String(args.replacement || "") }];
+  }
+  return [];
+}
+
 export function computeDiffStats(entry) {
   if (entry?._cachedDiffStats) return entry._cachedDiffStats;
   const args = entry?.args || {};
-  if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
-    const oldStr = String(args.target || "");
-    const newStr = String(args.replacement || "");
-    const removed = oldStr.length > 0 ? oldStr.split(/\r?\n/).length : 0;
-    const added = newStr.length > 0 ? newStr.split(/\r?\n/).length : 0;
-    const parts = [];
-    if (added > 0) parts.push(`+${added}`);
-    if (removed > 0) parts.push(`-${removed}`);
-    return { added, removed, badge: parts.length > 0 ? `[${parts.join(" ")}]` : "" };
+  if (entry?.name === "edit_file") {
+    const pairs = getEditFilePairs(args);
+    if (pairs.length > 0) {
+      let removed = 0;
+      let added = 0;
+      for (const p of pairs) {
+        if (p.target.length > 0) removed += p.target.split(/\r?\n/).length;
+        if (p.replacement.length > 0) added += p.replacement.split(/\r?\n/).length;
+      }
+      const parts = [];
+      if (added > 0) parts.push(`+${added}`);
+      if (removed > 0) parts.push(`-${removed}`);
+      return { added, removed, badge: parts.length > 0 ? `[${parts.join(" ")}]` : "" };
+    }
   }
   if (entry?.name === "write_file" && args.content !== undefined) {
     const contentStr = String(args.content || "");
@@ -99,6 +116,26 @@ export function pruneOldTimelinePayloads(
             touched = true;
           }
         }
+        if (Array.isArray(entry.args.edits)) {
+          let editsChanged = false;
+          const prunedEdits = entry.args.edits.map((ed) => {
+            if (!ed || typeof ed !== "object") return ed;
+            let nextEd = ed;
+            for (const f of ["target", "replacement"]) {
+              if (typeof ed[f] === "string" && ed[f].length > cap) {
+                if (nextEd === ed) nextEd = { ...ed };
+                nextEd[f] = `${ed[f].slice(0, cap)}\n… [dipangkas di RAM]`;
+                editsChanged = true;
+              }
+            }
+            return nextEd;
+          });
+          if (editsChanged) {
+            if (!newArgs) newArgs = { ...entry.args };
+            newArgs.edits = prunedEdits;
+            touched = true;
+          }
+        }
         if (newArgs) entry.args = newArgs;
       }
     } else if (entry.kind === "assistant") {
@@ -116,11 +153,14 @@ export function pruneOldTimelinePayloads(
 
 export function hasTruncatedDiff(entry, isConfirm = false) {
   const args = entry?.args || {};
-  if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
-    const limit = isConfirm ? 6 : 4;
-    const oldCount = String(args.target || "").split(/\r?\n/).length;
-    const newCount = String(args.replacement || "").split(/\r?\n/).length;
-    return oldCount > limit || newCount > limit;
+  if (entry?.name === "edit_file") {
+    const pairs = getEditFilePairs(args);
+    if (pairs.length > 0) {
+      const limit = isConfirm ? 6 : 4;
+      const oldCount = pairs.reduce((sum, p) => sum + p.target.split(/\r?\n/).length, 0);
+      const newCount = pairs.reduce((sum, p) => sum + p.replacement.split(/\r?\n/).length, 0);
+      return oldCount > limit || newCount > limit;
+    }
   }
   if (entry?.name === "write_file" && args.content !== undefined) {
     const limit = isConfirm ? 8 : 6;
@@ -250,20 +290,22 @@ function buildDiffLines(entry, showFullDiff, width, opts = {}) {
   const compact = Boolean(opts.compact) && !showFullDiff;
   const isConfirm = entry.status === "confirm";
 
-  if (entry.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
-    const oldLines = String(args.target || "").split(/\r?\n/);
-    const newLines = String(args.replacement || "").split(/\r?\n/);
+  const editPairs = entry.name === "edit_file" ? getEditFilePairs(args) : [];
+  if (entry.name === "edit_file" && editPairs.length > 0) {
+    const oldLines = editPairs.flatMap((p) => p.target.split(/\r?\n/));
+    const newLines = editPairs.flatMap((p) => p.replacement.split(/\r?\n/));
     const limit = showFullDiff ? Infinity : compact ? 4 : 6;
     const oldShown = oldLines.slice(0, limit);
     const newShown = newLines.slice(0, limit);
     const numWidth = String(Math.max(oldShown.length, newShown.length, 1)).length;
+    const editLabel = editPairs.length > 1 ? `@@ edit (${editPairs.length} blok) · ` : "@@ edit · ";
 
     lines.push({
-      text: `  @@ edit · -${oldLines.length} / +${newLines.length} baris @@`,
+      text: `  ${editLabel}-${oldLines.length} / +${newLines.length} baris @@`,
       tone: "cyan",
       dimColor: true,
       segments: [
-        { text: "  @@ edit · ", tone: "cyan", dimColor: true },
+        { text: `  ${editLabel}`, tone: "cyan", dimColor: true },
         { text: `-${oldLines.length}`, tone: "rose", bold: true },
         { text: " / ", tone: "cyan", dimColor: true },
         { text: `+${newLines.length}`, tone: "emerald", bold: true },

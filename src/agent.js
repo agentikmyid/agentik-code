@@ -109,9 +109,10 @@ export function buildSystemPrompt(workspaceRoot) {
     "Kamu adalah Agentik Code, autonomous AI coding agent berbasis terminal yang dijalankan melalui API Gateway Agentik.my.id.",
     "Aturan kerja:",
     "1. Selalu baca file atau cari codebase dengan tools sebelum membuat asumsi tentang kode.",
-    "2. Gunakan SELALU edit_file atau write_file untuk membuat/mengubah file — JANGAN gunakan run_command (seperti node -e, python -c, sed, atau PowerShell) untuk mengedit file agar preview diff, /undo, dan post_edit hooks tetap bekerja.",
-    "3. Lakukan perubahan minimal, bersih, dan terverifikasi (jalankan test/lint bila relevan).",
-    "4. Jawab ringkas, jelas, dan langsung pada inti persoalan dalam bahasa yang sama dengan user.",
+    "2. Efisiensi & paralelisasi (WAJIB): gabungkan beberapa panggilan read_file / search_files / list_dir yang independen dalam SATU giliran sekaligus (dieksekusi paralel) agar hemat waktu dan token. Saat mengubah beberapa bagian dalam 1 file, WAJIB gabungkan ke satu edit_file menggunakan parameter `edits: [{ target, replacement }, ...]` alih-alih memanggil edit_file satu per satu.",
+    "3. Gunakan SELALU edit_file atau write_file untuk membuat/mengubah file — JANGAN gunakan run_command (seperti node -e, python -c, sed, atau PowerShell) untuk mengedit file agar preview diff, /undo, dan post_edit hooks tetap bekerja.",
+    "4. Lakukan perubahan minimal, bersih, dan terverifikasi (jalankan test/lint bila relevan).",
+    "5. Jawab ringkas, jelas, dan langsung pada inti persoalan dalam bahasa yang sama dengan user.",
     "",
     `Workspace Root: ${workspaceRoot}`,
     `Platform: ${process.platform}`,
@@ -141,7 +142,9 @@ export function summarizeToolCall(name, args = {}) {
     case "write_file":
       return `write_file(${args.path}, ${String(args.content || "").length} chars)`;
     case "edit_file":
-      return `edit_file(${args.path})`;
+      return Array.isArray(args.edits) && args.edits.length > 0
+        ? `edit_file(${args.path}, ${args.edits.length} edits)`
+        : `edit_file(${args.path})`;
     case "delete_file":
       return `delete_file(${args.path})`;
     case "move_file":
@@ -696,7 +699,13 @@ export async function runAgentTurn({
         if (config.verbose) {
           io.log(style.dim(`  args: ${JSON.stringify(parsedArgs).slice(0, 600)}`));
         }
-        if (toolName === "edit_file" && parsedArgs.target && parsedArgs.replacement !== undefined) {
+        if (toolName === "edit_file" && Array.isArray(parsedArgs.edits) && parsedArgs.edits.length > 0) {
+          for (const ed of parsedArgs.edits) {
+            if (ed && ed.target && ed.replacement !== undefined) {
+              io.log(renderSimpleDiff(ed.target, ed.replacement));
+            }
+          }
+        } else if (toolName === "edit_file" && parsedArgs.target && parsedArgs.replacement !== undefined) {
           io.log(renderSimpleDiff(parsedArgs.target, parsedArgs.replacement));
         } else if (toolName === "write_file" && previousContent !== null && parsedArgs.content !== undefined) {
           io.log(renderSimpleDiff(previousContent, parsedArgs.content));

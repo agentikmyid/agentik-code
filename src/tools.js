@@ -240,16 +240,30 @@ export const TOOL_SCHEMAS = Object.freeze([
     type: "function",
     function: {
       name: "edit_file",
-      description: "Replace an exact substring inside an existing workspace file.",
+      description:
+        "Replace exact text inside an existing workspace file. Pass target+replacement for one change, or edits: [{ target, replacement, replace_all? }] to apply multiple changes to the same file atomically in one call.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Relative path to edit." },
-          target: { type: "string", description: "Exact existing text to replace." },
-          replacement: { type: "string", description: "Replacement text." },
+          target: { type: "string", description: "Exact existing text to replace (for single edit)." },
+          replacement: { type: "string", description: "Replacement text (for single edit)." },
           replace_all: { type: "boolean", description: "Replace all occurrences instead of requiring a unique match (default false)." },
+          edits: {
+            type: "array",
+            description: "List of { target, replacement, replace_all? } edits to apply atomically to this file in one call. Preferred when changing multiple places in the same file.",
+            items: {
+              type: "object",
+              properties: {
+                target: { type: "string", description: "Exact existing text to replace." },
+                replacement: { type: "string", description: "Replacement text." },
+                replace_all: { type: "boolean", description: "Replace all occurrences (default false)." },
+              },
+              required: ["target", "replacement"],
+            },
+          },
         },
-        required: ["path", "target", "replacement"],
+        required: ["path"],
       },
     },
   },
@@ -508,46 +522,33 @@ function findAllNormalizedRanges(source, target) {
   return ranges;
 }
 
-export function editFileTool(workspaceRoot, args = {}) {
-  if (!args.path) throw new Error("Parameter path wajib diisi.");
-  if (typeof args.target !== "string" || args.target.length === 0) {
-    throw new Error("Parameter target tidak boleh kosong.");
-  }
-  if (typeof args.replacement !== "string") {
-    throw new Error("Parameter replacement harus string.");
-  }
-
-  const replaceAll = Boolean(args.replace_all);
-  const full = resolveInsideWorkspace(workspaceRoot, args.path);
-  if (!existsSync(full)) throw new Error(`File tidak ditemukan: ${args.path}`);
-
-  const current = readFileSync(full, "utf8");
-  const idx = current.indexOf(args.target);
+function applySingleEditToContent(current, target, replacement, replaceAll, filePath, labelPrefix = "") {
+  const prefix = labelPrefix ? `${labelPrefix}: ` : "";
+  const idx = current.indexOf(target);
   if (idx !== -1) {
     if (replaceAll) {
-      const parts = current.split(args.target);
+      const parts = current.split(target);
       const count = parts.length - 1;
-      const updated = parts.join(args.replacement);
-      writeFileSync(full, updated, "utf8");
-      return `File berhasil di-edit: ${args.path} (${count} penggantian)`;
+      return { content: parts.join(replacement), count };
     }
-    const secondIdx = current.indexOf(args.target, idx + args.target.length);
+    const secondIdx = current.indexOf(target, idx + target.length);
     if (secondIdx !== -1) {
-      throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
+      throw new Error(`${prefix}Target teks muncul lebih dari 1 kali di ${filePath}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
     }
-    const updated = current.slice(0, idx) + args.replacement + current.slice(idx + args.target.length);
-    writeFileSync(full, updated, "utf8");
-    return `File berhasil di-edit: ${args.path}`;
+    return {
+      content: current.slice(0, idx) + replacement + current.slice(idx + target.length),
+      count: 1,
+    };
   }
 
   // Fallback: CRLF/LF normalized matching while preserving the file's original line endings
   if (replaceAll) {
-    const ranges = findAllNormalizedRanges(current, args.target);
+    const ranges = findAllNormalizedRanges(current, target);
     if (ranges.length === 0) {
-      throw new Error(`Target teks tidak ditemukan di ${args.path}. Pastikan whitespace cocok persis.`);
+      throw new Error(`${prefix}Target teks tidak ditemukan di ${filePath}. Pastikan whitespace cocok persis.`);
     }
     const preferredEol = current.includes("\r\n") ? "\r\n" : "\n";
-    const formattedReplacement = args.replacement.replace(/\r\n/g, "\n").replace(/\n/g, preferredEol);
+    const formattedReplacement = replacement.replace(/\r\n/g, "\n").replace(/\n/g, preferredEol);
     let updated = "";
     let cursor = 0;
     for (const r of ranges) {
@@ -555,24 +556,80 @@ export function editFileTool(workspaceRoot, args = {}) {
       cursor = r.end;
     }
     updated += current.slice(cursor);
-    writeFileSync(full, updated, "utf8");
-    return `File berhasil di-edit: ${args.path} (${ranges.length} penggantian)`;
+    return { content: updated, count: ranges.length };
   }
 
-  const match = findNormalizedRange(current, args.target);
+  const match = findNormalizedRange(current, target);
   if (!match.found) {
-    throw new Error(`Target teks tidak ditemukan di ${args.path}. Pastikan whitespace cocok persis.`);
+    throw new Error(`${prefix}Target teks tidak ditemukan di ${filePath}. Pastikan whitespace cocok persis.`);
   }
   if (match.ambiguous) {
-    throw new Error(`Target teks muncul lebih dari 1 kali di ${args.path}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
+    throw new Error(`${prefix}Target teks muncul lebih dari 1 kali di ${filePath}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
   }
 
   const matchedSlice = current.slice(match.start, match.end);
   const preferredEol = matchedSlice.includes("\r\n") || current.includes("\r\n") ? "\r\n" : "\n";
-  const formattedReplacement = args.replacement.replace(/\r\n/g, "\n").replace(/\n/g, preferredEol);
-  const updated = current.slice(0, match.start) + formattedReplacement + current.slice(match.end);
-  writeFileSync(full, updated, "utf8");
-  return `File berhasil di-edit: ${args.path}`;
+  const formattedReplacement = replacement.replace(/\r\n/g, "\n").replace(/\n/g, preferredEol);
+  return {
+    content: current.slice(0, match.start) + formattedReplacement + current.slice(match.end),
+    count: 1,
+  };
+}
+
+export function editFileTool(workspaceRoot, args = {}) {
+  if (!args.path) throw new Error("Parameter path wajib diisi.");
+
+  const hasBatchEdits = Array.isArray(args.edits) && args.edits.length > 0;
+  if (hasBatchEdits) {
+    for (let i = 0; i < args.edits.length; i++) {
+      const item = args.edits[i];
+      if (!item || typeof item.target !== "string" || item.target.length === 0) {
+        throw new Error(`Edit #${i + 1}: Parameter target tidak boleh kosong.`);
+      }
+      if (typeof item.replacement !== "string") {
+        throw new Error(`Edit #${i + 1}: Parameter replacement harus string.`);
+      }
+    }
+  } else {
+    if (typeof args.target !== "string" || args.target.length === 0) {
+      throw new Error("Parameter target tidak boleh kosong.");
+    }
+    if (typeof args.replacement !== "string") {
+      throw new Error("Parameter replacement harus string.");
+    }
+  }
+
+  const full = resolveInsideWorkspace(workspaceRoot, args.path);
+  if (!existsSync(full)) throw new Error(`File tidak ditemukan: ${args.path}`);
+
+  const current = readFileSync(full, "utf8");
+
+  if (hasBatchEdits) {
+    let working = current;
+    let totalCount = 0;
+    for (let i = 0; i < args.edits.length; i++) {
+      const item = args.edits[i];
+      const res = applySingleEditToContent(
+        working,
+        item.target,
+        item.replacement,
+        Boolean(item.replace_all),
+        args.path,
+        `Edit #${i + 1}`
+      );
+      working = res.content;
+      totalCount += res.count;
+    }
+    writeFileSync(full, working, "utf8");
+    return `File berhasil di-edit: ${args.path} (${args.edits.length} edit, ${totalCount} penggantian)`;
+  }
+
+  const replaceAll = Boolean(args.replace_all);
+  const res = applySingleEditToContent(current, args.target, args.replacement, replaceAll, args.path);
+  writeFileSync(full, res.content, "utf8");
+  return replaceAll
+    ? `File berhasil di-edit: ${args.path} (${res.count} penggantian)`
+    : `File berhasil di-edit: ${args.path}`;
 }
 
 function killProcessTree(child) {

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildSystemPrompt, runAgentTurn, runWithConcurrency } from "../src/agent.js";
+import { buildSystemPrompt, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, formatApiError } from "../src/client.js";
 import { writeFileTool } from "../src/tools.js";
 
@@ -897,4 +897,29 @@ test("runWithConcurrency caps parallel workers and preserves exact item order", 
   });
   assert.equal(maxActive, 2);
   assert.deepEqual(results, ["0:40", "1:10", "2:30", "3:5", "4:25", "5:15"]);
+});
+
+test("buildSystemPrompt encourages parallel read batching & multi-edit edits[] and summarizeToolCall labels multi-edits", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-prompt-batch-"));
+  try {
+    const prompt = buildSystemPrompt(ws);
+    assert.match(prompt, /paralel/i);
+    assert.match(prompt, /edits:\s*\[\{\s*target,\s*replacement\s*\}/);
+    assert.equal(
+      summarizeToolCall("edit_file", {
+        path: "src/app.js",
+        edits: [
+          { target: "a", replacement: "b" },
+          { target: "c", replacement: "d" },
+        ],
+      }),
+      "edit_file(src/app.js, 2 edits)"
+    );
+    assert.equal(
+      summarizeToolCall("edit_file", { path: "src/app.js", target: "a", replacement: "b" }),
+      "edit_file(src/app.js)"
+    );
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
