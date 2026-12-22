@@ -849,6 +849,9 @@ export async function executeTool(workspaceRoot, name, args, options = {}) {
     case "run_command":
       return runCommandTool(workspaceRoot, args, options);
     default:
+      if (options?.mcpManager?.hasTool?.(name)) {
+        return options.mcpManager.callTool(name, args, { signal: options.signal });
+      }
       throw new Error(`Tool tidak dikenal: ${name}`);
   }
 }

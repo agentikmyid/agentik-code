@@ -3,15 +3,22 @@
 > Jaga tetap ringkas (~100 baris). Pindahkan log lama ke `.ai/archive/` bila sudah kepanjangan.
 
 ## Latest State (2026-12-22)
-- **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.1`)
-- **Version:** `v2.2.1` (`agentikcode` / `acode`, Node `>=22.0.0`)
+- **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.2`)
+- **Version:** `v2.2.2` (`agentikcode` / `acode`, Node `>=22.0.0`)
 - **What was just completed:**
-  - **Fase 2 selesai:** (1) Auto-deteksi drag-drop / paste path gambar langsung ke `pendingAttachments` (`tryAutoAttachPastedImages` + `usePaste`) di `src/tui/ink/App.js`; (2) Tool baru `delete_file`, `move_file` (SAFE confirm + `/undo` rollback via `recordBeforeMutate` / `recordBeforeMove`) dan `web_fetch` (built-in `fetch` Node 22 + `stripHtmlToText` + dropdown output) di `src/tools.js`, `src/session.js`, `src/agent.js`, `src/tui/ink/Timeline.js`; (3) Search di Timeline (`Ctrl+F` & `/find <teks>`) dengan highlight match, navigasi `Enter`/`↓`/`↑`/`Esc`, dan auto-scroll centering (`findTimelineMatches`, `computeScrollOffsetForRow`) di `src/tui/ink/Timeline.js`, `src/tui/ink/App.js`, `src/tui/constants.js`.
-  - Verifikasi `npm test`: **73/73 pass** (`0 fail`, 19.6s).
+  - **Fase 3 selesai (semua fase mini roadmap tuntas):** (1) Estimasi biaya sesi & penghematan Prompt Prefix Cache dalam Rupiah (IDR) di `src/pricing.js`, Sidebar (`Est: ~Rp... (hemat ~Rp...)`), serta `/tokens` (TUI & plain CLI) dengan dukungan custom `config.modelPricing`; (2) MCP (Model Context Protocol) stdio JSON-RPC 2.0 client ringan zero-deps di `src/mcp.js` (memuat `.mcp.json`, `.agentik/mcp.json`, `~/.agentik-code/mcp.json`, dan `config.mcpServers`), terintegrasi dengan `executeTool`, SAFE/PLAN approval (`readOnlyHint`), paralel read-only batching, slash command `/mcp [reload]` di TUI & CLI, serta pembersihan proses aman Windows (`taskkill /T /F`).
+  - Menyesuaikan kontras `one-dark` `text` (`#D2D8E4`) di `src/tui/ink/theme.js` agar seluruh 13 tema lolos uji kontras WCAG AA.
+  - Verifikasi `npm test`: **77/77 pass** (`0 fail`, 18.9s).
 - **Known gaps / notes:**
-  - Semua 73 test hijau penuh.
+  - Semua 77 test hijau penuh.
 - **Next recommended step:**
-  - Commit perubahan Fase 1 & Fase 2, lalu lanjut ke **Fase 3** di `.ai/TASKS.md`.
+  - Review diff & commit seluruh perubahan Fase 1–3, lalu update roadmap di Desktop atau siap rilis versi baru.
+
+## [2026-12-22 18:25] - Agentik Code
+- **Task:** Selesaikan Fase 3 Roadmap (estimasi biaya sesi & penghematan cache IDR di Sidebar/`/tokens`, serta MCP stdio client ringan + `/mcp [reload]`)
+- **Changed files:** `src/pricing.js`, `src/mcp.js`, `src/config.js`, `src/tools.js`, `src/agent.js`, `src/cli.js`, `src/tui/constants.js`, `src/tui/ink/Sidebar.js`, `src/tui/ink/App.js`, `src/tui/ink/theme.js`, `test/tui.test.js`, `test/mcp.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `npm test` (77/77 pass, 0 fail, 18.9s)
+- **Next step / Blockers:** Seluruh Fase 1–3 selesai; siap commit / rilis.
 
 ## [2026-12-22 17:45] - Agentik Code
 - **Task:** Selesaikan Fase 2 Roadmap (auto-attach drag-drop gambar di TUI, tool `delete_file`/`move_file`/`web_fetch` + `/undo` rollback, dan Timeline search `Ctrl+F` / `/find`)

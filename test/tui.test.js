@@ -1,4 +1,5 @@
 import { fetchAvailableModels, mergeLiveModelsWithCatalog, parseSseStream } from "../src/client.js";
+import { estimateSessionCostIdr, formatIdr, formatTokenSummary } from "../src/pricing.js";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
@@ -1881,6 +1882,120 @@ test("findTimelineMatches and computeScrollOffsetForRow locate and center timeli
   assert.equal(computeScrollOffsetForRow(9, lines.length, 4), 0);
   // No matches for empty query
   assert.deepEqual(findTimelineMatches(lines, ""), []);
+});
+
+test("IDR pricing estimator, /tokens summary, and Sidebar render session cost and cache savings", () => {
+  const est = estimateSessionCostIdr(
+    { prompt: 100000, completion: 10000, cached: 80000 },
+    "gemini-4-neon"
+  );
+  // uncached 20k @ Rp20.000/1M = Rp400; cached 80k @ Rp10.000/1M = Rp800; output 10k @ Rp160.000/1M = Rp1.600
+  // total = Rp2.800, saved = Rp800
+  assert.equal(Math.round(est.totalIdr), 2800);
+  assert.equal(Math.round(est.savedIdr), 800);
+  assert.equal(formatIdr(2800), "Rp2.800");
+  assert.equal(formatIdr(0.4), "<Rp1");
+  assert.equal(formatIdr(0), "Rp0");
+
+  const summary = formatTokenSummary(
+    { prompt: 100000, completion: 10000, total: 110000, cached: 80000 },
+    "gemini-4-neon"
+  );
+  assert.match(summary, /Est\. biaya: ~Rp2\.800 \(hemat cache ~Rp800\)/);
+
+  const frame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: true,
+        config: { model: "gemini-4-neon", showThinking: true, verbose: false },
+        usageTotals: { prompt: 100000, completion: 10000, total: 110000, cached: 80000 },
+        lastPromptTokens: 100000,
+        timeline: [],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      110,
+      28
+    ).frame
+  );
+  assert.match(frame, /Est: ~Rp2\.800 \(hemat ~Rp800\)/);
+});
+
+
+test("All 13 TUI themes pass WCAG AA contrast for muted and primary text without double-dimming", () => {
+  const relLum = (hex) => {
+    const r = parseInt(hex.slice(1, 3), 16) / 255;
+    const g = parseInt(hex.slice(3, 5), 16) / 255;
+    const b = parseInt(hex.slice(5, 7), 16) / 255;
+    const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  };
+  const ratio = (a, b) => {
+    const l1 = relLum(a);
+    const l2 = relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  for (const preset of THEME_PRESETS) {
+    const { bg, surface, text, muted } = preset.tokens;
+    const textOnBg = ratio(text, bg);
+    const textOnSurf = ratio(text, surface);
+    const mutedOnBg = ratio(muted, bg);
+    const mutedOnSurf = ratio(muted, surface);
+    assert.ok(textOnBg >= 7.0, `${preset.id}: text on bg contrast ${textOnBg.toFixed(2)} < 7.0`);
+    assert.ok(textOnSurf >= 6.5, `${preset.id}: text on surface contrast ${textOnSurf.toFixed(2)} < 6.5`);
+    assert.ok(mutedOnBg >= 4.5, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} < 4.5`);
+    assert.ok(mutedOnSurf >= 4.5, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 4.5`);
+  }
+
+  // Verify truecolor Rose Pine frame does not apply \x1b[2m dim to muted text labels
+  const rendered = renderTuiFrame(
+    {
+      workspaceRoot: "D:\\proj",
+      workspaceName: "proj",
+      gitBranch: "main",
+      workspaceFiles: ["AGENTS.md"],
+      gitChangedFiles: [],
+      sidebarOpen: true,
+      config: { model: "gemini-4-neon", theme: "rose-pine", showThinking: true, verbose: false },
+      usageTotals: { prompt: 1000, completion: 200, total: 1200 },
+      input: "",
+      cursor: 0,
+      scrollOffset: 0,
+      hasUnreadBelow: false,
+      busy: false,
+      busyStartedAt: 0,
+      statusText: "",
+      spinnerFrame: 0,
+      timeline: [
+        { kind: "user", text: "cek tema" },
+        { kind: "assistant", reasoning: "Analisis singkat", text: "OK" },
+      ],
+      modal: null,
+      modalIdx: 0,
+      slashIdx: 0,
+      pendingConfirm: null,
+      toast: "",
+    },
+    120,
+    28
+  );
+  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;162;157;186m/);
+  assert.match(stripAnsi(rendered.frame), /Working tree bersih/);
 });
 
 

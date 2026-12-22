@@ -39,7 +39,7 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.goldBright, bold: true }, "■ MODEL PICKER — Pilih Model AI Agentik"),
-      h(Text, { color: palette.muted, dimColor: true }, subtitle),
+      h(Text, { color: palette.muted }, subtitle),
       h(Box, { flexDirection: "column", marginTop: 1 },
         ...modelList.map((m, idx) => {
           const isSel = idx === state.modalIdx % modelList.length;
@@ -78,7 +78,7 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.goldBright, bold: true }, `■ THEME PICKER (${selIdx + 1}/${THEME_PRESETS.length}) — Pilih Tema Warna TUI (Live Preview)`),
-      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ preview & pilih · Enter simpan · Esc batal"),
+      h(Text, { color: palette.muted }, "↑/↓ preview & pilih · Enter simpan · Esc batal"),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },
@@ -135,7 +135,7 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.cyan, bold: true }, `■ PINDAH WORKSPACE · ${state.browseDir || state.workspaceRoot}`),
-      h(Text, { color: palette.muted, dimColor: true }, "↑/↓ pilih · → buka folder · ←/Backspace naik · Enter pakai · Esc tutup"),
+      h(Text, { color: palette.muted }, "↑/↓ pilih · → buka folder · ←/Backspace naik · Enter pakai · Esc tutup"),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },
@@ -176,7 +176,7 @@ export function ModalOverlay({ state, palette }) {
       h(Text, { color: palette.indigo, bold: true }, "■ DAFTAR SESI TERSIMPAN"),
       h(
         Text,
-        { color: palette.muted, dimColor: true },
+        { color: palette.muted },
         "↑/↓ pilih · Enter lanjutkan · d/Del hapus · c hapus semua · Esc tutup"
       ),
       state.confirmDeleteAllSessions
@@ -239,7 +239,7 @@ export function ModalOverlay({ state, palette }) {
       ),
       h(
         Text,
-        { color: palette.muted, dimColor: true },
+        { color: palette.muted },
         "↑/↓ pilih · Space lihat detail · Enter lompat ke timeline · Esc / Ctrl+T tutup"
       ),
       h(
@@ -301,7 +301,7 @@ export function ModalOverlay({ state, palette }) {
         flexGrow: 1,
       },
       h(Text, { color: palette.goldBright, bold: true }, "■ BANTUAN & SHORTCUT AGENTIK CODE"),
-      h(Text, { color: palette.muted, dimColor: true }, "Tekan Esc, Enter, atau q untuk menutup"),
+      h(Text, { color: palette.muted }, "Tekan Esc, Enter, atau q untuk menutup"),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },

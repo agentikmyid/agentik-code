@@ -6,6 +6,8 @@ import { buildSystemPrompt, readGitBranch, readGitChangedFiles, runAgentTurn } f
 import { fetchAvailableModels } from "../../client.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import { initAgentsMd } from "../../init.js";
+import { createMcpManager, formatMcpStatusSummary } from "../../mcp.js";
+import { formatTokenSummary } from "../../pricing.js";
 import {
   appendPromptHistory,
   clearAllSessions,
@@ -392,6 +394,7 @@ export function AgentikTuiApp({
 
   const workspaceRootRef = useRef(initialWorkspaceRoot);
   const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
+  const mcpManagerRef = useRef(null);
   const sessionIdRef = useRef(initialSession?.id || createSessionId());
   const sessionTitleRef = useRef(initialSession?.title || "");
   const messagesRef = useRef(
@@ -525,6 +528,31 @@ export function AgentikTuiApp({
       streamBumpTimerRef.current.unref?.();
     }
   }, [bump]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const mgr = createMcpManager({
+      workspaceRoot: workspaceRootRef.current,
+      extraServers: config.mcpServers,
+    });
+    mcpManagerRef.current = mgr;
+    mgr
+      .connectAll()
+      .then((status) => {
+        if (cancelled || cleanedUpRef.current) return;
+        const okCount = status.servers.filter((s) => s.ok).length;
+        if (okCount > 0) {
+          stateRef.current.toast = `MCP terhubung: ${okCount} server (${status.tools.length} tool)`;
+          bump();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      mgr.closeAll().catch(() => {});
+      if (mcpManagerRef.current === mgr) mcpManagerRef.current = null;
+    };
+  }, [config.mcpServers, bump]);
 
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
@@ -1129,12 +1157,35 @@ export function AgentikTuiApp({
           );
           return;
         case "/tokens": {
-          const cachedNote =
-            (usageTotals.cached || 0) > 0 ? `, cached=${usageTotals.cached} (-50%)` : "";
           pushSystem(
-            `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`,
+            formatTokenSummary(usageTotals, config.model, { customPricing: config.modelPricing }),
             "info"
           );
+          return;
+        }
+        case "/mcp": {
+          const sub = arg.trim().toLowerCase();
+          if (sub === "reload" || sub === "reconnect") {
+            const prev = mcpManagerRef.current;
+            const nextMgr = createMcpManager({
+              workspaceRoot: workspaceRootRef.current,
+              extraServers: config.mcpServers,
+            });
+            mcpManagerRef.current = nextMgr;
+            pushSystem("Menghubungkan ulang MCP servers...", "info");
+            Promise.resolve(prev?.closeAll?.())
+              .catch(() => {})
+              .then(() => nextMgr.connectAll())
+              .then((status) => {
+                pushSystem(formatMcpStatusSummary(status), "info");
+              })
+              .catch((err) => {
+                pushSystem(`Gagal reload MCP: ${err?.message || String(err)}`, "error");
+              });
+            return;
+          }
+          const status = mcpManagerRef.current?.getStatus?.() || { servers: [], tools: [] };
+          pushSystem(formatMcpStatusSummary(status), "info");
           return;
         }
         case "/diff": {
@@ -1422,6 +1473,7 @@ export function AgentikTuiApp({
           usageTotals,
           confirmAction,
           undoManager: undoManagerRef.current,
+          mcpManager: mcpManagerRef.current,
           signal: activeControllerRef.current.signal,
           io: { log: () => {}, error: () => {}, write: () => {} },
           onEvent: (ev) => {

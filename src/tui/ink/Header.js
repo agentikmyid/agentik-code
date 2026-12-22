@@ -43,7 +43,7 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
       Box,
       { flexShrink: 0, flexDirection: "row" },
       narrowHidden
-        ? h(Text, { color: palette.muted, dimColor: true, wrap: "truncate-end" }, "Sidebar auto-hide (<104 kol) │ ")
+        ? h(Text, { color: palette.muted, wrap: "truncate-end" }, "Sidebar auto-hide (<104 kol) │ ")
         : null,
       state.updateInfo
         ? h(Text, { color: palette.goldBright, bold: true }, `↑ v${state.updateInfo.latestVersion} │ `)

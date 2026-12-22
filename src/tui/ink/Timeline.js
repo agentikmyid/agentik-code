@@ -1235,6 +1235,8 @@ function renderTimelineLineAnsi(line, palette) {
   }
   const mode = palette?.mode || "truecolor";
   const lineBg = line.bgTone ? palette[line.bgTone] : null;
+  // Avoid double-dimming muted text (\x1b[2m on already-muted truecolor drops contrast below 2:1 on dark themes)
+  const allowDim = (tone, dimFlag) => Boolean(dimFlag) && (mode !== "truecolor" || tone !== "muted");
   const renderSegments = (segments) =>
     segments
       .map((seg) =>
@@ -1242,7 +1244,7 @@ function renderTimelineLineAnsi(line, palette) {
           seg.text || "",
           palette[seg.tone] ?? palette.text,
           Boolean(seg.bold),
-          Boolean(seg.dimColor),
+          allowDim(seg.tone, seg.dimColor),
           mode,
           seg.bgTone ? palette[seg.bgTone] : lineBg
         )
@@ -1256,7 +1258,7 @@ function renderTimelineLineAnsi(line, palette) {
         ? renderSegments(line.segments)
         : line.rawAnsi
           ? String(line.text || "")
-          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode, lineBg);
+          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
     ansi = `${prefixStr}${bodyStr}`;
   } else if (Array.isArray(line.segments) && line.segments.length > 0) {
     ansi = renderSegments(line.segments);
@@ -1264,7 +1266,7 @@ function renderTimelineLineAnsi(line, palette) {
     ansi = String(line.text || " ");
   } else {
     const raw = line.text || " ";
-    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), Boolean(line.dimColor), mode, lineBg);
+    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
   }
   if (line && typeof line === "object") {
     renderedAnsiLineCache.set(line, { palette, ansi });
@@ -1559,7 +1561,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
                 )
               : h(
                   Text,
-                  { color: palette.muted, dimColor: true },
+                  { color: palette.muted },
                   `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
                 )
         )

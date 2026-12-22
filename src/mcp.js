@@ -1,0 +1,448 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { VERSION } from "./config.js";
+
+const DEFAULT_MCP_TIMEOUT_MS = 20000;
+
+export function sanitizeMcpSegment(raw) {
+  return String(raw || "tool")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "tool";
+}
+
+export function formatMcpToolName(serverName, toolName) {
+  return `mcp__${sanitizeMcpSegment(serverName)}__${sanitizeMcpSegment(toolName)}`;
+}
+
+function readJsonFileSafe(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractServersMap(obj) {
+  if (!obj || typeof obj !== "object") return {};
+  const map = obj.mcpServers && typeof obj.mcpServers === "object" ? obj.mcpServers : obj.servers;
+  if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+  return map;
+}
+
+export function loadMcpServerConfigs(workspaceRoot, opts = {}) {
+  const home = opts.home || homedir();
+  const sources = [];
+  const merged = {};
+
+  const candidates = [
+    { path: join(home, ".agentik-code", "config.json"), label: "global config" },
+    { path: join(home, ".agentik-code", "mcp.json"), label: "global mcp.json" },
+  ];
+  if (workspaceRoot) {
+    candidates.push(
+      { path: join(workspaceRoot, ".mcp.json"), label: ".mcp.json" },
+      { path: join(workspaceRoot, ".agentik", "mcp.json"), label: ".agentik/mcp.json" }
+    );
+  }
+
+  for (const item of candidates) {
+    const parsed = readJsonFileSafe(item.path);
+    if (!parsed) continue;
+    const servers = extractServersMap(parsed);
+    const keys = Object.keys(servers);
+    if (keys.length === 0) continue;
+    sources.push(item.path);
+    for (const [name, cfg] of Object.entries(servers)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      merged[name] = { ...cfg };
+    }
+  }
+
+  if (opts.extraServers && typeof opts.extraServers === "object" && !Array.isArray(opts.extraServers)) {
+    for (const [name, cfg] of Object.entries(opts.extraServers)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      merged[name] = { ...cfg };
+    }
+  }
+
+  const normalized = {};
+  for (const [name, cfg] of Object.entries(merged)) {
+    if (cfg.disabled === true) continue;
+    const command = String(cfg.command || "").trim();
+    if (!command) continue;
+    normalized[name] = {
+      name,
+      command,
+      args: Array.isArray(cfg.args) ? cfg.args.map((a) => String(a)) : [],
+      env: cfg.env && typeof cfg.env === "object" ? cfg.env : {},
+      cwd: cfg.cwd ? String(cfg.cwd) : workspaceRoot || process.cwd(),
+      timeoutMs: Math.min(Math.max(Number(cfg.timeoutMs) || DEFAULT_MCP_TIMEOUT_MS, 1000), 120000),
+      readOnly: Boolean(cfg.readOnly),
+    };
+  }
+
+  return { servers: normalized, sources };
+}
+
+export function formatMcpResult(result) {
+  if (result == null) return "(hasil MCP kosong)";
+  if (typeof result === "string") return result;
+  const content = Array.isArray(result.content) ? result.content : null;
+  if (content) {
+    const parts = [];
+    for (const item of content) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "text" && typeof item.text === "string") {
+        parts.push(item.text);
+      } else if (item.type === "resource" && item.resource) {
+        const uri = item.resource.uri || "resource";
+        const body = item.resource.text || item.resource.blob || "";
+        parts.push(`[${uri}]\n${body}`.trim());
+      } else if (item.type === "image") {
+        parts.push(`[image: ${item.mimeType || "image/png"}]`);
+      } else {
+        parts.push(JSON.stringify(item));
+      }
+    }
+    const text = parts.join("\n\n").trim() || "(hasil MCP kosong)";
+    return result.isError ? `[MCP Error] ${text}` : text;
+  }
+  return JSON.stringify(result, null, 2);
+}
+
+function killProcessTree(child) {
+  if (!child || child.killed || child.exitCode !== null) return;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    try {
+      child.kill();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export function createMcpServerClient(serverConfig) {
+  let child = null;
+  let nextId = 1;
+  let buffer = "";
+  let closed = false;
+  const pending = new Map();
+  const stderrChunks = [];
+
+  function rejectAllPending(err) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      if (entry.signal && entry.onAbort) {
+        entry.signal.removeEventListener("abort", entry.onAbort);
+      }
+      entry.reject(err);
+    }
+    pending.clear();
+  }
+
+  function handleLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (entry.signal && entry.onAbort) {
+        entry.signal.removeEventListener("abort", entry.onAbort);
+      }
+      if (msg.error) {
+        const errMsg = msg.error?.message || JSON.stringify(msg.error);
+        entry.reject(new Error(`MCP error (${serverConfig.name}): ${errMsg}`));
+      } else {
+        entry.resolve(msg.result);
+      }
+    }
+  }
+
+  function sendMessage(payload) {
+    if (!child || !child.stdin || child.stdin.destroyed) {
+      throw new Error(`Koneksi stdin MCP '${serverConfig.name}' tidak aktif.`);
+    }
+    child.stdin.write(JSON.stringify(payload) + "\n");
+  }
+
+  function request(method, params = {}, opts = {}) {
+    if (closed || !child) {
+      return Promise.reject(new Error(`MCP server '${serverConfig.name}' tidak berjalan.`));
+    }
+    const id = nextId++;
+    const timeoutMs = opts.timeoutMs || serverConfig.timeoutMs || DEFAULT_MCP_TIMEOUT_MS;
+    const signal = opts.signal;
+
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const abortErr = new Error("Permintaan dibatalkan oleh user.");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+        return;
+      }
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+        reject(new Error(`MCP '${serverConfig.name}' timeout (${timeoutMs} ms) pada ${method}.`));
+      }, timeoutMs);
+
+      const onAbort = () => {
+        pending.delete(id);
+        clearTimeout(timer);
+        const abortErr = new Error("Permintaan dibatalkan oleh user.");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+      pending.set(id, { resolve, reject, timer, signal, onAbort });
+      try {
+        sendMessage({ jsonrpc: "2.0", id, method, params });
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    });
+  }
+
+  async function connect() {
+    closed = false;
+    child = spawn(serverConfig.command, serverConfig.args, {
+      cwd: serverConfig.cwd,
+      env: { ...process.env, ...serverConfig.env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let idx;
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        handleLine(line);
+      }
+    });
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderrChunks.push(chunk);
+      if (stderrChunks.length > 20) stderrChunks.shift();
+    });
+
+    child.on("error", (err) => {
+      rejectAllPending(new Error(`Gagal menjalankan MCP '${serverConfig.name}': ${err.message}`));
+    });
+
+    child.on("exit", (code) => {
+      const tail = stderrChunks.join("").trim().slice(-300);
+      rejectAllPending(
+        new Error(
+          `MCP server '${serverConfig.name}' berhenti (exit ${code ?? "unknown"})${tail ? `: ${tail}` : ""}.`
+        )
+      );
+    });
+
+    await request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "agentik-code", version: VERSION },
+    });
+    try {
+      sendMessage({ jsonrpc: "2.0", method: "notifications/initialized" });
+    } catch {
+      // ignore notification write errors
+    }
+
+    const listed = await request("tools/list", {});
+    const rawTools = Array.isArray(listed?.tools) ? listed.tools : [];
+    return rawTools;
+  }
+
+  async function callTool(rawToolName, args = {}, opts = {}) {
+    const res = await request(
+      "tools/call",
+      { name: rawToolName, arguments: args && typeof args === "object" ? args : {} },
+      opts
+    );
+    return formatMcpResult(res);
+  }
+
+  async function close() {
+    if (closed) return;
+    closed = true;
+    rejectAllPending(new Error(`MCP server '${serverConfig.name}' ditutup.`));
+    if (child) {
+      const target = child;
+      child = null;
+      try {
+        target.stdin?.end();
+      } catch {
+        // ignore
+      }
+      killProcessTree(target);
+    }
+  }
+
+  return { name: serverConfig.name, connect, callTool, close };
+}
+
+export function createMcpManager({ workspaceRoot, home, extraServers } = {}) {
+  const clients = new Map();
+  const toolRegistry = new Map();
+  const statusList = [];
+  let configSources = [];
+
+  async function closeAll() {
+    for (const client of clients.values()) {
+      await client.close();
+    }
+    clients.clear();
+    toolRegistry.clear();
+    statusList.length = 0;
+  }
+
+  async function connectAll() {
+    await closeAll();
+    const loaded = loadMcpServerConfigs(workspaceRoot, { home, extraServers });
+    configSources = loaded.sources;
+    const entries = Object.values(loaded.servers);
+    for (const serverCfg of entries) {
+      const client = createMcpServerClient(serverCfg);
+      try {
+        const rawTools = await client.connect();
+        clients.set(serverCfg.name, client);
+        let registeredCount = 0;
+        for (const t of rawTools) {
+          if (!t || !t.name) continue;
+          const fullName = formatMcpToolName(serverCfg.name, t.name);
+          const readOnly = Boolean(serverCfg.readOnly || t.annotations?.readOnlyHint === true);
+          const parameters =
+            t.inputSchema && typeof t.inputSchema === "object"
+              ? t.inputSchema
+              : { type: "object", properties: {} };
+          toolRegistry.set(fullName, {
+            fullName,
+            serverName: serverCfg.name,
+            rawName: t.name,
+            readOnly,
+            schema: {
+              type: "function",
+              function: {
+                name: fullName,
+                description: `[MCP:${serverCfg.name}] ${t.description || t.name}`,
+                parameters,
+              },
+            },
+          });
+          registeredCount++;
+        }
+        statusList.push({
+          name: serverCfg.name,
+          ok: true,
+          toolCount: registeredCount,
+          error: null,
+        });
+      } catch (err) {
+        await client.close();
+        statusList.push({
+          name: serverCfg.name,
+          ok: false,
+          toolCount: 0,
+          error: err?.message || String(err),
+        });
+      }
+    }
+    return getStatus();
+  }
+
+  function getToolSchemas() {
+    return Array.from(toolRegistry.values()).map((entry) => entry.schema);
+  }
+
+  function hasTool(toolName) {
+    return toolRegistry.has(toolName);
+  }
+
+  function isReadOnlyTool(toolName) {
+    const entry = toolRegistry.get(toolName);
+    return Boolean(entry?.readOnly);
+  }
+
+  async function callTool(toolName, args = {}, opts = {}) {
+    const entry = toolRegistry.get(toolName);
+    if (!entry) throw new Error(`MCP tool tidak ditemukan: ${toolName}`);
+    const client = clients.get(entry.serverName);
+    if (!client) throw new Error(`MCP server '${entry.serverName}' tidak terhubung.`);
+    return client.callTool(entry.rawName, args, opts);
+  }
+
+  function getStatus() {
+    return {
+      sources: [...configSources],
+      servers: statusList.map((s) => ({ ...s })),
+      tools: Array.from(toolRegistry.values()).map((t) => ({
+        name: t.fullName,
+        server: t.serverName,
+        rawName: t.rawName,
+        readOnly: t.readOnly,
+      })),
+    };
+  }
+
+  return {
+    connectAll,
+    closeAll,
+    getToolSchemas,
+    hasTool,
+    isReadOnlyTool,
+    callTool,
+    getStatus,
+  };
+}
+
+export function formatMcpStatusSummary(status) {
+  const servers = Array.isArray(status?.servers) ? status.servers : [];
+  const tools = Array.isArray(status?.tools) ? status.tools : [];
+  if (servers.length === 0) {
+    return "Belum ada MCP server terkonfigurasi. Tambahkan `mcpServers` di `.mcp.json` atau `~/.agentik-code/mcp.json` lalu jalankan `/mcp reload`.";
+  }
+  const lines = [`MCP Servers (${servers.length}) · ${tools.length} tool aktif:`];
+  for (const s of servers) {
+    if (s.ok) {
+      lines.push(`- ${s.name}: terhubung (${s.toolCount} tool)`);
+    } else {
+      lines.push(`- ${s.name}: gagal (${s.error})`);
+    }
+  }
+  if (tools.length > 0) {
+    lines.push(`Tools: ${tools.map((t) => t.name).join(", ")}`);
+  }
+  return lines.join("\n");
+}

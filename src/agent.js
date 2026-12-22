@@ -189,8 +189,16 @@ function fillCancelledToolCalls(messages, toolCalls, startIdx) {
   }
 }
 
-export function isToolPreApproved(toolName, parsedArgs, config) {
-  if (!MUTATING_TOOLS.has(toolName)) return true;
+function isMutatingTool(toolName, mcpManager = null) {
+  if (MUTATING_TOOLS.has(toolName)) return true;
+  if (mcpManager?.hasTool?.(toolName)) {
+    return !mcpManager.isReadOnlyTool(toolName);
+  }
+  return false;
+}
+
+export function isToolPreApproved(toolName, parsedArgs, config, mcpManager = null) {
+  if (!isMutatingTool(toolName, mcpManager)) return true;
   if (toolName === "run_command" && isDangerousCommand(parsedArgs?.command) && !config?.allowDangerous) {
     return false;
   }
@@ -239,6 +247,7 @@ export async function runAgentTurn({
   signal = undefined,
   onEvent = null,
   undoManager = null,
+  mcpManager = null,
 }) {
   const showThinking = config.showThinking !== false;
   const emit = (ev) => {
@@ -439,9 +448,10 @@ export async function runAgentTurn({
         apiKey: config.apiKey,
         model: config.model,
         messages,
-        tools: config.planMode
-          ? TOOL_SCHEMAS.filter((t) => !MUTATING_TOOLS.has(t.function?.name))
-          : TOOL_SCHEMAS,
+        tools: (() => {
+          const combined = mcpManager ? [...TOOL_SCHEMAS, ...mcpManager.getToolSchemas()] : TOOL_SCHEMAS;
+          return config.planMode ? combined.filter((t) => !isMutatingTool(t.function?.name, mcpManager)) : combined;
+        })(),
         stream: config.stream,
         signal,
         onRetry: (info) => {
@@ -543,7 +553,7 @@ export async function runAgentTurn({
 
     const allReadOnly =
       message.tool_calls.length > 1 &&
-      message.tool_calls.every((tc) => !MUTATING_TOOLS.has(tc.function?.name || ""));
+      message.tool_calls.every((tc) => !isMutatingTool(tc.function?.name || "", mcpManager));
 
     if (allReadOnly) {
       if (signal?.aborted) {
@@ -593,7 +603,7 @@ export async function runAgentTurn({
 
           const toolT0 = performance.now();
           try {
-            const rawResult = await executeTool(workspaceRoot, toolName, parsedArgs, { signal });
+            const rawResult = await executeTool(workspaceRoot, toolName, parsedArgs, { signal, mcpManager });
             const result = loopCheck.action === "warn" ? `${loopCheck.warning}\n\n${rawResult}` : rawResult;
             const toolDurationMs = Math.round(performance.now() - toolT0);
             emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
@@ -693,7 +703,7 @@ export async function runAgentTurn({
         }
       }
 
-      if (config.planMode && MUTATING_TOOLS.has(toolName)) {
+      if (config.planMode && isMutatingTool(toolName, mcpManager)) {
         emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, declined: true });
         if (!quiet) io.log(style.yellow("  ⊘ Diblokir oleh Mode PLAN (read-only)."));
         messages.push({
@@ -706,7 +716,7 @@ export async function runAgentTurn({
 
       const dangerous = toolName === "run_command" && isDangerousCommand(parsedArgs.command);
       const commandPrefix = toolName === "run_command" ? getCommandPrefix(parsedArgs.command) : "";
-      let approved = isToolPreApproved(toolName, parsedArgs, config);
+      let approved = isToolPreApproved(toolName, parsedArgs, config, mcpManager);
       if (!approved) {
         try {
           const decision = await confirmAction(toolName, parsedArgs, {
@@ -782,6 +792,7 @@ export async function runAgentTurn({
         }
         let result = await executeTool(workspaceRoot, toolName, parsedArgs, {
           signal,
+          mcpManager,
           onOutput: (chunk) => {
             emit({ type: "tool_output_delta", id: tc.id, name: toolName, chunk });
           },

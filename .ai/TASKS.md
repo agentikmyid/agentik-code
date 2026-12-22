@@ -17,8 +17,8 @@ Aturan status:
 - [x] Search di Timeline (`Ctrl+F` / `/find`) dengan highlight hasil & navigasi lompat (`Enter`/`↓`/`↑`/`Esc`) (`done by: Agentik Code`, verified `npm test` 73/73 pass)
 
 ### Fase 3 — Pro Ecosystem & Diferensiasi
-- [ ] Estimasi biaya sesi & penghematan Prompt Prefix Cache (`-75%`) dalam Rupiah (IDR) di Sidebar & `/tokens` (`src/tui/ink/Sidebar.js`, `src/tui/ink/App.js`, `src/cli.js`)
-- [ ] Dukungan MCP (Model Context Protocol) client ringan berbasis config JSON (`src/mcp.js`, `src/tools.js`, `src/config.js`)
+- [x] Estimasi biaya sesi & penghematan Prompt Prefix Cache dalam Rupiah (IDR) di Sidebar & `/tokens` (`done by: Agentik Code`, verified `npm test` 77/77 pass)
+- [x] Dukungan MCP (Model Context Protocol) client ringan berbasis config JSON (`done by: Agentik Code`, verified `npm test` 77/77 pass)
 
 ## In Progress
 - (Belum ada task aktif)

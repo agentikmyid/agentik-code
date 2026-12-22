@@ -3,6 +3,8 @@ import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
 import { initAgentsMd } from "./init.js";
+import { createMcpManager, formatMcpStatusSummary } from "./mcp.js";
+import { formatTokenSummary } from "./pricing.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
@@ -546,16 +548,19 @@ export async function runCli(
       : expanded.content;
     messages.push({ role: "user", content: fullPrompt });
 
+    const mcpManager = createMcpManager({ workspaceRoot, extraServers: config.mcpServers });
     const controller = new AbortController();
     const onSigint = () => controller.abort();
     process.on("SIGINT", onSigint);
     try {
+      await mcpManager.connectAll();
       const res = await runAgentTurn({
         workspaceRoot,
         messages,
         config,
         usageTotals,
         signal: controller.signal,
+        mcpManager,
         confirmAction: async () => {
           io.log(style.yellow("  [!] Mode non-interaktif menolak aksi mutasi tanpa --auto."));
           return false;
@@ -567,6 +572,7 @@ export async function runCli(
       io.error(style.red(`Error: ${err.message}`));
       return 1;
     } finally {
+      await mcpManager.closeAll().catch(() => {});
       process.off("SIGINT", onSigint);
     }
   }
@@ -581,6 +587,8 @@ export async function runCli(
     ? initialSession.messages
     : [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
   let undoManager = createUndoManager(workspaceRoot);
+  let mcpManager = createMcpManager({ workspaceRoot, extraServers: config.mcpServers });
+  await mcpManager.connectAll().catch(() => {});
 
   io.log(renderBanner({ version: VERSION, model: config.model, cwd: workspaceRoot, autoApprove: config.autoApprove }));
   let pendingUpdateInfo = null;
@@ -817,11 +825,22 @@ export async function runCli(
             );
             continue;
           case "/tokens": {
-            const cachedNote =
-              (usageTotals.cached || 0) > 0 ? `, cached=${usageTotals.cached} (-50%)` : "";
             io.log(
-              `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`
+              formatTokenSummary(usageTotals, config.model, { customPricing: config.modelPricing })
             );
+            continue;
+          }
+          case "/mcp": {
+            const sub = arg.trim().toLowerCase();
+            if (sub === "reload" || sub === "reconnect") {
+              io.log(style.dim("Menghubungkan ulang MCP servers..."));
+              await mcpManager.closeAll().catch(() => {});
+              mcpManager = createMcpManager({ workspaceRoot, extraServers: config.mcpServers });
+              const status = await mcpManager.connectAll();
+              io.log(formatMcpStatusSummary(status));
+              continue;
+            }
+            io.log(formatMcpStatusSummary(mcpManager.getStatus()));
             continue;
           }
           case "/diff":
@@ -872,6 +891,7 @@ export async function runCli(
           usageTotals,
           confirmAction,
           undoManager,
+          mcpManager,
           signal: activeController.signal,
           io,
         });
@@ -882,6 +902,7 @@ export async function runCli(
       }
     }
   } finally {
+    await mcpManager.closeAll().catch(() => {});
     process.off("SIGINT", handleSigint);
     rl.close();
     if (pendingUpdateInfo) {
