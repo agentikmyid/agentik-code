@@ -415,7 +415,7 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
     workspaceFiles: [],
     config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
     usageTotals: { prompt: 0, completion: 0, total: 0 },
-    timeline: [],
+    timeline: [{ kind: "user", text: "cek update" }],
     input: "",
     cursor: 0,
     scrollOffset: 0,
@@ -452,10 +452,11 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
       28
     ).frame
   );
-  assert.match(installingFrame, /AGENTIK CODE · UPDATE/);
-  assert.match(installingFrame, /v2\.2\.7\s+→\s+v2\.2\.8/);
-  assert.match(installingFrame, /LOG NPM/);
-  assert.match(installingFrame, /npm http fetch GET 200/);
+  assert.match(installingFrame, /cek update/);
+  assert.match(installingFrame, /Mengupdate ke v2\.2\.8\.\.\./);
+  assert.match(installingFrame, /Esc sembunyikan/);
+  assert.doesNotMatch(installingFrame, /LOG NPM/);
+  assert.doesNotMatch(installingFrame, /npm http fetch GET 200/);
 
   const successFrame = stripAnsi(
     renderTuiFrame(
@@ -472,8 +473,8 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
       28
     ).frame
   );
-  assert.match(successFrame, /Berhasil update ke Agentik Code v2\.2\.8/);
-  assert.match(successFrame, /Enter restart otomatis/);
+  assert.match(successFrame, /Update v2\.2\.8 selesai/);
+  assert.match(successFrame, /Enter restart · Esc tutup/);
 
   const errorFrame = stripAnsi(
     renderTuiFrame(
@@ -492,8 +493,7 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
       28
     ).frame
   );
-  assert.match(errorFrame, /Update gagal \(exit 1\)/);
-  assert.match(errorFrame, /EACCES permission denied/);
-  assert.match(errorFrame, /r coba lagi/);
+  assert.match(errorFrame, /Update gagal: EACCES permission denied/);
+  assert.match(errorFrame, /r coba lagi · Esc tutup/);
 });
 

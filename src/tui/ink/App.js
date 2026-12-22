@@ -42,7 +42,7 @@ import {
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
 import { InputBar } from "./InputBar.js";
-import { ModalOverlay } from "./Modals.js";
+import { ModalOverlay, UpdatePopupBar } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
   buildBottomRowFillEscape,
@@ -253,9 +253,12 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const slashPopupCount = slashItems.length;
   const filePopupCount = filePopup.items.length;
   const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
+  const isUpdatePopup = state.modal === "update";
+  const hasOverlayModal = Boolean(state.modal) && !isUpdatePopup;
+  const updateBarHeight = isUpdatePopup ? 4 : 0;
   const headerHeight = 3;
   const inputBoxHeight = Math.min(inputLines, 6) + 3;
-  const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
+  const bottomBarHeight = (state.pendingConfirm ? confirmHeight : inputBoxHeight) + updateBarHeight;
   const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
   const headerRenderKey = [
@@ -279,7 +282,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const srch = state.search;
   const srchSig = srch ? `${srch.active ? 1 : 0}:${srch.query || ""}:${srch.activeMatchIdx ?? srch.matchIdx ?? 0}` : "";
   const revealingDiff = hasActiveDiffReveal(timelineArr);
-  const timelineRenderKey = !state.modal
+  const timelineRenderKey = !hasOverlayModal
     ? [
         contentWidth,
         viewportHeight,
@@ -359,7 +362,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
       h(
         Box,
         { flexDirection: "column", flexGrow: 1 },
-        state.modal
+        hasOverlayModal
           ? h(ModalOverlay, { state, palette })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
       ),
@@ -367,6 +370,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
         ? h(Sidebar, { state, palette, height: sidebarHeight, renderKey: sidebarRenderKey })
         : null
     ),
+    isUpdatePopup ? h(UpdatePopupBar, { state, palette }) : null,
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
       : h(InputBar, { state, palette, slashItems, filePopup })

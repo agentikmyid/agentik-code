@@ -1,11 +1,10 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { VERIFIED_MODELS, VERSION } from "../../config.js";
-import { formatBytes, UPDATE_COMMAND } from "../../update.js";
 import { buildTrajectoryItems, SLASH_COMMANDS } from "../constants.js";
+import { DEFAULT_THEME, resolveThemeName, THEME_PRESETS } from "./theme.js";
 
 const UPDATE_SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-import { DEFAULT_THEME, resolveThemeName, THEME_PRESETS } from "./theme.js";
 
 const h = React.createElement;
 
@@ -331,164 +330,61 @@ export function ModalOverlay({ state, palette }) {
     );
   }
 
-  if (state.modal === "update") {
-    const u = state.updateModal || { phase: "checking", currentVersion: VERSION, info: null, logs: [], error: "" };
-    const phase = u.phase || "checking";
-    const info = u.info || state.updateInfo || null;
-    const curVer = u.currentVersion || info?.currentVersion || VERSION;
-    const latestVer = info?.latestVersion || "";
-    const spin = UPDATE_SPINNER[(state.spinnerFrame || 0) % UPDATE_SPINNER.length];
-    const sizeStr = info?.unpackedSize ? formatBytes(info.unpackedSize) : "";
-    const logs = Array.isArray(u.logs) ? u.logs.slice(-6) : [];
-
-    const borderColor =
-      phase === "success"
-        ? palette.emerald
-        : phase === "error"
-          ? palette.rose
-          : phase === "available"
-            ? palette.goldBright
-            : palette.cyan;
-
-    const subtitle =
-      phase === "checking"
-        ? "Menghubungi registry.npmjs.org · Esc tutup"
-        : phase === "available"
-          ? "Enter / y install sekarang · Esc tutup"
-          : phase === "installing"
-            ? "Sedang mengunduh & menginstall paket · Esc sembunyikan ke background"
-            : phase === "success"
-              ? "Enter restart otomatis ke versi baru · Esc tutup"
-              : phase === "error"
-                ? "r coba lagi · Esc tutup"
-                : "Tekan Enter atau Esc untuk menutup";
-
-    const metaRows = [];
-    if (latestVer) {
-      metaRows.push(
-        h(
-          Text,
-          { key: "ver", color: palette.text },
-          "Versi    : ",
-          h(Text, { color: palette.muted }, `v${curVer}`),
-          h(Text, { color: palette.goldBright, bold: true }, `  →  v${latestVer}`)
-        )
-      );
-      if (sizeStr || info?.fileCount) {
-        const parts = [];
-        if (sizeStr) parts.push(`${sizeStr} unpacked`);
-        if (info?.fileCount) parts.push(`${info.fileCount} file`);
-        metaRows.push(
-          h(Text, { key: "size", color: palette.muted }, `Paket    : ${parts.join(" · ")}`)
-        );
-      }
-      metaRows.push(
-        h(Text, { key: "cmd", color: palette.muted }, `Perintah : ${info?.command || UPDATE_COMMAND}`)
-      );
-    } else {
-      metaRows.push(
-        h(Text, { key: "cur", color: palette.text }, `Versi saat ini : v${curVer}`)
-      );
-    }
-
-    let statusNode = null;
-    if (phase === "checking") {
-      statusNode = h(
-        Text,
-        { color: palette.cyan, bold: true },
-        `${spin} Mengecek versi terbaru Agentik Code di npm...`
-      );
-    } else if (phase === "available") {
-      statusNode = h(
-        Text,
-        { color: palette.goldBright, bold: true },
-        `↑ Update baru tersedia (v${latestVer}). Tekan Enter untuk langsung install.`
-      );
-    } else if (phase === "installing") {
-      statusNode = h(
-        Text,
-        { color: palette.cyan, bold: true },
-        `${spin} Menginstall agentikcode@${latestVer || "latest"}...`
-      );
-    } else if (phase === "up-to-date") {
-      statusNode = h(
-        Text,
-        { color: palette.emerald, bold: true },
-        `✓ Agentik Code v${curVer} sudah versi terbaru.`
-      );
-    } else if (phase === "success") {
-      statusNode = h(
-        Box,
-        { flexDirection: "column" },
-        h(
-          Text,
-          { color: palette.emerald, bold: true },
-          `✓ Berhasil update ke Agentik Code v${latestVer || "terbaru"}!`
-        ),
-        h(
-          Text,
-          { color: palette.text },
-          "  Tekan Enter untuk langsung restart acode dan lanjutkan sesi ini."
-        )
-      );
-    } else if (phase === "error") {
-      statusNode = h(
-        Box,
-        { flexDirection: "column" },
-        h(
-          Text,
-          { color: palette.rose, bold: true },
-          `✗ Update gagal${u.status ? ` (exit ${u.status})` : ""}`
-        ),
-        u.error
-          ? h(Text, { color: palette.text }, `  ${clip(u.error, 84)}`)
-          : null,
-        h(
-          Text,
-          { color: palette.muted },
-          `  Coba jalankan manual: ${info?.command || UPDATE_COMMAND}`
-        )
-      );
-    }
-
-    return h(
-      Box,
-      { 
-        flexDirection: "column",
-        borderStyle: "double",
-        backgroundColor: palette.surface,
-        borderBackgroundColor: palette.surface,
-        borderColor,
-        paddingX: 2,
-        paddingY: 1,
-        flexGrow: 1,
-      },
-      h(Text, { color: borderColor, bold: true }, "■ AGENTIK CODE · UPDATE"),
-      h(Text, { color: palette.subtle || palette.muted }, subtitle),
-      h(Box, { flexDirection: "column", marginTop: 1 }, ...metaRows),
-      h(Box, { flexDirection: "column", marginTop: 1 }, statusNode),
-      (phase === "installing" || (phase === "error" && logs.length > 0))
-        ? h(
-            Box,
-            {
-              flexDirection: "column",
-              borderStyle: "single",
-              borderColor: palette.border,
-              backgroundColor: palette.bg,
-              borderBackgroundColor: palette.surface,
-              paddingX: 1,
-              marginTop: 1,
-            },
-            h(Text, { color: palette.subtle || palette.muted, bold: true }, "■ LOG NPM"),
-            logs.length === 0
-              ? h(Text, { color: palette.muted }, "Menunggu respons dari npm registry...")
-              : logs.map((line, i) =>
-                  h(Text, { key: `ulog-${i}`, color: palette.muted }, clip(line, 86))
-                )
-          )
-        : null
-    );
-  }
-
   return null;
 }
+
+export function UpdatePopupBar({ state, palette }) {
+  if (state.modal !== "update") return null;
+  const u = state.updateModal || { phase: "checking", currentVersion: VERSION, info: null, error: "" };
+  const phase = u.phase || "checking";
+  const info = u.info || state.updateInfo || null;
+  const curVer = u.currentVersion || info?.currentVersion || VERSION;
+  const latestVer = info?.latestVersion || "";
+  const spin = UPDATE_SPINNER[(state.spinnerFrame || 0) % UPDATE_SPINNER.length];
+
+  const borderColor =
+    phase === "success" || phase === "up-to-date"
+      ? palette.emerald
+      : phase === "error"
+        ? palette.rose
+        : phase === "available"
+          ? palette.goldBright
+          : palette.cyan;
+
+  let headline = `${spin} Mengecek update...`;
+  let hint = "Esc tutup";
+  if (phase === "available") {
+    headline = `↑ Update v${latestVer} tersedia`;
+    hint = "Enter install · Esc tutup";
+  } else if (phase === "installing") {
+    headline = `${spin} Mengupdate ke v${latestVer || "latest"}...`;
+    hint = "Esc sembunyikan";
+  } else if (phase === "up-to-date") {
+    headline = `✓ Sudah versi terbaru (v${curVer})`;
+    hint = "Enter / Esc tutup";
+  } else if (phase === "success") {
+    headline = `✓ Update v${latestVer || "terbaru"} selesai`;
+    hint = "Enter restart · Esc tutup";
+  } else if (phase === "error") {
+    headline = `✗ Update gagal${u.error ? `: ${clip(u.error, 42)}` : ""}`;
+    hint = "r coba lagi · Esc tutup";
+  }
+
+  return h(
+    Box,
+    {
+      flexDirection: "column",
+      width: "100%",
+      flexShrink: 0,
+      borderStyle: "round",
+      borderColor,
+      backgroundColor: palette.surface,
+      borderBackgroundColor: palette.surface,
+      paddingX: 1,
+      paddingY: 0,
+    },
+    h(Text, { color: borderColor, bold: true, wrap: "truncate-end" }, headline),
+    h(Text, { color: palette.subtle || palette.muted, wrap: "truncate-end" }, hint)
+  );
+}
+
