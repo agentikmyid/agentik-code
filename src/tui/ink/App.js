@@ -813,6 +813,10 @@ export function AgentikTuiApp({
       st.workspaceFiles = collectWorkspaceFiles(nextRoot);
       st.hasAgentsMd = hasProjectInstructions(nextRoot);
       st.undoCount = 0;
+      usageTotals.prompt = 0;
+      usageTotals.completion = 0;
+      usageTotals.total = 0;
+      usageTotals.cached = 0;
       st.timeline = [];
       st.scrollOffset = 0;
       st.hasUnreadBelow = false;
@@ -856,6 +860,10 @@ export function AgentikTuiApp({
       sessionTitleRef.current = loaded.title || "";
       messagesRef.current.length = 0;
       messagesRef.current.push(...loaded.messages);
+      usageTotals.prompt = Number(loaded.usageTotals?.prompt) || 0;
+      usageTotals.completion = Number(loaded.usageTotals?.completion) || 0;
+      usageTotals.total = Number(loaded.usageTotals?.total) || 0;
+      usageTotals.cached = Number(loaded.usageTotals?.cached) || 0;
       st.timeline = Array.isArray(loaded.timeline) ? [...loaded.timeline] : [];
       st.scrollOffset = 0;
       st.hasUnreadBelow = false;
@@ -872,7 +880,7 @@ export function AgentikTuiApp({
       }
       return true;
     },
-    [config, showToast]
+    [config, showToast, usageTotals]
   );
 
   const handleSlashCommand = useCallback(
