@@ -1974,13 +1974,13 @@ test("All 13 TUI themes enforce 3-tier text > muted > subtle hierarchy with clea
     assert.ok(textOnSurf >= 6.5, `${preset.id}: text on surface contrast ${textOnSurf.toFixed(2)} < 6.5`);
     assert.ok(mutedOnBg >= 4.7 && mutedOnBg <= 6.3, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} out of [4.7, 6.3]`);
     assert.ok(mutedOnSurf >= 4.3, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 4.3`);
-    assert.ok(subtleOnBg >= 2.6 && subtleOnBg <= 3.3, `${preset.id}: subtle on bg contrast ${subtleOnBg.toFixed(2)} out of [2.6, 3.3]`);
-    assert.ok(subtleOnSurf >= 2.35, `${preset.id}: subtle on surface contrast ${subtleOnSurf.toFixed(2)} < 2.35`);
+    assert.ok(subtleOnBg >= 2.25 && subtleOnBg <= 2.65, `${preset.id}: subtle on bg contrast ${subtleOnBg.toFixed(2)} out of [2.25, 2.65]`);
+    assert.ok(subtleOnSurf >= 2.0, `${preset.id}: subtle on surface contrast ${subtleOnSurf.toFixed(2)} < 2.0`);
     assert.ok(textVsMuted >= 1.7, `${preset.id}: text/muted separation ${textVsMuted.toFixed(2)} < 1.7`);
-    assert.ok(mutedVsSubtle >= 1.65, `${preset.id}: muted/subtle separation ${mutedVsSubtle.toFixed(2)} < 1.65`);
+    assert.ok(mutedVsSubtle >= 2.05, `${preset.id}: muted/subtle separation ${mutedVsSubtle.toFixed(2)} < 2.05`);
   }
 
-  // Verify truecolor Rose Pine uses distinct subtle (#65617D -> 101;97;125) for ^B hide & Working tree bersih
+  // Verify truecolor Rose Pine uses distinct subtle (#58546E -> 88;84;110) for ^B hide & Working tree bersih
   // vs muted (#908CAA -> 144;140;170) for Turns/Files, without \x1b[2m double-dimming
   const prevColorTerm = process.env.COLORTERM;
   const prevNoColor = process.env.NO_COLOR;
@@ -2025,10 +2025,10 @@ test("All 13 TUI themes enforce 3-tier text > muted > subtle hierarchy with clea
     if (prevNoColor === undefined) delete process.env.NO_COLOR;
     else process.env.NO_COLOR = prevNoColor;
   }
-  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;(?:144;140;170|101;97;125)m/);
+  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;(?:144;140;170|88;84;110)m/);
   assert.match(rendered.frame, /\x1b\[38;2;144;140;170mTurns:/);
-  assert.match(rendered.frame, /\x1b\[38;2;101;97;125m\^B hide/);
-  assert.match(rendered.frame, /\x1b\[38;2;101;97;125mWorking tree bersih/);
+  assert.match(rendered.frame, /\x1b\[38;2;88;84;110m\^B hide/);
+  assert.match(rendered.frame, /\x1b\[38;2;88;84;110mWorking tree bersih/);
 });
 
 
