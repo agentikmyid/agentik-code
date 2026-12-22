@@ -201,6 +201,23 @@ export function createUndoManager(workspaceRoot) {
   let currentTurnId = 0;
 
   const restoreEntry = (entry) => {
+    if (entry.kind === "move") {
+      if (entry.fromExisted) {
+        mkdirSync(dirname(entry.fromFull), { recursive: true });
+        writeFileSync(entry.fromFull, entry.fromContent ?? "", "utf8");
+      }
+      if (entry.toExisted) {
+        mkdirSync(dirname(entry.toFull), { recursive: true });
+        writeFileSync(entry.toFull, entry.toPreviousContent ?? "", "utf8");
+      } else if (existsSync(entry.toFull)) {
+        unlinkSync(entry.toFull);
+      }
+      return {
+        ok: true,
+        path: entry.path,
+        message: `Berhasil undo ${entry.toolName}: ${entry.fromPath} dikembalikan dari ${entry.toPath}.`,
+      };
+    }
     if (entry.existed) {
       mkdirSync(dirname(entry.full), { recursive: true });
       writeFileSync(entry.full, entry.previousContent ?? "", "utf8");
@@ -242,6 +259,36 @@ export function createUndoManager(workspaceRoot) {
         });
         if (stack.length > 60) stack.shift();
         return previousContent;
+      } catch {
+        return null;
+      }
+    },
+
+    recordBeforeMove(fromRelPath, toRelPath, toolName = "move_file") {
+      try {
+        const fromFull = resolveInsideWorkspace(workspaceRoot, fromRelPath);
+        const toFull = resolveInsideWorkspace(workspaceRoot, toRelPath);
+        const fromExisted = existsSync(fromFull);
+        const fromContent = fromExisted ? readFileSync(fromFull, "utf8") : null;
+        const toExisted = existsSync(toFull);
+        const toPreviousContent = toExisted ? readFileSync(toFull, "utf8") : null;
+        stack.push({
+          kind: "move",
+          path: `${fromRelPath} -> ${toRelPath}`,
+          fromPath: fromRelPath,
+          fromFull,
+          fromExisted,
+          fromContent,
+          toPath: toRelPath,
+          toFull,
+          toExisted,
+          toPreviousContent,
+          toolName,
+          turnId: currentTurnId,
+          timestamp: Date.now(),
+        });
+        if (stack.length > 60) stack.shift();
+        return fromContent;
       } catch {
         return null;
       }

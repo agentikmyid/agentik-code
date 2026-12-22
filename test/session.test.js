@@ -252,7 +252,7 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
     assert.match(verboseView, /\(18 ms\)/);
     assert.doesNotMatch(verboseView, /args:/);
     assert.match(verboseView, /line 5/);
-    assert.match(verboseView, /\+3 baris lainnya/);
+    assert.match(verboseView, /3 baris lainnya — klik untuk lihat semua/);
     assert.doesNotMatch(verboseView, /line 8/);
 
     // Workspace switching, recent list, browser entries, -C flag, and modal render

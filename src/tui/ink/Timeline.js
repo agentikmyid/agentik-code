@@ -32,6 +32,7 @@ export function getToolVisualMeta(toolName, iconMode = "unicode") {
 }
 
 export function computeDiffStats(entry) {
+  if (entry?._cachedDiffStats) return entry._cachedDiffStats;
   const args = entry?.args || {};
   if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
     const oldStr = String(args.target || "");
@@ -51,6 +52,68 @@ export function computeDiffStats(entry) {
   return { added: 0, removed: 0, badge: "" };
 }
 
+export const TIMELINE_FULL_TAIL_LIMIT = 60;
+export const TIMELINE_OLD_PAYLOAD_MAX_CHARS = 2048;
+
+/**
+ * Bound RAM growth during multi-hour TUI sessions by trimming oversized raw
+ * payloads on completed entries older than the latest `keepRecent` entries,
+ * while preserving compact previews and diff stat badges.
+ */
+export function pruneOldTimelinePayloads(
+  timeline,
+  keepRecent = TIMELINE_FULL_TAIL_LIMIT,
+  maxChars = TIMELINE_OLD_PAYLOAD_MAX_CHARS
+) {
+  if (!Array.isArray(timeline)) return 0;
+  const cutoff = timeline.length - Math.max(0, Number(keepRecent) || 0);
+  if (cutoff <= 0) return 0;
+  const cap = Math.max(256, Number(maxChars) || TIMELINE_OLD_PAYLOAD_MAX_CHARS);
+  let pruned = 0;
+
+  for (let i = 0; i < cutoff; i++) {
+    const entry = timeline[i];
+    if (!entry || entry._prunedPayload) continue;
+    if (entry.streaming || entry.status === "running" || entry.status === "confirm") continue;
+
+    let touched = false;
+    if (entry.kind === "tool") {
+      if ((entry.name === "edit_file" || entry.name === "write_file") && !entry._cachedDiffStats) {
+        entry._cachedDiffStats = computeDiffStats(entry);
+      }
+      if (typeof entry.fullPreview === "string" && entry.fullPreview.length > cap) {
+        entry.fullPreview = `${entry.fullPreview.slice(0, cap)}\n… [dipangkas di RAM · tersimpan di sesi]`;
+        touched = true;
+      }
+      if (typeof entry.liveOutput === "string" && entry.liveOutput.length > cap) {
+        entry.liveOutput = "";
+        touched = true;
+      }
+      if (entry.args && typeof entry.args === "object") {
+        let newArgs = null;
+        for (const field of ["content", "target", "replacement"]) {
+          const val = entry.args[field];
+          if (typeof val === "string" && val.length > cap) {
+            if (!newArgs) newArgs = { ...entry.args };
+            newArgs[field] = `${val.slice(0, cap)}\n… [dipangkas di RAM]`;
+            touched = true;
+          }
+        }
+        if (newArgs) entry.args = newArgs;
+      }
+    } else if (entry.kind === "assistant") {
+      if (typeof entry.reasoning === "string" && entry.reasoning.length > cap) {
+        entry.reasoning = `${entry.reasoning.slice(0, cap)}\n… [thinking lama dipangkas di RAM]`;
+        touched = true;
+      }
+    }
+
+    entry._prunedPayload = true;
+    if (touched) pruned++;
+  }
+  return pruned;
+}
+
 export function hasTruncatedDiff(entry, isConfirm = false) {
   const args = entry?.args || {};
   if (entry?.name === "edit_file" && (args.target !== undefined || args.replacement !== undefined)) {
@@ -68,7 +131,13 @@ export function hasTruncatedDiff(entry, isConfirm = false) {
 }
 
 export function isExpandableOutputTool(name) {
-  return name === "run_command" || name === "search_files" || name === "list_dir";
+  return (
+    name === "run_command" ||
+    name === "search_files" ||
+    name === "list_dir" ||
+    name === "read_file" ||
+    name === "web_fetch"
+  );
 }
 
 export const COMPACT_OUTPUT_LIMIT = 5;
@@ -284,6 +353,8 @@ function formatVerboseArgs(args) {
 }
 
 const entryLinesCache = new WeakMap();
+const assistantReasoningWrapCache = new WeakMap();
+const assistantMarkdownCache = new WeakMap();
 
 function getEntryCacheKey(entry, ctx) {
   if (entry.kind === "user") {
@@ -424,6 +495,10 @@ export function buildTimelineLines(state, contentWidth) {
         parts.push(t.model || modelLabel);
         if (typeof t.durationMs === "number") parts.push(`${t.durationMs} ms`);
         if (t.usage?.total_tokens) parts.push(`${t.usage.total_tokens} tok`);
+        const cachedTok = Number(
+          t.usage?.prompt_tokens_details?.cached_tokens ?? t.usage?.cache_read_input_tokens ?? 0
+        ) || 0;
+        if (cachedTok > 0) parts.push(`cache ${cachedTok} (-50%)`);
         lines.push({
           prefix: "  ✓ ",
           prefixTone: "emerald",
@@ -514,11 +589,19 @@ export function buildTimelineLines(state, contentWidth) {
               clickTarget: thinkClickTarget,
             });
           }
-          const wrappedReasoning = [];
-          for (const rl of rLines) {
-            for (const w of wrapPlainText(rl, width - 5)) {
-              wrappedReasoning.push(w);
+          let wrappedReasoning;
+          const rCached = assistantReasoningWrapCache.get(entry);
+          const rLen = entry.reasoning.length;
+          if (rCached && rCached.width === width && rCached.rLen === rLen) {
+            wrappedReasoning = rCached.wrappedReasoning;
+          } else {
+            wrappedReasoning = [];
+            for (const rl of rLines) {
+              for (const w of wrapPlainText(rl, width - 5)) {
+                wrappedReasoning.push(w);
+              }
             }
+            assistantReasoningWrapCache.set(entry, { width, rLen, wrappedReasoning });
           }
           for (let rIdx = 0; rIdx < wrappedReasoning.length; rIdx++) {
             const suffix = isThinkingActive && rIdx === wrappedReasoning.length - 1 ? anim.cursor : "";
@@ -557,14 +640,48 @@ export function buildTimelineLines(state, contentWidth) {
       }
 
       if (entry.text) {
-        const mdLines = renderMarkdownLines(entry.text, width - 2, { streaming: isStreaming });
+        let mdLines;
+        let codeBlockTargets;
+        const tLen = entry.text.length;
+        const mCached = assistantMarkdownCache.get(entry);
+        if (mCached && mCached.width === width && mCached.tLen === tLen && mCached.isStreaming === isStreaming) {
+          mdLines = mCached.mdLines;
+          codeBlockTargets = mCached.codeBlockTargets;
+        } else {
+          const codeBlocks = [];
+          mdLines = renderMarkdownLines(entry.text, width - 2, {
+            streaming: isStreaming,
+            showCopyHint: !isStreaming,
+            codeBlocksOut: isStreaming ? null : codeBlocks,
+          });
+          codeBlockTargets = new Map();
+          for (const cb of codeBlocks) {
+            codeBlockTargets.set(cb.headerLineIndex, {
+              kind: "copy_code",
+              lang: cb.lang || "code",
+              code: cb.code || "",
+            });
+          }
+          assistantMarkdownCache.set(entry, { width, tLen, isStreaming, mdLines, codeBlockTargets });
+        }
         for (let m = 0; m < mdLines.length; m++) {
           const isLastMd = m === mdLines.length - 1;
           const ml = isStreaming && isLastMd ? `${mdLines[m]}${anim.cursor}` : mdLines[m];
+          const codeClickTarget = codeBlockTargets.get(m);
           if (m === 0) {
-            lines.push({ prefix: "● ", prefixTone: "cyan", text: ml, rawAnsi: true });
+            lines.push({
+              prefix: "● ",
+              prefixTone: "cyan",
+              text: ml,
+              rawAnsi: true,
+              ...(codeClickTarget ? { clickTarget: codeClickTarget } : {}),
+            });
           } else {
-            lines.push({ text: `  ${ml}`, rawAnsi: true });
+            lines.push({
+              text: `  ${ml}`,
+              rawAnsi: true,
+              ...(codeClickTarget ? { clickTarget: codeClickTarget } : {}),
+            });
           }
         }
       }
@@ -785,11 +902,9 @@ export function buildTimelineLines(state, contentWidth) {
           const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
           const skipRedundantPreview = renderedDiffCount > 0 && entry.status === "ok" && !verbose;
           if (output && entry.status !== "confirm" && !skipRedundantPreview) {
-            const isCompactRead = entry.name === "read_file" && entry.status === "ok";
             const rawOutLines = String(output).split(/\r?\n/);
-            const maxOutLines = isCompactRead ? 5 : verbose ? 30 : 5;
+            const maxOutLines = verbose ? 30 : 5;
             const allOutLines = rawOutLines.slice(0, maxOutLines);
-            const hiddenOut = Math.max(0, rawOutLines.length - allOutLines.length);
             const wrappedOut = [];
             for (const ol of allOutLines) {
               for (const w of wrapPlainText(ol, width - 4)) {
@@ -798,13 +913,6 @@ export function buildTimelineLines(state, contentWidth) {
             }
             for (let oi = 0; oi < wrappedOut.length; oi++) {
               lines.push({ text: `  │ ${wrappedOut[oi]}`, tone: "muted", dimColor: true });
-            }
-            if (isCompactRead && hiddenOut > 0) {
-              lines.push({
-                text: `  │ … (+${hiddenOut} baris lainnya)`,
-                tone: "muted",
-                dimColor: true,
-              });
             }
           }
         }
@@ -1275,7 +1383,43 @@ function applySelectionHighlightAnsi(ansiStr, startCol, endCol, palette) {
   return out;
 }
 
-export function Timeline({ state, palette, contentWidth, viewportHeight, onLayout }) {
+export function findTimelineMatches(plainLines, query) {
+  const needle = String(query || "").toLowerCase();
+  if (!needle || !Array.isArray(plainLines) || plainLines.length === 0) return [];
+  const matches = [];
+  for (let row = 0; row < plainLines.length; row++) {
+    const raw = String(plainLines[row] || "");
+    const lower = raw.toLowerCase();
+    let idx = 0;
+    while (idx <= lower.length - needle.length) {
+      const found = lower.indexOf(needle, idx);
+      if (found === -1) break;
+      let startCol = 0;
+      for (const ch of raw.slice(0, found)) startCol += charWidth(ch);
+      let matchWidth = 0;
+      for (const ch of raw.slice(found, found + needle.length)) matchWidth += charWidth(ch);
+      matches.push({
+        row,
+        startCol,
+        endCol: startCol + Math.max(1, matchWidth) - 1,
+      });
+      idx = found + Math.max(1, needle.length);
+    }
+  }
+  return matches;
+}
+
+export function computeScrollOffsetForRow(row, totalLines, displayHeight) {
+  const total = Math.max(0, Number(totalLines) || 0);
+  const viewH = Math.max(1, Number(displayHeight) || 1);
+  const maxScroll = Math.max(0, total - viewH);
+  if (maxScroll === 0) return 0;
+  const clampedRow = Math.max(0, Math.min(total - 1, Number(row) || 0));
+  const desiredEnd = Math.min(total, Math.max(viewH, clampedRow + Math.floor(viewH / 2) + 1));
+  return Math.max(0, Math.min(maxScroll, total - desiredEnd));
+}
+
+function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
   // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
   const textWidth = Math.max(20, contentWidth - 4);
@@ -1303,9 +1447,17 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
     return h(WelcomeScreen, { state, palette });
   }
 
+  const searchActive = Boolean(state.search?.active);
+  const searchQuery = String(state.search?.query || "");
+  const searchMatches = searchQuery ? findTimelineMatches(lines.map(getTimelineLinePlainText), searchQuery) : [];
+  const activeMatchIdx =
+    searchMatches.length > 0 ? Math.min(Math.max(0, state.search?.matchIdx || 0), searchMatches.length - 1) : -1;
+  const activeMatch = activeMatchIdx >= 0 ? searchMatches[activeMatchIdx] : null;
+
   const showUnreadBanner = Boolean(state.hasUnreadBelow && (state.scrollOffset || 0) > 0);
   const showScrollBanner = showUnreadBanner || clampedOffset > 0;
-  const displayHeight = showScrollBanner ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
+  const showBottomBanner = searchActive || showScrollBanner;
+  const displayHeight = showBottomBanner ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
   const endIdx = Math.max(0, lines.length - clampedOffset);
   const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
@@ -1328,12 +1480,16 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
   const timelineText = visible
     .map((line, idx) => {
       const baseAnsi = renderTimelineLineAnsi(line, palette);
-      if (!selRange) return baseAnsi;
       const absRow = startIdx + idx;
-      if (absRow < selRange.startRow || absRow > selRange.endRow) return baseAnsi;
-      const sc = absRow === selRange.startRow ? selRange.startCol : 0;
-      const ec = absRow === selRange.endRow ? selRange.endCol : Infinity;
-      return applySelectionHighlightAnsi(baseAnsi, sc, ec, palette);
+      if (selRange && absRow >= selRange.startRow && absRow <= selRange.endRow) {
+        const sc = absRow === selRange.startRow ? selRange.startCol : 0;
+        const ec = absRow === selRange.endRow ? selRange.endCol : Infinity;
+        return applySelectionHighlightAnsi(baseAnsi, sc, ec, palette);
+      }
+      if (activeMatch && activeMatch.row === absRow) {
+        return applySelectionHighlightAnsi(baseAnsi, activeMatch.startCol, activeMatch.endCol, palette);
+      }
+      return baseAnsi;
     })
     .join("\n");
 
@@ -1379,22 +1535,44 @@ export function Timeline({ state, palette, contentWidth, viewportHeight, onLayou
           )
         : null
     ),
-    showScrollBanner
+    showBottomBanner
       ? h(
           Box,
-          { justifyContent: "center" },
-          state.hasUnreadBelow
+          { justifyContent: searchActive ? "flex-start" : "center" },
+          searchActive
             ? h(
                 Text,
                 { color: palette.goldBright, bold: true },
-                "↓ Ada pesan baru · tekan End / Ctrl+↓"
+                `Cari: ${searchQuery}▌  ${
+                  searchQuery
+                    ? searchMatches.length > 0
+                      ? `(${activeMatchIdx + 1}/${searchMatches.length} · Enter/↓ lanjut · ↑ balik · Esc tutup)`
+                      : "(tidak ditemukan · Esc tutup)"
+                    : "(ketik kata kunci · Esc tutup)"
+                }`
               )
-            : h(
-                Text,
-                { color: palette.muted, dimColor: true },
-                `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
-              )
+            : state.hasUnreadBelow
+              ? h(
+                  Text,
+                  { color: palette.goldBright, bold: true },
+                  "↓ Ada pesan baru · tekan End / Ctrl+↓"
+                )
+              : h(
+                  Text,
+                  { color: palette.muted, dimColor: true },
+                  `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
+                )
         )
       : null
   );
 }
+
+export const Timeline = React.memo(
+  TimelineBase,
+  (prev, next) =>
+    prev.renderKey !== undefined &&
+    prev.renderKey === next.renderKey &&
+    prev.palette === next.palette &&
+    prev.contentWidth === next.contentWidth &&
+    prev.viewportHeight === next.viewportHeight
+);

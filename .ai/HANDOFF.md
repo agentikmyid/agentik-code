@@ -6,14 +6,30 @@
 - **Repo / Branch:** `D:\github\agentik-code` (`main`, `v2.2.1`)
 - **Version:** `v2.2.1` (`agentikcode` / `acode`, Node `>=22.0.0`)
 - **What was just completed:**
-  - Perbaikan 2 false-positive Read-Loop Guard di `src/agent.js`:
-    1. `search_files` kini memakai `args?.query ?? args?.pattern` (sebelumnya selalu kosong sehingga 2 query berbeda di folder sama dianggap duplikat).
-    2. `read_file` kini melacak tumpang-tindih rentang baris (`rangesSignificantlyOverlap`, toleransi <=10 baris pagination), sehingga pembacaan chunk non-overlapping pada file besar tidak memicu false-positive, dan `edit_file`/`write_file` mereset counter progres.
-  - Tambah regression test di `test/agent.test.js` (**12/12 pass**).
+  - **Fase 2 selesai:** (1) Auto-deteksi drag-drop / paste path gambar langsung ke `pendingAttachments` (`tryAutoAttachPastedImages` + `usePaste`) di `src/tui/ink/App.js`; (2) Tool baru `delete_file`, `move_file` (SAFE confirm + `/undo` rollback via `recordBeforeMutate` / `recordBeforeMove`) dan `web_fetch` (built-in `fetch` Node 22 + `stripHtmlToText` + dropdown output) di `src/tools.js`, `src/session.js`, `src/agent.js`, `src/tui/ink/Timeline.js`; (3) Search di Timeline (`Ctrl+F` & `/find <teks>`) dengan highlight match, navigasi `Enter`/`↓`/`↑`/`Esc`, dan auto-scroll centering (`findTimelineMatches`, `computeScrollOffsetForRow`) di `src/tui/ink/Timeline.js`, `src/tui/ink/App.js`, `src/tui/constants.js`.
+  - Verifikasi `npm test`: **73/73 pass** (`0 fail`, 19.6s).
 - **Known gaps / notes:**
-  - `npm test` penuh: **60/61 pass**; 1 fail di `test/tui.test.js:638` berasal dari editan `src/tui/ink/Timeline.js` sesi `acode` yang sempat terpotong sebelum selesai update `App.js` & test (sengaja tidak disentuh).
+  - Semua 73 test hijau penuh.
 - **Next recommended step:**
-  - Lanjutkan sesi `acode` untuk menyelesaikan editan collapsible thinking/diff di `App.js` + `test/tui.test.js:638`, lalu verifikasi `npm test` 61/61 pass.
+  - Commit perubahan Fase 1 & Fase 2, lalu lanjut ke **Fase 3** di `.ai/TASKS.md`.
+
+## [2026-12-22 17:45] - Agentik Code
+- **Task:** Selesaikan Fase 2 Roadmap (auto-attach drag-drop gambar di TUI, tool `delete_file`/`move_file`/`web_fetch` + `/undo` rollback, dan Timeline search `Ctrl+F` / `/find`)
+- **Changed files:** `src/tools.js`, `src/session.js`, `src/agent.js`, `src/tui/constants.js`, `src/tui/ink/Timeline.js`, `src/tui/ink/App.js`, `test/tools.test.js`, `test/tui.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `npm test` (73/73 pass, 0 fail, 19.6s)
+- **Next step / Blockers:** Siap commit & lanjut Fase 3.
+
+## [2026-12-22 16:50] - Agentik Code
+- **Task:** Selesaikan Fase 1 Roadmap (bounded parallel read-only tools, click-to-copy code block `[salin]`, Quick Git `/diff` & `/commit`, + `read_file` dropdown)
+- **Changed files:** `src/agent.js`, `src/tui/text.js`, `src/tui/constants.js`, `src/tui/ink/Timeline.js`, `src/tui/ink/App.js`, `test/agent.test.js`, `test/tui.test.js`, `test/session.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `npm test` (68/68 pass, 0 fail, 18.2s)
+- **Next step / Blockers:** Siap commit & lanjut Fase 2.
+
+## [2026-12-22 15:38] - Antigravity
+- **Task:** Tampilkan `cached_tokens` (Prompt Prefix Cache -75%) di `acode` CLI/TUI Sidebar, telemetry, & `/tokens`
+- **Changed files:** `src/agent.js`, `src/cli.js`, `src/tui/ink/App.js`, `src/tui/ink/Sidebar.js`, `src/tui/ink/Timeline.js`, `test/tui.test.js`, `.ai/TASKS.md`, `.ai/HANDOFF.md`
+- **Verification:** `node --test test/agent.test.js test/tui.test.js` (35/35 pass, 0 fail, 11.1s)
+- **Next step / Blockers:** Siap commit / rilis jika diperlukan.
 
 ## [2026-12-22 14:00] - Antigravity
 - **Task:** Perbaiki false-positive Read-Loop Guard pada chunk non-overlapping file besar & parameter `query` di `search_files`

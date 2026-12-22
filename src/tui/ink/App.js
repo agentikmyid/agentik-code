@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
@@ -51,7 +51,15 @@ import {
   resolveThemeName,
   THEME_PRESETS,
 } from "./theme.js";
-import { DIFF_REVEAL_DURATION_MS, extractSelectedTimelineText, Timeline, toggleTimelineClickTarget } from "./Timeline.js";
+import {
+  computeScrollOffsetForRow,
+  DIFF_REVEAL_DURATION_MS,
+  extractSelectedTimelineText,
+  findTimelineMatches,
+  pruneOldTimelinePayloads,
+  Timeline,
+  toggleTimelineClickTarget,
+} from "./Timeline.js";
 
 const h = React.createElement;
 
@@ -71,6 +79,125 @@ function hasActiveDiffReveal(timeline) {
     }
   }
   return false;
+}
+
+export function collectWorkspaceGitDiff(workspaceRoot, rawArg = "") {
+  const arg = String(rawArg || "").trim();
+  const gitOpts = { cwd: workspaceRoot, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] };
+  try {
+    const statusRaw = execFileSync("git", ["status", "--short"], gitOpts).trim();
+    let statArgs = ["diff", "--stat"];
+    let diffArgs = ["diff"];
+    let label = "git diff";
+
+    if (arg === "staged" || arg === "--staged" || arg === "--cached") {
+      statArgs = ["diff", "--staged", "--stat"];
+      diffArgs = ["diff", "--staged"];
+      label = "git diff --staged";
+    } else if (arg) {
+      statArgs = ["diff", "--stat", "--", arg];
+      diffArgs = ["diff", "--", arg];
+      label = `git diff -- ${arg}`;
+    }
+
+    let statText = execFileSync("git", statArgs, gitOpts).trim();
+    let diffText = execFileSync("git", diffArgs, gitOpts).trim();
+
+    if (!diffText && !arg) {
+      const stagedStat = execFileSync("git", ["diff", "--staged", "--stat"], gitOpts).trim();
+      const stagedDiff = execFileSync("git", ["diff", "--staged"], gitOpts).trim();
+      if (stagedDiff) {
+        statText = stagedStat;
+        diffText = stagedDiff;
+        label = "git diff --staged";
+      }
+    }
+
+    const sections = [];
+    if (statusRaw && !arg) sections.push(`Status:\n${statusRaw}`);
+    if (statText) sections.push(`Ringkasan:\n${statText}`);
+    if (diffText) sections.push(diffText);
+
+    const fullDiff = sections.join("\n\n").slice(0, 12000);
+    if (!fullDiff) {
+      return { ok: true, hasChanges: false, label, preview: "", fullDiff: "" };
+    }
+    const previewLines = fullDiff.split(/\r?\n/).slice(0, 5).join("\n");
+    return {
+      ok: true,
+      hasChanges: true,
+      label,
+      preview: previewLines,
+      fullDiff,
+    };
+  } catch (err) {
+    return { ok: false, hasChanges: false, error: err?.message || "git unavailable" };
+  }
+}
+
+export function buildAutoCommitPrompt(statusText, statText = "") {
+  const parts = [
+    "Buatkan pesan commit Conventional Commits yang singkat dan akurat berdasarkan perubahan git saat ini, lalu jalankan `git add -A` dan `git commit -m \"...\"`.",
+  ];
+  if (statusText) parts.push(`Status saat ini:\n${statusText}`);
+  if (statText) parts.push(`Diff stat:\n${statText}`);
+  parts.push("Jika perlu konteks lebih detail sebelum menulis pesan commit, periksa `git diff` terlebih dahulu.");
+  return parts.join("\n\n");
+}
+
+export function tryAutoAttachPastedImages(pastedText, workspaceRoot, pendingAttachments = []) {
+  const raw = String(pastedText || "").trim();
+  if (!raw) return { handled: false, attached: [], warnings: [] };
+
+  const tokens = [];
+  const tokenRe = /"([^"\r\n]+)"|'([^'\r\n]+)'|(\S+)/g;
+  let match;
+  while ((match = tokenRe.exec(raw)) !== null) {
+    const candidate = (match[1] || match[2] || match[3] || "").trim();
+    if (candidate) tokens.push(candidate);
+  }
+  if (tokens.length === 0 || tokens.length > 8) {
+    return { handled: false, attached: [], warnings: [] };
+  }
+
+  const imageExtRe = /\.(?:png|jpe?g|webp|gif)$/i;
+  if (!tokens.every((t) => imageExtRe.test(t))) {
+    return { handled: false, attached: [], warnings: [] };
+  }
+
+  const loadedList = [];
+  const warnings = [];
+  for (const token of tokens) {
+    const res = loadImageAttachment(token, workspaceRoot);
+    if (res.ok) {
+      loadedList.push(res);
+    } else {
+      warnings.push(res.error);
+    }
+  }
+  if (loadedList.length === 0) {
+    return { handled: false, attached: [], warnings };
+  }
+
+  const attached = [];
+  let skippedLimit = 0;
+  for (const res of loadedList) {
+    const dupKey = process.platform === "win32" ? res.path.toLowerCase() : res.path;
+    const exists = pendingAttachments.some(
+      (a) => (process.platform === "win32" ? a.path.toLowerCase() : a.path) === dupKey
+    );
+    if (exists) {
+      attached.push(res);
+      continue;
+    }
+    if (pendingAttachments.length >= 4) {
+      skippedLimit++;
+      continue;
+    }
+    pendingAttachments.push({ path: res.path, label: res.label, size: res.size });
+    attached.push(res);
+  }
+  return { handled: true, attached, skippedLimit, warnings };
 }
 
 function getLatestPromptTokens(timeline) {
@@ -141,9 +268,48 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     state.updateInfo?.latestVersion || "",
   ].join("|");
 
-  const lastTl = Array.isArray(state.timeline) && state.timeline.length > 0
-    ? state.timeline[state.timeline.length - 1]
-    : null;
+  const timelineArr = Array.isArray(state.timeline) ? state.timeline : [];
+  const lastTl = timelineArr.length > 0 ? timelineArr[timelineArr.length - 1] : null;
+  const stTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
+  const stToolsSig = stTools.length > 0 ? stTools.map((t) => `${t.name}:${(t.rawArgs || "").length}`).join(",") : "";
+  const sel = state.selection;
+  const selSig = sel ? `${sel.anchorRow},${sel.anchorCol},${sel.focusRow},${sel.focusCol}` : "";
+  const srch = state.search;
+  const srchSig = srch ? `${srch.active ? 1 : 0}:${srch.query || ""}:${srch.activeMatchIdx ?? srch.matchIdx ?? 0}` : "";
+  const revealingDiff = hasActiveDiffReveal(timelineArr);
+  const timelineRenderKey = !state.modal
+    ? [
+        contentWidth,
+        viewportHeight,
+        state.scrollOffset || 0,
+        state.hasUnreadBelow ? 1 : 0,
+        state.collapsedBlocks ? 1 : 0,
+        state.config?.verbose ? 1 : 0,
+        state.config?.showThinking !== false ? 1 : 0,
+        state.config?.icons || "",
+        state.config?.model || "",
+        state.busy ? 1 : 0,
+        state.busy || revealingDiff ? state.spinnerFrame || 0 : 0,
+        state.busy ? state.statusText || "" : "",
+        state.busy ? state.currentStep || 0 : 0,
+        state.pendingConfirm?.toolId || "",
+        state.pendingConfirm?.showFullDiff ? 1 : 0,
+        stToolsSig,
+        selSig,
+        srchSig,
+        timelineArr.length,
+        state.timelineVersion || 0,
+        lastTl?.kind || "",
+        lastTl?.status || "",
+        lastTl?.streaming ? 1 : 0,
+        lastTl?.text ? lastTl.text.length : 0,
+        lastTl?.reasoning ? lastTl.reasoning.length : 0,
+        lastTl?.liveOutput ? lastTl.liveOutput.length : 0,
+        lastTl?.preview ? lastTl.preview.length : 0,
+        lastTl?.telemetry ? 1 : 0,
+        state.latestSession?.id || "",
+      ].join("|")
+    : "";
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
   const usage = state.usageTotals || {};
   const sidebarHeight = Math.max(10, rows - headerHeight - bottomBarHeight);
@@ -168,6 +334,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
         usage.total || 0,
         usage.prompt || 0,
         usage.completion || 0,
+        usage.cached || 0,
         state.lastPromptTokens || 0,
         Array.isArray(state.timeline) ? state.timeline.length : 0,
         lastTl?.kind || "",
@@ -194,7 +361,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
         { flexDirection: "column", flexGrow: 1 },
         state.modal
           ? h(ModalOverlay, { state, palette })
-          : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout })
+          : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
       ),
       showSidebar
         ? h(Sidebar, { state, palette, height: sidebarHeight, renderKey: sidebarRenderKey })
@@ -236,6 +403,7 @@ export function AgentikTuiApp({
   const activeControllerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const streamBumpTimerRef = useRef(null);
+  const spinnerTimerRef = useRef(null);
   const lastBumpAtRef = useRef(0);
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
@@ -259,6 +427,7 @@ export function AgentikTuiApp({
       usageTotals.prompt += initialSession.usageTotals.prompt || 0;
       usageTotals.completion += initialSession.usageTotals.completion || 0;
       usageTotals.total += initialSession.usageTotals.total || 0;
+      usageTotals.cached = (usageTotals.cached || 0) + (initialSession.usageTotals.cached || 0);
     }
     stateRef.current = {
       workspaceRoot: initialWorkspaceRoot,
@@ -273,7 +442,12 @@ export function AgentikTuiApp({
       workspaceBrowser: [],
       config,
       usageTotals,
-      timeline: Array.isArray(initialSession?.timeline) ? [...initialSession.timeline] : [],
+      timeline: (() => {
+        const tl = Array.isArray(initialSession?.timeline) ? [...initialSession.timeline] : [];
+        pruneOldTimelinePayloads(tl);
+        return tl;
+      })(),
+      timelineVersion: 0,
       input: "",
       cursor: 0,
       history: loadPromptHistory(),
@@ -319,7 +493,11 @@ export function AgentikTuiApp({
   }
 
   const STREAM_BUMP_INTERVAL_MS = 240;
+  const BUSY_SPINNER_INTERVAL_MS = 1000;
+  const REVEAL_SPINNER_INTERVAL_MS = 200;
   const [, setTick] = useState(0);
+  const scheduleSpinnerTickRef = useRef(null);
+
   const bump = useCallback(() => {
     if (streamBumpTimerRef.current) {
       clearTimeout(streamBumpTimerRef.current);
@@ -328,6 +506,7 @@ export function AgentikTuiApp({
     if (!cleanedUpRef.current) {
       lastBumpAtRef.current = Date.now();
       setTick((t) => (t + 1) % 1_000_000);
+      scheduleSpinnerTickRef.current?.();
     }
   }, []);
 
@@ -370,6 +549,8 @@ export function AgentikTuiApp({
       clearTimeout(toastTimerRef.current);
       clearTimeout(streamBumpTimerRef.current);
       streamBumpTimerRef.current = null;
+      clearTimeout(spinnerTimerRef.current);
+      spinnerTimerRef.current = null;
       if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
         activeControllerRef.current.abort();
       }
@@ -379,23 +560,43 @@ export function AgentikTuiApp({
     [exit, onExitCode]
   );
 
-  // Low-CPU spinner ticker: 600ms (~1.7 FPS) during normal busy wait, 200ms during brief 420ms diff reveal
+  // On-demand low-CPU spinner ticker: 0 wakeups when idle, 1000ms (1 FPS) during busy wait, 200ms during brief 420ms diff reveal
   useEffect(() => {
-    let tick = 0;
-    const timer = setInterval(() => {
+    const scheduleNext = () => {
       const st = stateRef.current;
       if (!st || cleanedUpRef.current) return;
       const revealing = hasActiveDiffReveal(st.timeline);
-      if (!st.busy && !revealing) return;
-      tick++;
-      if (!revealing && tick % 3 !== 0) return;
-      st.spinnerFrame = (st.spinnerFrame + 1) % 1000;
-      // Skip redundant render if streaming already refreshed recently
-      if (!revealing && Date.now() - lastBumpAtRef.current < STREAM_BUMP_INTERVAL_MS) return;
-      bump();
-    }, 200);
-    timer.unref?.();
-    return () => clearInterval(timer);
+      if (!st.busy && !revealing) {
+        if (spinnerTimerRef.current) {
+          clearTimeout(spinnerTimerRef.current);
+          spinnerTimerRef.current = null;
+        }
+        return;
+      }
+      if (spinnerTimerRef.current) return;
+      const delay = revealing ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
+      spinnerTimerRef.current = setTimeout(() => {
+        spinnerTimerRef.current = null;
+        const cur = stateRef.current;
+        if (!cur || cleanedUpRef.current) return;
+        const stillRevealing = hasActiveDiffReveal(cur.timeline);
+        if (!cur.busy && !stillRevealing) return;
+        cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
+        if (stillRevealing || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
+          bump();
+        } else {
+          scheduleNext();
+        }
+      }, delay);
+      spinnerTimerRef.current.unref?.();
+    };
+    scheduleSpinnerTickRef.current = scheduleNext;
+    scheduleNext();
+    return () => {
+      scheduleSpinnerTickRef.current = null;
+      clearTimeout(spinnerTimerRef.current);
+      spinnerTimerRef.current = null;
+    };
   }, [bump]);
 
   const getPickerModels = useCallback(() => {
@@ -445,6 +646,8 @@ export function AgentikTuiApp({
       clearTimeout(toastTimerRef.current);
       clearTimeout(streamBumpTimerRef.current);
       streamBumpTimerRef.current = null;
+      clearTimeout(spinnerTimerRef.current);
+      spinnerTimerRef.current = null;
     };
   }, [showToast]);
 
@@ -925,21 +1128,105 @@ export function AgentikTuiApp({
             "info"
           );
           return;
-        case "/tokens":
+        case "/tokens": {
+          const cachedNote =
+            (usageTotals.cached || 0) > 0 ? `, cached=${usageTotals.cached} (-50%)` : "";
           pushSystem(
-            `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}`,
+            `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`,
             "info"
           );
           return;
-        case "/diff":
+        }
+        case "/diff": {
+          const diffRes = collectWorkspaceGitDiff(workspaceRootRef.current, arg);
+          if (!diffRes.ok) {
+            pushSystem("(bukan repositori git atau git tidak tersedia)", "warn");
+            return;
+          }
+          if (!diffRes.hasChanges) {
+            pushSystem("(belum ada perubahan git)", "info");
+            return;
+          }
+          st.timeline.push({
+            kind: "tool",
+            id: `git-diff-${Date.now()}`,
+            name: "run_command",
+            summary: `run_command(${diffRes.label})`,
+            status: "ok",
+            durationMs: 0,
+            preview: diffRes.preview,
+            fullPreview: diffRes.fullDiff,
+          });
+          st.scrollOffset = 0;
+          st.hasUnreadBelow = false;
+          bump();
+          return;
+        }
+        case "/commit": {
+          const gitOpts = {
+            cwd: workspaceRootRef.current,
+            encoding: "utf8",
+            timeout: 8000,
+            stdio: ["ignore", "pipe", "pipe"],
+          };
+          let statusText = "";
           try {
-            const diff = execSync("git diff --stat", { cwd: workspaceRootRef.current, encoding: "utf8" }).trim();
-            pushSystem(diff || "(belum ada perubahan git)", "info");
+            statusText = execFileSync("git", ["status", "--short"], gitOpts).trim();
           } catch {
             pushSystem("(bukan repositori git atau git tidak tersedia)", "warn");
+            return;
           }
+          if (!statusText) {
+            pushSystem("(tidak ada perubahan git untuk di-commit)", "info");
+            return;
+          }
+          if (arg) {
+            try {
+              execFileSync("git", ["add", "-A"], gitOpts);
+              const commitOut = execFileSync("git", ["commit", "-m", arg], gitOpts).trim();
+              st.gitBranch = readGitBranch(workspaceRootRef.current);
+              st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
+              pushSystem(commitOut || `Committed: ${arg}`, "success");
+              showToast("Perubahan berhasil di-commit.", 2600);
+            } catch (err) {
+              const errMsg = String(err?.stderr || err?.stdout || err?.message || "gagal commit").trim();
+              pushSystem(`Gagal commit: ${errMsg.split(/\r?\n/).slice(0, 4).join(" | ")}`, "error");
+            }
+            return;
+          }
+          let statText = "";
+          try {
+            const unstaged = execFileSync("git", ["diff", "--stat"], gitOpts).trim();
+            const staged = execFileSync("git", ["diff", "--staged", "--stat"], gitOpts).trim();
+            statText = [staged, unstaged].filter(Boolean).join("\n");
+          } catch {
+            // ignore
+          }
+          return buildAutoCommitPrompt(statusText, statText);
+        }
+        case "/find": {
+          const query = arg.trim();
+          const plainLines = typeof layoutRef.current.getPlainLines === "function" ? layoutRef.current.getPlainLines() : [];
+          if (plainLines.length === 0) {
+            showToast("Timeline masih kosong.", 1800);
+            return;
+          }
+          const matches = query ? findTimelineMatches(plainLines, query) : [];
+          const matchIdx = matches.length > 0 ? matches.length - 1 : 0;
+          st.search = { active: true, query, matchIdx };
+          if (matches.length > 0) {
+            const viewH = Math.max(3, (layoutRef.current.viewportHeight || 20) - 1);
+            st.scrollOffset = computeScrollOffsetForRow(matches[matchIdx].row, plainLines.length, viewH);
+            st.hasUnreadBelow = false;
+            showToast(`Ditemukan ${matches.length} cocok untuk "${query}" (Enter/↓ lanjut · ↑ balik · Esc tutup)`, 2800);
+          } else if (query) {
+            showToast(`Tidak ditemukan: "${query}"`, 2200);
+          }
+          bump();
           return;
+        }
         case "/clear":
+          st.search = null;
           messagesRef.current.length = 1;
           sessionIdRef.current = createSessionId();
           sessionTitleRef.current = "";
@@ -1085,13 +1372,15 @@ export function AgentikTuiApp({
       st.slashIdx = 0;
       st.fileIdx = 0;
 
+      let effectivePrompt = trimmed;
       if (trimmed.startsWith("/")) {
-        handleSlashCommand(trimmed);
-        return;
+        const delegatedPrompt = handleSlashCommand(trimmed);
+        if (!delegatedPrompt) return;
+        effectivePrompt = delegatedPrompt;
       }
 
       if (st.busy) {
-        st.queuedPrompts.push(trimmed);
+        st.queuedPrompts.push(effectivePrompt);
         showToast(
           `Masuk antrian (#${st.queuedPrompts.length}) — otomatis dikirim setelah giliran selesai · Esc tarik kembali`,
           3200
@@ -1101,7 +1390,7 @@ export function AgentikTuiApp({
 
       const queuedImages = st.pendingAttachments.map((a) => a.path);
       st.pendingAttachments = [];
-      const expanded = expandFileMentions(trimmed, workspaceRootRef.current, queuedImages);
+      const expanded = expandFileMentions(effectivePrompt, workspaceRootRef.current, queuedImages);
       if (expanded.warnings?.length > 0) {
         showToast(expanded.warnings[0], 3500);
       }
@@ -1365,6 +1654,7 @@ export function AgentikTuiApp({
         } catch {
           // ignore
         }
+        pruneOldTimelinePayloads(st.timeline);
         bump();
 
         if (!cleanedUpRef.current && st.queuedPrompts.length > 0) {
@@ -1502,7 +1792,23 @@ export function AgentikTuiApp({
           }
           const targets = layoutRef.current.visibleClickTargets;
           const target = Array.isArray(targets) ? targets[drag.rowIdx] : null;
-          if (target && toggleTimelineClickTarget(target, st)) {
+          if (target?.kind === "copy_code") {
+            const codeText = String(target.code || "");
+            if (codeText.length > 0) {
+              const res = copyToClipboard(codeText);
+              const ok = typeof res === "boolean" ? res : Boolean(res?.ok);
+              const lineCount = codeText.split(/\r?\n/).length;
+              showToast(
+                ok
+                  ? `Blok kode (${target.lang || "code"}) disalin (${lineCount} baris)`
+                  : `Gagal menyalin blok kode${res?.error ? `: ${res.error}` : ""}`,
+                2200
+              );
+            } else {
+              showToast("Blok kode kosong.", 1600);
+            }
+          } else if (target && toggleTimelineClickTarget(target, st)) {
+            st.timelineVersion = (st.timelineVersion || 0) + 1;
             bump();
           }
         }
@@ -1568,10 +1874,18 @@ export function AgentikTuiApp({
     };
   }, [mouseEmitter, cols, bump, showToast]);
 
-  // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V & multi-line paste)
+  // Native Ink v8 bracketed paste handler (fixes Windows Ctrl+V, multi-line paste & image drag-drop)
   usePaste((pasted) => {
     const st = stateRef.current;
     if (st.modal || st.pendingConfirm || !pasted) return;
+    const autoImg = tryAutoAttachPastedImages(pasted, workspaceRootRef.current, st.pendingAttachments);
+    if (autoImg.handled) {
+      const labels = autoImg.attached.map((a) => a.label).join(", ");
+      const extra = autoImg.skippedLimit > 0 ? ` (${autoImg.skippedLimit} dilewati, maks 4)` : "";
+      showToast(`Gambar dilampirkan: ${labels}${extra}`, 2800);
+      bump();
+      return;
+    }
     const normalized = String(pasted).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     st.input = st.input.slice(0, st.cursor) + normalized + st.input.slice(st.cursor);
     st.cursor += normalized.length;
@@ -1608,6 +1922,75 @@ export function AgentikTuiApp({
       st.scrollOffset = 0;
       st.hasUnreadBelow = false;
       bump();
+      return;
+    }
+
+    if (key.ctrl && input === "f" && !st.modal && !st.pendingConfirm) {
+      const plainLines = typeof layoutRef.current.getPlainLines === "function" ? layoutRef.current.getPlainLines() : [];
+      if (plainLines.length === 0) {
+        showToast("Timeline masih kosong.", 1800);
+        return;
+      }
+      if (st.search?.active) {
+        const matches = st.search.query ? findTimelineMatches(plainLines, st.search.query) : [];
+        if (matches.length > 0) {
+          st.search.matchIdx = (st.search.matchIdx + 1) % matches.length;
+          const viewH = Math.max(3, (layoutRef.current.viewportHeight || 20) - 1);
+          st.scrollOffset = computeScrollOffsetForRow(matches[st.search.matchIdx].row, plainLines.length, viewH);
+          st.hasUnreadBelow = false;
+        }
+      } else {
+        st.search = { active: true, query: st.search?.query || "", matchIdx: 0 };
+      }
+      bump();
+      return;
+    }
+
+    // Timeline search bar input handler (Ctrl+F / /find)
+    if (st.search?.active && !st.modal && !st.pendingConfirm) {
+      const plainLines = typeof layoutRef.current.getPlainLines === "function" ? layoutRef.current.getPlainLines() : [];
+      const viewH = Math.max(3, (layoutRef.current.viewportHeight || 20) - 1);
+      const jumpToMatch = (matches, idx) => {
+        if (matches.length === 0) {
+          st.search.matchIdx = 0;
+          return;
+        }
+        const nextIdx = ((idx % matches.length) + matches.length) % matches.length;
+        st.search.matchIdx = nextIdx;
+        st.scrollOffset = computeScrollOffsetForRow(matches[nextIdx].row, plainLines.length, viewH);
+        st.hasUnreadBelow = false;
+      };
+      if (key.escape) {
+        st.search = null;
+        bump();
+        return;
+      }
+      if (key.return || key.downArrow) {
+        const matches = st.search.query ? findTimelineMatches(plainLines, st.search.query) : [];
+        jumpToMatch(matches, (st.search.matchIdx || 0) + 1);
+        bump();
+        return;
+      }
+      if (key.upArrow) {
+        const matches = st.search.query ? findTimelineMatches(plainLines, st.search.query) : [];
+        jumpToMatch(matches, (st.search.matchIdx || 0) - 1);
+        bump();
+        return;
+      }
+      if (key.backspace || key.delete) {
+        st.search.query = st.search.query.slice(0, -1);
+        const matches = st.search.query ? findTimelineMatches(plainLines, st.search.query) : [];
+        jumpToMatch(matches, matches.length > 0 ? matches.length - 1 : 0);
+        bump();
+        return;
+      }
+      if (input && !key.ctrl && !key.meta) {
+        st.search.query += input;
+        const matches = findTimelineMatches(plainLines, st.search.query);
+        jumpToMatch(matches, matches.length > 0 ? matches.length - 1 : 0);
+        bump();
+        return;
+      }
       return;
     }
 

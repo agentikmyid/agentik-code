@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildSystemPrompt, runAgentTurn } from "../src/agent.js";
+import { buildSystemPrompt, runAgentTurn, runWithConcurrency } from "../src/agent.js";
 import { createChatCompletion, formatApiError } from "../src/client.js";
 import { writeFileTool } from "../src/tools.js";
 
@@ -882,4 +882,19 @@ test("runAgentTurn loop guard allows non-overlapping chunks of large file and di
     server.close();
     rmSync(ws, { recursive: true, force: true });
   }
+});
+
+test("runWithConcurrency caps parallel workers and preserves exact item order", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const items = [40, 10, 30, 5, 25, 15];
+  const results = await runWithConcurrency(items, 2, async (delayMs, idx) => {
+    active++;
+    if (active > maxActive) maxActive = active;
+    await new Promise((r) => setTimeout(r, delayMs));
+    active--;
+    return `${idx}:${delayMs}`;
+  });
+  assert.equal(maxActive, 2);
+  assert.deepEqual(results, ["0:40", "1:10", "2:30", "3:5", "4:25", "5:15"]);
 });

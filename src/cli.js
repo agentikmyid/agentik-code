@@ -508,7 +508,7 @@ export async function runCli(
   } catch {
     // ignore disk errors
   }
-  const usageTotals = { prompt: 0, completion: 0, total: 0 };
+  const usageTotals = { prompt: 0, completion: 0, total: 0, cached: 0 };
 
   let initialSession = null;
   if (flags.resume) {
@@ -816,11 +816,14 @@ export async function runCli(
                 : style.dim("Tampilan thinking/reasoning model DISEMBUNYIKAN.")
             );
             continue;
-          case "/tokens":
+          case "/tokens": {
+            const cachedNote =
+              (usageTotals.cached || 0) > 0 ? `, cached=${usageTotals.cached} (-50%)` : "";
             io.log(
-              `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}`
+              `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`
             );
             continue;
+          }
           case "/diff":
             try {
               const diff = execSync("git diff --stat", { cwd: workspaceRoot, encoding: "utf8" });

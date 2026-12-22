@@ -1,5 +1,16 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 
 export const IGNORED_DIRS = new Set([
@@ -19,7 +30,7 @@ export const IGNORED_DIRS = new Set([
   "coverage",
 ]);
 
-export const MUTATING_TOOLS = new Set(["write_file", "edit_file", "run_command"]);
+export const MUTATING_TOOLS = new Set(["write_file", "edit_file", "delete_file", "move_file", "run_command"]);
 
 const DANGEROUS_COMMAND_PATTERNS = [
   /(?:^|[;&|]\s*)rm\s+[^\n]*-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)/i,
@@ -239,6 +250,52 @@ export const TOOL_SCHEMAS = Object.freeze([
           replace_all: { type: "boolean", description: "Replace all occurrences instead of requiring a unique match (default false)." },
         },
         required: ["path", "target", "replacement"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_file",
+      description: "Delete an existing file inside the workspace (supports /undo rollback).",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative path of the file to delete." },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "move_file",
+      description: "Move or rename an existing file inside the workspace (supports /undo rollback).",
+      parameters: {
+        type: "object",
+        properties: {
+          from: { type: "string", description: "Relative source file path." },
+          to: { type: "string", description: "Relative destination file path." },
+          overwrite: { type: "boolean", description: "Overwrite destination if it already exists (default false)." },
+        },
+        required: ["from", "to"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "web_fetch",
+      description: "Fetch text, JSON, or HTML content from an HTTP/HTTPS URL using built-in fetch.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "HTTP or HTTPS URL to fetch." },
+          max_chars: { type: "integer", description: "Maximum characters to return (500-30000, default 12000)." },
+          timeout_ms: { type: "integer", description: "Request timeout in milliseconds (1000-60000, default 15000)." },
+        },
+        required: ["url"],
       },
     },
   },
@@ -651,6 +708,126 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
   });
 }
 
+export function deleteFileTool(workspaceRoot, args = {}) {
+  if (!args.path) throw new Error("Parameter path wajib diisi.");
+  const full = resolveInsideWorkspace(workspaceRoot, args.path);
+  const root = resolve(workspaceRoot);
+  if (full === root) throw new Error("Tidak boleh menghapus folder root workspace.");
+  if (!existsSync(full)) throw new Error(`File tidak ditemukan: ${args.path}`);
+  const st = statSync(full);
+  if (!st.isFile()) throw new Error(`Path bukan file (tidak dapat menghapus direktori): ${args.path}`);
+  unlinkSync(full);
+  return `File berhasil dihapus: ${args.path}`;
+}
+
+export function moveFileTool(workspaceRoot, args = {}) {
+  if (!args.from) throw new Error("Parameter from wajib diisi.");
+  if (!args.to) throw new Error("Parameter to wajib diisi.");
+  const fromFull = resolveInsideWorkspace(workspaceRoot, args.from);
+  const toFull = resolveInsideWorkspace(workspaceRoot, args.to);
+  if (!existsSync(fromFull)) throw new Error(`File sumber tidak ditemukan: ${args.from}`);
+  const st = statSync(fromFull);
+  if (!st.isFile()) throw new Error(`Sumber bukan file: ${args.from}`);
+  if (fromFull === toFull) return `File tidak berubah (sumber dan tujuan sama): ${args.from}`;
+  if (existsSync(toFull) && !args.overwrite) {
+    throw new Error(`File tujuan sudah ada: ${args.to} (set overwrite: true jika ingin menimpa).`);
+  }
+  mkdirSync(dirname(toFull), { recursive: true });
+  try {
+    renameSync(fromFull, toFull);
+  } catch (err) {
+    if (err?.code === "EXDEV" || err?.code === "EPERM") {
+      copyFileSync(fromFull, toFull);
+      unlinkSync(fromFull);
+    } else {
+      throw err;
+    }
+  }
+  return `File berhasil dipindahkan: ${args.from} -> ${args.to}`;
+}
+
+export function stripHtmlToText(html) {
+  return String(html || "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<\/?(?:p|div|br|li|tr|h[1-6]|section|article|header|footer|pre|blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export async function webFetchTool(args = {}, options = {}) {
+  const rawUrl = String(args.url || "").trim();
+  if (!rawUrl) throw new Error("Parameter url wajib diisi.");
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error(`URL tidak valid: ${rawUrl}`);
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(`Protokol tidak didukung (${parsedUrl.protocol}). Gunakan http:// atau https://.`);
+  }
+
+  const maxChars = Math.min(Math.max(Number(args.max_chars) || 12000, 500), 30000);
+  const timeoutMs = Math.min(Math.max(Number(args.timeout_ms) || 15000, 1000), 60000);
+  const controller = new AbortController();
+  const parentSignal = options?.signal;
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      const err = new Error("Permintaan dibatalkan oleh user.");
+      err.name = "AbortError";
+      throw err;
+    }
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
+  try {
+    const res = await fetch(parsedUrl.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "AgentikCode/2.2 (+https://agentik.my.id)",
+        Accept: "text/markdown, text/plain, application/json, text/html;q=0.9, */*;q=0.5",
+      },
+    });
+    const contentType = res.headers.get("content-type") || "unknown";
+    const rawText = await res.text();
+    const isHtml = /text\/html|application\/xhtml\+xml/i.test(contentType);
+    const cleaned = isHtml ? stripHtmlToText(rawText) : rawText;
+    const body =
+      cleaned.length > maxChars
+        ? `${cleaned.slice(0, maxChars)}\n... [dipotong ${cleaned.length - maxChars} karakter]`
+        : cleaned;
+    return `URL: ${res.url || parsedUrl.toString()}\nStatus: ${res.status} ${res.statusText}\nContent-Type: ${contentType}\n\n${body || "(konten kosong)"}`;
+  } catch (err) {
+    if (parentSignal?.aborted) {
+      const abortErr = new Error("Permintaan dibatalkan oleh user.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+    if (controller.signal.aborted) {
+      throw new Error(`web_fetch timeout setelah ${timeoutMs} ms: ${parsedUrl.toString()}`);
+    }
+    throw new Error(`web_fetch gagal: ${err?.message || String(err)}`);
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+  }
+}
+
 export async function executeTool(workspaceRoot, name, args, options = {}) {
   switch (name) {
     case "list_dir":
@@ -663,6 +840,12 @@ export async function executeTool(workspaceRoot, name, args, options = {}) {
       return writeFileTool(workspaceRoot, args);
     case "edit_file":
       return editFileTool(workspaceRoot, args);
+    case "delete_file":
+      return deleteFileTool(workspaceRoot, args);
+    case "move_file":
+      return moveFileTool(workspaceRoot, args);
+    case "web_fetch":
+      return webFetchTool(args, options);
     case "run_command":
       return runCommandTool(workspaceRoot, args, options);
     default:

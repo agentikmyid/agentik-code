@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createUndoManager } from "../src/session.js";
 import {
+  deleteFileTool,
   editFileTool,
   listDirTool,
+  moveFileTool,
+  MUTATING_TOOLS,
   readFileTool,
   resolveInsideWorkspace,
   runCommandTool,
   searchFilesTool,
+  stripHtmlToText,
+  webFetchTool,
   writeFileTool,
 } from "../src/tools.js";
 
@@ -77,5 +84,77 @@ test("runCommandTool supports AbortSignal cancellation", async () => {
     );
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("deleteFileTool and moveFileTool enforce SAFE mutating set, overwrite guard, and /undo rollback", () => {
+  assert.equal(MUTATING_TOOLS.has("delete_file"), true);
+  assert.equal(MUTATING_TOOLS.has("move_file"), true);
+  assert.equal(MUTATING_TOOLS.has("web_fetch"), false);
+
+  const ws = mkdtempSync(join(tmpdir(), "acode-del-move-"));
+  try {
+    const undo = createUndoManager(ws);
+    writeFileTool(ws, { path: "a.txt", content: "isi-a" });
+    writeFileTool(ws, { path: "b.txt", content: "isi-b" });
+
+    // Overwrite guard on move_file
+    assert.throws(() => moveFileTool(ws, { from: "a.txt", to: "b.txt" }), /sudah ada/);
+
+    // Move with undo rollback
+    undo.recordBeforeMove("a.txt", "nested/a-renamed.txt", "move_file");
+    const movedMsg = moveFileTool(ws, { from: "a.txt", to: "nested/a-renamed.txt" });
+    assert.match(movedMsg, /a\.txt -> nested\/a-renamed\.txt/);
+    assert.equal(existsSync(join(ws, "a.txt")), false);
+    assert.equal(readFileSync(join(ws, "nested/a-renamed.txt"), "utf8"), "isi-a");
+
+    const undoMove = undo.undoLast();
+    assert.equal(undoMove.ok, true);
+    assert.equal(readFileSync(join(ws, "a.txt"), "utf8"), "isi-a");
+    assert.equal(existsSync(join(ws, "nested/a-renamed.txt")), false);
+
+    // Delete with undo rollback
+    undo.recordBeforeMutate("b.txt", "delete_file");
+    const delMsg = deleteFileTool(ws, { path: "b.txt" });
+    assert.match(delMsg, /berhasil dihapus/);
+    assert.equal(existsSync(join(ws, "b.txt")), false);
+
+    const undoDel = undo.undoLast();
+    assert.equal(undoDel.ok, true);
+    assert.equal(readFileSync(join(ws, "b.txt"), "utf8"), "isi-b");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("webFetchTool fetches HTML/JSON cleanly and rejects non-HTTP protocols", async () => {
+  assert.equal(
+    stripHtmlToText("<html><head><style>body{}</style></head><body><h1>Halo</h1><script>x()</script><p>A &amp; B</p></body></html>"),
+    "Halo\n\nA & B"
+  );
+  await assert.rejects(() => webFetchTool({ url: "file:///etc/passwd" }), /Protokol tidak didukung/);
+
+  const server = createServer((req, res) => {
+    if (req.url === "/doc") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><body><h1>Agentik Docs</h1><p>Zero dependencies!</p></body></html>");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, name: "agentik" }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const htmlOut = await webFetchTool({ url: `http://127.0.0.1:${port}/doc`, max_chars: 1000 });
+    assert.match(htmlOut, /Status: 200/);
+    assert.match(htmlOut, /Agentik Docs/);
+    assert.match(htmlOut, /Zero dependencies!/);
+    assert.doesNotMatch(htmlOut, /<h1>/);
+
+    const jsonOut = await webFetchTool({ url: `http://127.0.0.1:${port}/api` });
+    assert.match(jsonOut, /"name":"agentik"/);
+  } finally {
+    server.close();
   }
 });

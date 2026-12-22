@@ -17,12 +17,25 @@ import {
 } from "../src/tui/app.js";
 import { formatElapsed } from "../src/tui/constants.js";
 import { getInkIcons, getInkPalette, resolveIconMode, resolveThemeName, THEME_PRESETS } from "../src/tui/ink/theme.js";
-import { resolveRenderRows } from "../src/tui/ink/App.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  buildAutoCommitPrompt,
+  collectWorkspaceGitDiff,
+  resolveRenderRows,
+  tryAutoAttachPastedImages,
+} from "../src/tui/ink/App.js";
+import {
+  buildTimelineLines,
+  computeDiffStats,
+  computeScrollOffsetForRow,
   extractSelectedTimelineText,
+  findTimelineMatches,
   getToolVisualMeta,
   hasTruncatedDiff,
   normalizeSelectionRange,
+  pruneOldTimelinePayloads,
   resolveThinkingExpanded,
   Timeline,
   toggleTimelineClickTarget,
@@ -406,7 +419,7 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
     renderTuiFrame({ ...baseState, collapsedBlocks: true }, 120, 34).frame
   );
   assert.match(collapsedPlain, /▸ THINKING \(2 baris diringkas/);
-  assert.match(collapsedPlain, /✓ read_file\(src\/tui\/render\.js\) \(35 ms\) · ringkas/);
+  assert.match(collapsedPlain, /✓ ▸ read_file\(src\/tui\/render\.js\) \(35 ms\) · klik untuk buka/);
   assert.equal(resolveSlashEnter("/traj", 0), "/trajectory");
   assert.equal(resolveSlashEnter("/coll", 0), "/collapse");
 });
@@ -1362,6 +1375,56 @@ test("fetchAvailableModels and Model Picker sync strictly to API key package mod
   }
 });
 
+test("Sidebar and verbose telemetry render Prompt Prefix Cache (-50%) badge when cached_tokens > 0", () => {
+  const frame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: true,
+        config: { model: "gemini-4-neon", showThinking: true, verbose: true },
+        usageTotals: { prompt: 40000, completion: 1000, total: 41000, cached: 32000 },
+        lastPromptTokens: 40000,
+        timeline: [
+          {
+            kind: "assistant",
+            text: "Selesai.",
+            telemetry: {
+              step: 2,
+              model: "gemini-4-neon",
+              durationMs: 320,
+              usage: {
+                prompt_tokens: 40000,
+                completion_tokens: 1000,
+                total_tokens: 41000,
+                prompt_tokens_details: { cached_tokens: 32000 },
+              },
+            },
+          },
+        ],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      110,
+      26
+    ).frame
+  );
+  assert.match(frame, /Cache: 32\.0k \(80% · -50%\)/);
+  assert.match(frame, /cache 32000 \(-50%\)/);
+});
+
 test("TUI supports clickable dropdown expand/collapse for edit_file diffs and THINKING blocks", () => {
   const longOld = Array.from({ length: 8 }, (_, i) => `oldLine_${i + 1}`).join("\n");
   const longNew = Array.from({ length: 8 }, (_, i) => `newLine_${i + 1}`).join("\n");
@@ -1509,10 +1572,11 @@ test("Timeline drag-to-select normalizes ranges, extracts clean text, and isolat
   assert.match(plainFrame, /WORKSPACE/);
 });
 
-test("TUI supports clickable dropdown expand/collapse for run_command, search_files, and list_dir outputs", () => {
+test("TUI supports clickable dropdown expand/collapse for run_command, search_files, list_dir, and read_file outputs", () => {
   const longRunOut = Array.from({ length: 10 }, (_, i) => `run_line_${i + 1}`).join("\n");
   const longSearchOut = Array.from({ length: 9 }, (_, i) => `src/file_${i + 1}.js:10: match`).join("\n");
   const longDirOut = Array.from({ length: 8 }, (_, i) => `dir_item_${i + 1}/`).join("\n");
+  const longReadOut = Array.from({ length: 7 }, (_, i) => `${i + 1}: const line_${i + 1} = true;`).join("\n");
   const runEntry = {
     kind: "tool",
     id: "run-1",
@@ -1543,6 +1607,16 @@ test("TUI supports clickable dropdown expand/collapse for run_command, search_fi
     preview: longDirOut.split("\n").slice(0, 5).join("\n"),
     fullPreview: longDirOut,
   };
+  const readEntry = {
+    kind: "tool",
+    id: "read-1",
+    name: "read_file",
+    summary: "read_file(src/app.js)",
+    status: "ok",
+    durationMs: 8,
+    preview: longReadOut.split("\n").slice(0, 5).join("\n"),
+    fullPreview: longReadOut,
+  };
   const state = {
     workspaceName: "agentik-code",
     gitBranch: "main",
@@ -1559,7 +1633,7 @@ test("TUI supports clickable dropdown expand/collapse for run_command, search_fi
     busyStartedAt: 0,
     statusText: "",
     spinnerFrame: 0,
-    timeline: [{ kind: "user", text: "cek test, cari & dir" }, runEntry, searchEntry, dirEntry],
+    timeline: [{ kind: "user", text: "cek test, cari, dir & read" }, runEntry, searchEntry, dirEntry, readEntry],
     modal: null,
     modalIdx: 0,
     slashIdx: 0,
@@ -1568,49 +1642,246 @@ test("TUI supports clickable dropdown expand/collapse for run_command, search_fi
   };
 
   // 1. Default compact dropdown state (even with verbose=true)
-  const initial = renderTuiFrame(state, 100, 42);
+  const initial = renderTuiFrame(state, 100, 52);
   const initialPlain = stripAnsi(initial.frame);
   assert.match(initialPlain, /run_command\(npm test\).*▸/);
   assert.match(initialPlain, /search_files\(Timeline\).*▸/);
   assert.match(initialPlain, /list_dir\(\.\).*▸/);
+  assert.match(initialPlain, /read_file\(src\/app\.js\).*▸/);
   assert.match(initialPlain, /5 baris lainnya — klik untuk lihat semua/);
   assert.match(initialPlain, /4 baris lainnya — klik untuk lihat semua/);
   assert.match(initialPlain, /3 baris lainnya — klik untuk lihat semua/);
+  assert.match(initialPlain, /2 baris lainnya — klik untuk lihat semua/);
   assert.doesNotMatch(initialPlain, /run_line_10/);
   assert.doesNotMatch(initialPlain, /src\/file_9\.js/);
   assert.doesNotMatch(initialPlain, /dir_item_8\//);
+  assert.doesNotMatch(initialPlain, /const line_7 = true;/);
 
   const runTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "run-1");
   const searchTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "search-1");
   const dirTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "dir-1");
+  const readTarget = initial.visibleClickTargets.find((t) => t?.kind === "output" && t?.entry?.id === "read-1");
   assert.ok(runTarget, "run_command should expose clickable output target");
   assert.ok(searchTarget, "search_files should expose clickable output target");
   assert.ok(dirTarget, "list_dir should expose clickable output target");
+  assert.ok(readTarget, "read_file should expose clickable output target");
 
-  // 2. Click all three -> expand full output
+  // 2. Click all four -> expand full output
   assert.equal(toggleTimelineClickTarget(runTarget, state), true);
   assert.equal(toggleTimelineClickTarget(searchTarget, state), true);
   assert.equal(toggleTimelineClickTarget(dirTarget, state), true);
-  const expandedPlain = stripAnsi(renderTuiFrame(state, 100, 58).frame);
+  assert.equal(toggleTimelineClickTarget(readTarget, state), true);
+  const expandedPlain = stripAnsi(renderTuiFrame(state, 100, 68).frame);
   assert.match(expandedPlain, /run_command\(npm test\).*▾/);
   assert.match(expandedPlain, /search_files\(Timeline\).*▾/);
   assert.match(expandedPlain, /list_dir\(\.\).*▾/);
+  assert.match(expandedPlain, /read_file\(src\/app\.js\).*▾/);
   assert.match(expandedPlain, /run_line_10/);
   assert.match(expandedPlain, /src\/file_9\.js/);
   assert.match(expandedPlain, /dir_item_8\//);
+  assert.match(expandedPlain, /const line_7 = true;/);
   assert.doesNotMatch(expandedPlain, /klik untuk lihat semua/);
 
   // 3. Click again -> collapse back to compact preview
   assert.equal(toggleTimelineClickTarget(runTarget, state), true);
   assert.equal(toggleTimelineClickTarget(searchTarget, state), true);
   assert.equal(toggleTimelineClickTarget(dirTarget, state), true);
-  const collapsedAgain = stripAnsi(renderTuiFrame(state, 100, 42).frame);
+  assert.equal(toggleTimelineClickTarget(readTarget, state), true);
+  const collapsedAgain = stripAnsi(renderTuiFrame(state, 100, 52).frame);
   assert.match(collapsedAgain, /run_command\(npm test\).*▸/);
   assert.match(collapsedAgain, /search_files\(Timeline\).*▸/);
   assert.match(collapsedAgain, /list_dir\(\.\).*▸/);
+  assert.match(collapsedAgain, /read_file\(src\/app\.js\).*▸/);
   assert.doesNotMatch(collapsedAgain, /run_line_10/);
   assert.doesNotMatch(collapsedAgain, /src\/file_9\.js/);
   assert.doesNotMatch(collapsedAgain, /dir_item_8\//);
+  assert.doesNotMatch(collapsedAgain, /const line_7 = true;/);
 });
+
+test("TUI exposes clickable [salin] copy_code targets on assistant markdown code blocks", () => {
+  const state = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-neon", theme: "opencode", showThinking: true, verbose: false },
+    usageTotals: { prompt: 10, completion: 10, total: 20 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    timeline: [
+      { kind: "user", text: "contoh fungsi" },
+      {
+        kind: "assistant",
+        text: "Ini contohnya:\n```js\nconst hi = 'halo';\nconsole.log(hi);\n```",
+        streaming: false,
+      },
+    ],
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const rendered = renderTuiFrame(state, 90, 28);
+  const plain = stripAnsi(rendered.frame);
+  assert.match(plain, /┌─ js .*\[salin\]/);
+  const copyTarget = rendered.visibleClickTargets.find((t) => t?.kind === "copy_code");
+  assert.ok(copyTarget, "assistant code block header should expose copy_code clickTarget");
+  assert.equal(copyTarget.lang, "js");
+  assert.equal(copyTarget.code, "const hi = 'halo';\nconsole.log(hi);");
+
+  // During streaming, copy badge and clickTarget are suppressed
+  state.timeline[1].streaming = true;
+  const streamingRendered = renderTuiFrame(state, 90, 28);
+  assert.doesNotMatch(stripAnsi(streamingRendered.frame), /\[salin\]/);
+  assert.equal(streamingRendered.visibleClickTargets.some((t) => t?.kind === "copy_code"), false);
+});
+
+test("Quick Git /diff and /commit helpers collect diff and build auto-commit prompt", () => {
+  assert.equal(resolveSlashEnter("/comm", 0), "/commit");
+  assert.equal(resolveSlashEnter("/dif", 0), "/diff");
+
+  const diffRes = collectWorkspaceGitDiff(process.cwd());
+  assert.equal(diffRes.ok, true);
+  assert.equal(typeof diffRes.hasChanges, "boolean");
+
+  const prompt = buildAutoCommitPrompt(" M src/agent.js", " src/agent.js | 10 +++++-----");
+  assert.match(prompt, /Conventional Commits/);
+  assert.match(prompt, /git add -A/);
+  assert.match(prompt, /src\/agent\.js/);
+});
+
+test("pruneOldTimelinePayloads caps old tool/thinking memory while preserving recent entries and diff stats", () => {
+  const bigBlock = Array.from({ length: 120 }, (_, i) => `const line_${i} = "${"x".repeat(40)}";`).join("\n");
+  const oldWrite = {
+    kind: "tool",
+    id: "t-old",
+    name: "write_file",
+    status: "ok",
+    preview: "wrote file",
+    fullPreview: bigBlock,
+    args: { path: "src/old.js", content: bigBlock },
+  };
+  const oldThink = {
+    kind: "assistant",
+    streaming: false,
+    reasoning: bigBlock,
+    text: "Selesai menulis file.",
+  };
+  const recentWrite = {
+    kind: "tool",
+    id: "t-recent",
+    name: "write_file",
+    status: "ok",
+    preview: "wrote recent",
+    fullPreview: bigBlock,
+    args: { path: "src/recent.js", content: bigBlock },
+  };
+  const timeline = [oldWrite, oldThink, recentWrite];
+  const origStats = computeDiffStats(oldWrite);
+  assert.equal(origStats.added, 120);
+
+  const prunedCount = pruneOldTimelinePayloads(timeline, 1, 512);
+  assert.equal(prunedCount, 2);
+  assert.ok(oldWrite.fullPreview.length < 700, "old fullPreview should be bounded");
+  assert.ok(oldWrite.args.content.length < 700, "old args.content should be bounded");
+  assert.ok(oldThink.reasoning.length < 700, "old reasoning should be bounded");
+  assert.equal(oldThink.text, "Selesai menulis file.");
+  assert.equal(computeDiffStats(oldWrite).added, 120, "cached diff stats must remain accurate after pruning");
+  assert.equal(recentWrite.fullPreview.length, bigBlock.length, "recent entries must stay intact");
+
+  // Streaming sub-cache check: repeated spinner frames reuse reasoning/markdown lines cleanly
+  const streamState = {
+    busy: true,
+    busyStartedAt: Date.now() - 3000,
+    spinnerFrame: 1,
+    config: { model: "gemini-4-neon", showThinking: true, verbose: false },
+    timeline: [
+      {
+        kind: "assistant",
+        streaming: true,
+        reasoning: "Langkah 1\nLangkah 2\nLangkah 3",
+        thinkingExpanded: true,
+        text: "Ringkasan hasil:\n```js\nconst a = 1;\n```",
+      },
+    ],
+  };
+  const f1 = buildTimelineLines(streamState, 80);
+  streamState.spinnerFrame = 2;
+  const f2 = buildTimelineLines(streamState, 80);
+  assert.equal(f1.lines.length, f2.lines.length);
+  assert.ok(f2.lines.some((l) => stripAnsi(String(l.text || "")).includes("Langkah 1")));
+  assert.ok(f2.lines.some((l) => stripAnsi(String(l.text || "")).includes("const a = 1")));
+});
+
+test("tryAutoAttachPastedImages auto-attaches dropped/pasted image paths and ignores normal text", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-paste-img-"));
+  try {
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    const img1 = join(ws, "screen 1.png");
+    const img2 = join(ws, "diagram.webp");
+    writeFileSync(img1, pngBytes);
+    writeFileSync(img2, pngBytes);
+
+    const pending = [];
+    // Plain prose or code paste must not be hijacked
+    const plain = tryAutoAttachPastedImages("const x = 1; // screenshot.png", ws, pending);
+    assert.equal(plain.handled, false);
+    assert.equal(pending.length, 0);
+
+    // Quoted Windows/POSIX drag-and-drop path with spaces + unquoted relative path
+    const dropped = tryAutoAttachPastedImages(`"${img1}" diagram.webp`, ws, pending);
+    assert.equal(dropped.handled, true);
+    assert.equal(dropped.attached.length, 2);
+    assert.equal(pending.length, 2);
+
+    // Re-pasting same image does not duplicate
+    const dup = tryAutoAttachPastedImages(`"${img1}"`, ws, pending);
+    assert.equal(dup.handled, true);
+    assert.equal(pending.length, 2);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("findTimelineMatches and computeScrollOffsetForRow locate and center timeline search results", () => {
+  const lines = [
+    "Halo dunia",
+    "Error: koneksi timeout pada server",
+    "Mencoba ulang koneksi ke server...",
+    "Selesai",
+    "Log tambahan 1",
+    "Log tambahan 2",
+    "Log tambahan 3",
+    "Log tambahan 4",
+    "Log tambahan 5",
+    "Log tambahan 6",
+  ];
+  const matches = findTimelineMatches(lines, "SERVER");
+  assert.equal(matches.length, 2);
+  assert.equal(matches[0].row, 1);
+  assert.equal(matches[1].row, 2);
+  assert.ok(matches[0].endCol >= matches[0].startCol);
+
+  // Centering row 1 in a 10-line timeline with viewport height 4 scrolls upward (offset > 0)
+  const offsetTop = computeScrollOffsetForRow(1, lines.length, 4);
+  assert.ok(offsetTop > 0 && offsetTop <= lines.length - 4);
+  // Jumping to the last row scrolls to bottom (offset 0)
+  assert.equal(computeScrollOffsetForRow(9, lines.length, 4), 0);
+  // No matches for empty query
+  assert.deepEqual(findTimelineMatches(lines, ""), []);
+});
+
 
 

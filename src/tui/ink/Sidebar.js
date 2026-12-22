@@ -148,8 +148,10 @@ function SidebarBase({ state, palette, height = 24 }) {
   }
   const trajCount = buildTrajectoryItems(timeline).length;
 
+  const cachedTok = Math.max(0, Number(usage.cached) || 0);
+  const cachePct = usage.prompt > 0 && cachedTok > 0 ? Math.min(99, Math.round((cachedTok / usage.prompt) * 100)) : 0;
   const innerHeight = Math.max(12, (Number(height) || 24) - 2);
-  const sessionLines = 5 + (modeBadges.length > 0 ? 1 : 0);
+  const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
   const workspaceLines = 3;
   const dividerLines = 2;
   const modifiedHeaderLines = 1;
@@ -195,6 +197,15 @@ function SidebarBase({ state, palette, height = 24 }) {
       { mode }
     )
   );
+  if (cachedTok > 0) {
+    rows.push(
+      paint(
+        clip('Cache: ' + formatTokens(cachedTok) + (cachePct > 0 ? ' (' + cachePct + '% · -50%)' : ' (-50%)'), INNER_WIDTH),
+        palette.emerald,
+        { mode }
+      )
+    );
+  }
   rows.push(paint(clip('Turns: ' + turnCount + ' · Tools: ' + toolCount, INNER_WIDTH), palette.muted, { mode }));
   if (modeBadges.length > 0) {
     rows.push(

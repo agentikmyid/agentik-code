@@ -142,6 +142,12 @@ export function summarizeToolCall(name, args = {}) {
       return `write_file(${args.path}, ${String(args.content || "").length} chars)`;
     case "edit_file":
       return `edit_file(${args.path})`;
+    case "delete_file":
+      return `delete_file(${args.path})`;
+    case "move_file":
+      return `move_file(${args.from} -> ${args.to})`;
+    case "web_fetch":
+      return `web_fetch(${clipText(args.url, 100)})`;
     case "run_command":
       return `run_command("${clipText(args.command, 110)}")`;
     default:
@@ -151,6 +157,26 @@ export function summarizeToolCall(name, args = {}) {
 
 function isAbortError(err, signal) {
   return Boolean(signal?.aborted || err?.name === "AbortError");
+}
+
+export const DEFAULT_READ_CONCURRENCY = 4;
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(list.length, Number.isFinite(concurrency) ? Math.floor(concurrency) : DEFAULT_READ_CONCURRENCY));
+  const results = new Array(list.length);
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < list.length) {
+      const current = nextIndex++;
+      results[current] = await worker(list[current], current);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
 }
 
 function fillCancelledToolCalls(messages, toolCalls, startIdx) {
@@ -472,14 +498,22 @@ export async function runAgentTurn({
     if (!quiet && (streamedAny || streamedReasoning)) io.write("\n");
 
     if (usage) {
+      const cachedTok = Number(
+        usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? 0
+      ) || 0;
       usageTotals.prompt += usage.prompt_tokens || 0;
       usageTotals.completion += usage.completion_tokens || 0;
       usageTotals.total += usage.total_tokens || 0;
+      usageTotals.cached = (usageTotals.cached || 0) + cachedTok;
     }
 
     if (!quiet && config.verbose) {
+      const cachedTok = Number(
+        usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens ?? 0
+      ) || 0;
+      const cachePart = cachedTok > 0 ? ` cache=${cachedTok}(-50%)` : "";
       const tokPart = usage
-        ? ` · in=${usage.prompt_tokens || 0} out=${usage.completion_tokens || 0} tot=${usage.total_tokens || 0}`
+        ? ` · in=${usage.prompt_tokens || 0} out=${usage.completion_tokens || 0} tot=${usage.total_tokens || 0}${cachePart}`
         : "";
       io.log(style.dim(`  [verbose] step ${step} · ${config.model} · ${stepDurationMs} ms${tokPart}`));
     }
@@ -519,8 +553,16 @@ export async function runAgentTurn({
         return { finished: false, aborted: true, steps: step, finalText: "" };
       }
 
-      const parallelResults = await Promise.all(
-        message.tool_calls.map(async (tc) => {
+      const readConcurrency = Number.isFinite(config.readConcurrency)
+        ? config.readConcurrency
+        : DEFAULT_READ_CONCURRENCY;
+      const parallelResults = await runWithConcurrency(
+        message.tool_calls,
+        readConcurrency,
+        async (tc) => {
+          if (signal?.aborted) {
+            return { id: tc.id, content: "Action cancelled by user (Ctrl+C).", aborted: true };
+          }
           const toolName = tc.function?.name || "";
           let parsedArgs = {};
           try {
@@ -567,21 +609,32 @@ export async function runAgentTurn({
             return { id: tc.id, content: result };
           } catch (err) {
             const toolDurationMs = Math.round(performance.now() - toolT0);
+            if (isAbortError(err, signal)) {
+              emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, aborted: true, durationMs: toolDurationMs });
+              return { id: tc.id, content: "Action cancelled by user (Ctrl+C).", aborted: true };
+            }
             emit({ type: "tool_end", id: tc.id, name: toolName, ok: false, error: err.message, durationMs: toolDurationMs });
             if (!quiet) io.log(style.red(`  ✗ (${toolDurationMs} ms) ${err.message}`));
             return { id: tc.id, content: `Tool error: ${err.message}` };
           }
-        })
+        }
       );
 
       let detectedLoop = null;
+      let anyAborted = false;
       for (const item of parallelResults) {
         if (item.loopBreak && !detectedLoop) detectedLoop = item.loopBreak;
+        if (item.aborted) anyAborted = true;
         messages.push({
           role: "tool",
           tool_call_id: item.id,
           content: item.content,
         });
+      }
+      if (anyAborted || signal?.aborted) {
+        emit({ type: "turn_aborted", steps: step });
+        if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+        return { finished: false, aborted: true, steps: step, finalText: "" };
       }
       if (detectedLoop) {
         emit({ type: "loop_detected", steps: step, reason: detectedLoop.reason, repeatedPath: detectedLoop.repeatedPath });
@@ -710,8 +763,21 @@ export async function runAgentTurn({
       const toolT0 = performance.now();
       let recordedUndo = false;
       try {
-        if (undoManager && (toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
+        if (
+          undoManager &&
+          (toolName === "edit_file" || toolName === "write_file" || toolName === "delete_file") &&
+          parsedArgs.path
+        ) {
           undoManager.recordBeforeMutate(parsedArgs.path, toolName);
+          recordedUndo = true;
+        } else if (
+          undoManager &&
+          toolName === "move_file" &&
+          parsedArgs.from &&
+          parsedArgs.to &&
+          typeof undoManager.recordBeforeMove === "function"
+        ) {
+          undoManager.recordBeforeMove(parsedArgs.from, parsedArgs.to, toolName);
           recordedUndo = true;
         }
         let result = await executeTool(workspaceRoot, toolName, parsedArgs, {
@@ -723,8 +789,14 @@ export async function runAgentTurn({
         if (loopCheck.action === "warn") {
           result = `${loopCheck.warning}\n\n${result}`;
         }
-        if ((toolName === "edit_file" || toolName === "write_file") && parsedArgs.path) {
+        if (
+          (toolName === "edit_file" || toolName === "write_file" || toolName === "delete_file") &&
+          parsedArgs.path
+        ) {
           clearLoopHistoryForPath(parsedArgs.path);
+        } else if (toolName === "move_file") {
+          if (parsedArgs.from) clearLoopHistoryForPath(parsedArgs.from);
+          if (parsedArgs.to) clearLoopHistoryForPath(parsedArgs.to);
         } else if (toolName === "run_command") {
           duplicateReadCount = 0;
         }

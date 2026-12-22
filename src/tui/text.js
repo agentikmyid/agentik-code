@@ -753,10 +753,13 @@ function renderMarkdownTable(tableLines, maxWidth) {
 export function renderMarkdownLines(text, maxWidth, options = {}) {
   const width = Math.max(maxWidth, 12);
   const streaming = Boolean(options?.streaming);
+  const codeBlocksOut = Array.isArray(options?.codeBlocksOut) ? options.codeBlocksOut : null;
+  const showCopyHint = Boolean(options?.showCopyHint) && !streaming;
   const rawLines = expandTabs(String(text ?? "").replace(/\r\n/g, "\n")).split("\n");
   const out = [];
   let inCode = false;
   let codeLang = "";
+  let activeCodeBlock = null;
 
   const pushBlankIfNeeded = () => {
     if (out.length > 0 && out[out.length - 1] !== "") {
@@ -773,20 +776,42 @@ export function renderMarkdownLines(text, maxWidth, options = {}) {
         pushBlankIfNeeded();
         inCode = true;
         codeLang = fence[1] || "code";
+        const headerLineIndex = out.length;
         const label = ` ${codeLang} `;
-        const barLen = Math.max(width - visibleWidth(label) - 2, 2);
-        out.push(
-          `${theme.border}┌─${theme.bold}${theme.gold}${label}${theme.reset}${theme.border}${"─".repeat(barLen)}${theme.reset}`
-        );
+        const copyBadge = showCopyHint ? " [salin] " : "";
+        const canFitBadge = showCopyHint && width >= visibleWidth(label) + visibleWidth(copyBadge) + 6;
+        if (canFitBadge) {
+          const barLen = Math.max(width - visibleWidth(label) - visibleWidth(copyBadge) - 3, 2);
+          out.push(
+            `${theme.border}┌─${theme.bold}${theme.gold}${label}${theme.reset}${theme.border}${"─".repeat(barLen)}${theme.cyan}${copyBadge}${theme.border}─${theme.reset}`
+          );
+        } else {
+          const barLen = Math.max(width - visibleWidth(label) - 2, 2);
+          out.push(
+            `${theme.border}┌─${theme.bold}${theme.gold}${label}${theme.reset}${theme.border}${"─".repeat(barLen)}${theme.reset}`
+          );
+        }
+        if (codeBlocksOut) {
+          activeCodeBlock = { headerLineIndex, lang: codeLang, rawLines: [] };
+        }
       } else {
         inCode = false;
         codeLang = "";
+        if (activeCodeBlock && codeBlocksOut) {
+          codeBlocksOut.push({
+            headerLineIndex: activeCodeBlock.headerLineIndex,
+            lang: activeCodeBlock.lang,
+            code: activeCodeBlock.rawLines.join("\n"),
+          });
+          activeCodeBlock = null;
+        }
         out.push(`${theme.border}└${"─".repeat(Math.max(width - 1, 2))}${theme.reset}`);
       }
       continue;
     }
 
     if (inCode) {
+      if (activeCodeBlock) activeCodeBlock.rawLines.push(raw);
       const highlighted = highlightCodeLine(raw, codeLang);
       const wrapped = wrapAnsiText(highlighted, Math.max(width - 2, 8));
       for (const wl of wrapped) {
@@ -906,6 +931,14 @@ export function renderMarkdownLines(text, maxWidth, options = {}) {
   }
 
   if (inCode) {
+    if (activeCodeBlock && codeBlocksOut) {
+      codeBlocksOut.push({
+        headerLineIndex: activeCodeBlock.headerLineIndex,
+        lang: activeCodeBlock.lang,
+        code: activeCodeBlock.rawLines.join("\n"),
+      });
+      activeCodeBlock = null;
+    }
     out.push(`${theme.border}└${"─".repeat(Math.max(width - 1, 2))}${theme.reset}`);
   }
 
