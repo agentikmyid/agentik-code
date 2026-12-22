@@ -87,7 +87,7 @@ export async function createChatCompletion({
   const isRetryableStreamError = (err) => {
     if (!err) return false;
     if (err instanceof TypeError) return true;
-    if (err.code === "STREAM_IDLE_TIMEOUT") return true;
+    if (err.code === "STREAM_IDLE_TIMEOUT" || err.code === "EMPTY_STREAM_RESPONSE") return true;
     const msg = [err.message, err.cause?.message, err.cause?.code, err.code].filter(Boolean).join(" ");
     return /terminated|socket|econnreset|etimedout|und_err|premature close|aborted|network|idle timeout/i.test(msg);
   };
@@ -184,7 +184,7 @@ export async function createChatCompletion({
         };
       }
 
-      return await parseSseStream(res.body, {
+      const sseResult = await parseSseStream(res.body, {
         onTextDelta: (chunk) => {
           emittedAny = true;
           if (onTextDelta) onTextDelta(chunk);
@@ -200,6 +200,16 @@ export async function createChatCompletion({
         onActivity: armIdleTimer,
         signal: reqController.signal,
       });
+      const isEmptyStream =
+        !String(sseResult?.message?.content || "").trim() &&
+        !String(sseResult?.reasoning || "").trim() &&
+        (!Array.isArray(sseResult?.message?.tool_calls) || sseResult.message.tool_calls.length === 0);
+      if (isEmptyStream && !emittedAny && attempt < maxRetries) {
+        const emptyErr = new Error("Respons stream kosong dari gateway Agentik.");
+        emptyErr.code = "EMPTY_STREAM_RESPONSE";
+        throw emptyErr;
+      }
+      return sseResult;
     } catch (err) {
       if (timedOut && !signal?.aborted) {
         const timeoutErr = new Error(
@@ -220,7 +230,14 @@ export async function createChatCompletion({
             attempt: attempt + 1,
             maxRetries,
             delayMs,
-            reason: err.code === "STREAM_IDLE_TIMEOUT" ? "Stream idle timeout" : res ? "Koneksi stream terputus" : err.message,
+            reason:
+              err.code === "STREAM_IDLE_TIMEOUT"
+                ? "Stream idle timeout"
+                : err.code === "EMPTY_STREAM_RESPONSE"
+                  ? "Respons stream kosong"
+                  : res
+                    ? "Koneksi stream terputus"
+                    : err.message,
           });
         }
         await sleepWithSignal(delayMs, signal);

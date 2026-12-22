@@ -1140,4 +1140,66 @@ test("hasProjectInstructions detects AGENTS.md and CLAUDE.md directly even when 
   }
 });
 
+test("createChatCompletion auto-retries empty HTTP 200 SSE stream up to maxRetries without looping", async () => {
+  let mode = "recover_on_second";
+  let attempts = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      attempts++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (mode === "recover_on_second" && attempts === 1) {
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      if (mode === "always_empty") {
+        res.end(": keepalive\n\ndata: [DONE]\n\n");
+        return;
+      }
+      res.end("data: " + JSON.stringify({ choices: [{ delta: { content: "Berhasil pulih!" } }] }) + "\n\ndata: [DONE]\n\n");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    // 1. Recovers automatically when attempt 1 returns empty HTTP 200 SSE
+    const retries1 = [];
+    const res1 = await createChatCompletion({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-neon-thinking",
+      messages: [{ role: "user", content: "lanjut" }],
+      stream: true,
+      maxRetries: 2,
+      retryBaseMs: 10,
+      onRetry: (ev) => retries1.push(ev),
+    });
+    assert.equal(attempts, 2);
+    assert.equal(retries1.length, 1);
+    assert.equal(retries1[0].reason, "Respons stream kosong");
+    assert.equal(res1.message.content, "Berhasil pulih!");
+
+    // 2. Strictly bounded: stops after maxRetries (1 + 2 = 3 attempts), never loops
+    mode = "always_empty";
+    attempts = 0;
+    const retries2 = [];
+    const res2 = await createChatCompletion({
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "agtk_live_mock",
+      model: "gemini-4-neon-thinking",
+      messages: [{ role: "user", content: "lanjut" }],
+      stream: true,
+      maxRetries: 2,
+      retryBaseMs: 10,
+      onRetry: (ev) => retries2.push(ev),
+    });
+    assert.equal(attempts, 3);
+    assert.equal(retries2.length, 2);
+    assert.equal(res2.message.content, "");
+    assert.deepEqual(res2.message.tool_calls, []);
+  } finally {
+    server.close();
+  }
+});
+
 
