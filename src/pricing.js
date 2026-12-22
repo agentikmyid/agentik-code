@@ -1,19 +1,21 @@
 export const CACHE_DISCOUNT_RATE = 0.5;
 
-// Estimasi tarif referensi per 1 juta token dalam Rupiah (IDR)
-// Dapat ditimpa melalui config.modelPricing atau opsi pricing.
+// Tarif riil paket AGENTIK per 1 juta token dalam Rupiah (IDR):
+// - Gemini 4 Token Mode: berbasis paket Builder (Rp 333/1M) & Powerhouse (Rp 300/1M untuk neon-thinking),
+//   bobot Output 4x, dan Prompt Prefix Cache -50% (cacheEligible: true).
+// - Bundle USD (DeepSeek & GLM): tarif 1:1 Vibi dikali kurs paket Rp 2.000/$1 USD, tanpa diskon cache lokal.
 export const MODEL_PRICING_IDR = Object.freeze({
-  "gemini-4-hydrogen": { inputPer1M: 4800, outputPer1M: 24000 },
-  "gemini-4-hydrogen-thinking": { inputPer1M: 4800, outputPer1M: 24000 },
-  "gemini-4-neon": { inputPer1M: 20000, outputPer1M: 160000 },
-  "gemini-4-neon-thinking": { inputPer1M: 20000, outputPer1M: 160000 },
-  "deepseek-v4.1-flash": { inputPer1M: 4500, outputPer1M: 18000 },
-  "glm-5.3-flash": { inputPer1M: 3200, outputPer1M: 12800 },
-  "glm-5.3-flashx": { inputPer1M: 4800, outputPer1M: 19200 },
-  "glm-5.3": { inputPer1M: 16000, outputPer1M: 64000 },
+  "gemini-4-hydrogen": { inputPer1M: 333, outputPer1M: 1333, cacheEligible: true },
+  "gemini-4-hydrogen-thinking": { inputPer1M: 667, outputPer1M: 2667, cacheEligible: true },
+  "gemini-4-neon": { inputPer1M: 1333, outputPer1M: 5333, cacheEligible: true },
+  "gemini-4-neon-thinking": { inputPer1M: 1500, outputPer1M: 6000, cacheEligible: true },
+  "deepseek-v4.1-flash": { inputPer1M: 10000, outputPer1M: 40000, cacheEligible: false },
+  "glm-5.3-flash": { inputPer1M: 4000, outputPer1M: 14000, cacheEligible: false },
+  "glm-5.3-flashx": { inputPer1M: 10000, outputPer1M: 35000, cacheEligible: false },
+  "glm-5.3": { inputPer1M: 40000, outputPer1M: 140000, cacheEligible: false },
 });
 
-const DEFAULT_PRICING_IDR = Object.freeze({ inputPer1M: 4800, outputPer1M: 24000 });
+const DEFAULT_PRICING_IDR = Object.freeze({ inputPer1M: 333, outputPer1M: 1333, cacheEligible: true });
 
 export function getModelPricingIdr(model, customPricing = null) {
   const key = String(model || "").trim().toLowerCase();
@@ -23,15 +25,18 @@ export function getModelPricingIdr(model, customPricing = null) {
       return {
         inputPer1M: Math.max(0, Number(direct.inputPer1M)),
         outputPer1M: Math.max(0, Number(direct.outputPer1M)),
+        cacheEligible: direct.cacheEligible !== false,
       };
     }
   }
   if (MODEL_PRICING_IDR[key]) return MODEL_PRICING_IDR[key];
-  if (/neon|pro|opus|flagship|sonnet/.test(key)) return { inputPer1M: 20000, outputPer1M: 160000 };
-  if (/deepseek/.test(key)) return { inputPer1M: 4500, outputPer1M: 18000 };
-  if (/glm-5\.3-flashx/.test(key)) return { inputPer1M: 4800, outputPer1M: 19200 };
-  if (/glm-5\.3-flash/.test(key)) return { inputPer1M: 3200, outputPer1M: 12800 };
-  if (/glm/.test(key)) return { inputPer1M: 16000, outputPer1M: 64000 };
+  if (/neon.*thinking/.test(key)) return MODEL_PRICING_IDR["gemini-4-neon-thinking"];
+  if (/neon|pro/.test(key)) return MODEL_PRICING_IDR["gemini-4-neon"];
+  if (/hydrogen.*thinking/.test(key)) return MODEL_PRICING_IDR["gemini-4-hydrogen-thinking"];
+  if (/deepseek/.test(key)) return MODEL_PRICING_IDR["deepseek-v4.1-flash"];
+  if (/glm-5\.3-flashx/.test(key)) return MODEL_PRICING_IDR["glm-5.3-flashx"];
+  if (/glm-5\.3-flash/.test(key)) return MODEL_PRICING_IDR["glm-5.3-flash"];
+  if (/glm/.test(key)) return MODEL_PRICING_IDR["glm-5.3"];
   return DEFAULT_PRICING_IDR;
 }
 
@@ -47,13 +52,16 @@ export function estimateSessionCostIdr(usage = {}, model = "gemini-4-hydrogen", 
         0
     ) || 0
   );
-  const cached = Math.min(prompt, rawCached);
+  const pricing = getModelPricingIdr(model, opts.customPricing);
+  const cacheEligible = pricing.cacheEligible !== false;
+  const cached = cacheEligible ? Math.min(prompt, rawCached) : 0;
   const uncachedPrompt = Math.max(0, prompt - cached);
 
-  const cacheDiscount = Number.isFinite(Number(opts.cacheDiscount))
-    ? Math.min(0.95, Math.max(0, Number(opts.cacheDiscount)))
-    : CACHE_DISCOUNT_RATE;
-  const pricing = getModelPricingIdr(model, opts.customPricing);
+  const cacheDiscount = !cacheEligible
+    ? 0
+    : Number.isFinite(Number(opts.cacheDiscount))
+      ? Math.min(0.95, Math.max(0, Number(opts.cacheDiscount)))
+      : CACHE_DISCOUNT_RATE;
 
   const uncachedInputIdr = (uncachedPrompt / 1_000_000) * pricing.inputPer1M;
   const cachedInputIdr = (cached / 1_000_000) * pricing.inputPer1M * (1 - cacheDiscount);

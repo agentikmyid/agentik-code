@@ -1889,19 +1889,29 @@ test("IDR pricing estimator, /tokens summary, and Sidebar render session cost an
     { prompt: 100000, completion: 10000, cached: 80000 },
     "gemini-4-neon"
   );
-  // uncached 20k @ Rp20.000/1M = Rp400; cached 80k @ Rp10.000/1M = Rp800; output 10k @ Rp160.000/1M = Rp1.600
-  // total = Rp2.800, saved = Rp800
-  assert.equal(Math.round(est.totalIdr), 2800);
-  assert.equal(Math.round(est.savedIdr), 800);
+  // Real AGENTIK Builder rate (4x, Out 4x, Cache -50%):
+  // uncached 20k @ Rp1.333/1M = Rp26.66; cached 80k @ Rp666.5/1M = Rp53.32; output 10k @ Rp5.333/1M = Rp53.33
+  // total ≈ Rp133, saved ≈ Rp53
+  assert.equal(Math.round(est.totalIdr), 133);
+  assert.equal(Math.round(est.savedIdr), 53);
+  assert.equal(formatIdr(133), "Rp133");
   assert.equal(formatIdr(2800), "Rp2.800");
   assert.equal(formatIdr(0.4), "<Rp1");
   assert.equal(formatIdr(0), "Rp0");
+
+  // Bundle USD models (DeepSeek / GLM) use exact Rp 2.000/$1 Vibi rates with NO local cache discount
+  const estBundle = estimateSessionCostIdr(
+    { prompt: 100000, completion: 10000, cached: 80000 },
+    "deepseek-v4.1-flash"
+  );
+  assert.equal(Math.round(estBundle.totalIdr), 1400);
+  assert.equal(estBundle.savedIdr, 0);
 
   const summary = formatTokenSummary(
     { prompt: 100000, completion: 10000, total: 110000, cached: 80000 },
     "gemini-4-neon"
   );
-  assert.match(summary, /Est\. biaya: ~Rp2\.800 \(hemat cache ~Rp800\)/);
+  assert.match(summary, /Est\. biaya: ~Rp133 \(hemat cache ~Rp53\)/);
 
   const frame = stripAnsi(
     renderTuiFrame(
@@ -1932,7 +1942,7 @@ test("IDR pricing estimator, /tokens summary, and Sidebar render session cost an
       28
     ).frame
   );
-  assert.match(frame, /Est: ~Rp2\.800 \(hemat ~Rp800\)/);
+  assert.match(frame, /Est: ~Rp133 \(hemat ~Rp53\)/);
 });
 
 
