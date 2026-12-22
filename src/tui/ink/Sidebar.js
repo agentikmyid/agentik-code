@@ -6,7 +6,6 @@ import {
   getModelContextLimit,
 } from "../constants.js";
 import { DEFAULT_AUTO_COMPACT_TOKEN_CAP } from "../../session.js";
-import { estimateSessionCostIdr, formatIdr } from "../../pricing.js";
 import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
@@ -133,8 +132,6 @@ function SidebarBase({ state, palette, height = 24 }) {
       : workspaceFiles.some((f) => f === 'AGENTS.md' || f === 'CLAUDE.md');
 
   const modeBadges = [];
-  if (state.config?.verbose) modeBadges.push({ label: 'VERBOSE', color: palette.cyan });
-  if (state.config?.autoApprove) modeBadges.push({ label: 'AUTO', color: palette.emerald });
   if (state.config?.planMode) modeBadges.push({ label: 'PLAN', color: palette.indigo });
   const imgCount = Array.isArray(state.pendingAttachments) ? state.pendingAttachments.length : 0;
   if (imgCount > 0) modeBadges.push({ label: 'IMG:' + imgCount, color: palette.amber });
@@ -151,12 +148,8 @@ function SidebarBase({ state, palette, height = 24 }) {
 
   const cachedTok = Math.max(0, Number(usage.cached) || 0);
   const cachePct = usage.prompt > 0 && cachedTok > 0 ? Math.min(99, Math.round((cachedTok / usage.prompt) * 100)) : 0;
-  const hasUsage = (Number(usage.total) || 0) > 0 || (Number(usage.prompt) || 0) > 0 || (Number(usage.completion) || 0) > 0;
-  const sessionCost = hasUsage
-    ? estimateSessionCostIdr(usage, model, { customPricing: state.config?.modelPricing })
-    : null;
   const innerHeight = Math.max(12, (Number(height) || 24) - 2);
-  const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (sessionCost ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
+  const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
   const workspaceLines = 3;
   const dividerLines = 2;
   const modifiedHeaderLines = 1;
@@ -209,13 +202,6 @@ function SidebarBase({ state, palette, height = 24 }) {
         palette.emerald,
         { mode }
       )
-    );
-  }
-  if (sessionCost) {
-    const estText = 'Est: ~' + formatIdr(sessionCost.totalIdr);
-    const saveText = sessionCost.savedIdr > 0 ? ' (hemat ~' + formatIdr(sessionCost.savedIdr) + ')' : '';
-    rows.push(
-      paint(clip(estText + saveText, INNER_WIDTH), palette.gold, { mode })
     );
   }
   rows.push(paint(clip('Turns: ' + turnCount + ' · Tools: ' + toolCount, INNER_WIDTH), palette.muted, { mode }));

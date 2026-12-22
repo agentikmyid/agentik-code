@@ -99,10 +99,6 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     saved.mcpServers && typeof saved.mcpServers === "object" && !Array.isArray(saved.mcpServers)
       ? saved.mcpServers
       : {};
-  const modelPricing =
-    saved.modelPricing && typeof saved.modelPricing === "object" && !Array.isArray(saved.modelPricing)
-      ? saved.modelPricing
-      : null;
 
   return {
     apiKey,
@@ -117,6 +113,5 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     icons,
     autoUpdate,
     mcpServers,
-    modelPricing,
   };
 }

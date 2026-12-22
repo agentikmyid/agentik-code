@@ -4,7 +4,6 @@ import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
 import { initAgentsMd } from "./init.js";
 import { createMcpManager, formatMcpStatusSummary } from "./mcp.js";
-import { formatTokenSummary } from "./pricing.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
@@ -842,8 +841,9 @@ export async function runCli(
             );
             continue;
           case "/tokens": {
+            const cachedNote = usageTotals.cached > 0 ? `, cached=${usageTotals.cached}` : "";
             io.log(
-              formatTokenSummary(usageTotals, config.model, { customPricing: config.modelPricing })
+              `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`
             );
             continue;
           }

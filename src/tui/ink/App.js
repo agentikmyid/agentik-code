@@ -7,7 +7,6 @@ import { fetchAvailableModels } from "../../client.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
 import { initAgentsMd } from "../../init.js";
 import { createMcpManager, formatMcpStatusSummary } from "../../mcp.js";
-import { formatTokenSummary } from "../../pricing.js";
 import {
   appendPromptHistory,
   clearAllSessions,
@@ -320,8 +319,6 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     ? [
         state.config?.model || "",
         state.config?.icons || "",
-        state.config?.verbose ? 1 : 0,
-        state.config?.autoApprove ? 1 : 0,
         state.config?.planMode ? 1 : 0,
         Array.isArray(state.pendingAttachments) ? state.pendingAttachments.length : 0,
         state.hasAgentsMd ? 1 : 0,
@@ -1174,8 +1171,9 @@ export function AgentikTuiApp({
           );
           return;
         case "/tokens": {
+          const cachedNote = usageTotals.cached > 0 ? `, cached=${usageTotals.cached}` : "";
           pushSystem(
-            formatTokenSummary(usageTotals, config.model, { customPricing: config.modelPricing }),
+            `Pemakaian token sesi: prompt=${usageTotals.prompt}, completion=${usageTotals.completion}, total=${usageTotals.total}${cachedNote}`,
             "info"
           );
           return;
