@@ -79,7 +79,7 @@ export function ConfirmBar({ pendingConfirm, palette }) {
     ),
     h(
       Text,
-      { color: palette.muted, wrap: "truncate-end" },
+      { color: palette.subtle || palette.muted, wrap: "truncate-end" },
       "↑/↓ pilih · Enter konfirmasi · Shortcut huruf aktif"
     )
   );

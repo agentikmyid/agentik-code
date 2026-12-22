@@ -191,7 +191,7 @@ function SidebarBase({ state, palette, height = 24 }) {
   rows.push(
     paint(
       clip(formatTokens(activeCtx) + '/' + formatTokens(effectiveCtxLimit) + ' · auto @' + formatTokens(compactAt), INNER_WIDTH),
-      palette.muted,
+      palette.subtle || palette.muted,
       { mode }
     )
   );
@@ -249,7 +249,7 @@ function SidebarBase({ state, palette, height = 24 }) {
     )
   );
   if (changed.length === 0) {
-    rows.push(paint(clip('Working tree bersih ' + icons.check, INNER_WIDTH), palette.muted, { mode }));
+    rows.push(paint(clip('Working tree bersih ' + icons.check, INNER_WIDTH), palette.subtle || palette.muted, { mode }));
   } else {
     for (const f of visibleChanged) {
       const { code, file } = parseChangedFile(f);
@@ -262,7 +262,7 @@ function SidebarBase({ state, palette, height = 24 }) {
       );
     }
     if (hiddenChangedCount > 0) {
-      rows.push(paint('+' + hiddenChangedCount + ' lainnya', palette.muted, { mode }));
+      rows.push(paint('+' + hiddenChangedCount + ' lainnya', palette.subtle || palette.muted, { mode }));
     }
   }
 
@@ -270,7 +270,7 @@ function SidebarBase({ state, palette, height = 24 }) {
   while (rows.length < innerHeight - 1) {
     rows.push('');
   }
-  rows.push(paint(clip(footerHint, INNER_WIDTH), palette.muted, { mode }));
+  rows.push(paint(clip(footerHint, INNER_WIDTH), palette.subtle || palette.muted, { mode }));
 
   return h(
     Box,

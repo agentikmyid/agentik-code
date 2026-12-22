@@ -33,9 +33,9 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
         Text,
         { wrap: "truncate-end" },
         h(Text, { color: palette.goldBright, bold: true }, `${icons.brand} AGENTIK CODE v${VERSION}`),
-        h(Text, { color: palette.muted }, " │ "),
+        h(Text, { color: palette.subtle || palette.muted }, " │ "),
         h(Text, { color: palette.cyan, bold: true }, `${icons.model}${model}`),
-        h(Text, { color: palette.muted }, " │ "),
+        h(Text, { color: palette.subtle || palette.muted }, " │ "),
         h(Text, { color: palette.text }, `${icons.folder}${state.workspaceName || "workspace"}${branch}`)
       )
     ),
@@ -43,7 +43,7 @@ function HeaderBase({ state, palette, cols, showSidebar }) {
       Box,
       { flexShrink: 0, flexDirection: "row" },
       narrowHidden
-        ? h(Text, { color: palette.muted, wrap: "truncate-end" }, "Sidebar auto-hide (<104 kol) │ ")
+        ? h(Text, { color: palette.subtle || palette.muted, wrap: "truncate-end" }, "Sidebar auto-hide (<104 kol) │ ")
         : null,
       state.updateInfo
         ? h(Text, { color: palette.goldBright, bold: true }, `↑ v${state.updateInfo.latestVersion} │ `)

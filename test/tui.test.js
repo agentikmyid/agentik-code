@@ -1946,7 +1946,7 @@ test("IDR pricing estimator, /tokens summary, and Sidebar render session cost an
 });
 
 
-test("All 13 TUI themes balance readable muted contrast with clear text/muted hierarchy and no double-dimming", () => {
+test("All 13 TUI themes enforce 3-tier text > muted > subtle hierarchy with clear contrast and no double-dimming", () => {
   const relLum = (hex) => {
     const r = parseInt(hex.slice(1, 3), 16) / 255;
     const g = parseInt(hex.slice(3, 5), 16) / 255;
@@ -1961,53 +1961,74 @@ test("All 13 TUI themes balance readable muted contrast with clear text/muted hi
   };
 
   for (const preset of THEME_PRESETS) {
-    const { bg, surface, text, muted } = preset.tokens;
+    const { bg, surface, text, muted, subtle } = preset.tokens;
     const textOnBg = ratio(text, bg);
     const textOnSurf = ratio(text, surface);
     const mutedOnBg = ratio(muted, bg);
     const mutedOnSurf = ratio(muted, surface);
+    const subtleOnBg = ratio(subtle, bg);
+    const subtleOnSurf = ratio(subtle, surface);
     const textVsMuted = ratio(text, muted);
+    const mutedVsSubtle = ratio(muted, subtle);
     assert.ok(textOnBg >= 7.0, `${preset.id}: text on bg contrast ${textOnBg.toFixed(2)} < 7.0`);
     assert.ok(textOnSurf >= 6.5, `${preset.id}: text on surface contrast ${textOnSurf.toFixed(2)} < 6.5`);
-    assert.ok(mutedOnBg >= 3.5 && mutedOnBg <= 4.6, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} out of [3.5, 4.6]`);
-    assert.ok(mutedOnSurf >= 3.2, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 3.2`);
-    assert.ok(textVsMuted >= 2.25, `${preset.id}: text/muted separation ${textVsMuted.toFixed(2)} < 2.25`);
+    assert.ok(mutedOnBg >= 4.7 && mutedOnBg <= 6.3, `${preset.id}: muted on bg contrast ${mutedOnBg.toFixed(2)} out of [4.7, 6.3]`);
+    assert.ok(mutedOnSurf >= 4.3, `${preset.id}: muted on surface contrast ${mutedOnSurf.toFixed(2)} < 4.3`);
+    assert.ok(subtleOnBg >= 2.6 && subtleOnBg <= 3.3, `${preset.id}: subtle on bg contrast ${subtleOnBg.toFixed(2)} out of [2.6, 3.3]`);
+    assert.ok(subtleOnSurf >= 2.35, `${preset.id}: subtle on surface contrast ${subtleOnSurf.toFixed(2)} < 2.35`);
+    assert.ok(textVsMuted >= 1.7, `${preset.id}: text/muted separation ${textVsMuted.toFixed(2)} < 1.7`);
+    assert.ok(mutedVsSubtle >= 1.65, `${preset.id}: muted/subtle separation ${mutedVsSubtle.toFixed(2)} < 1.65`);
   }
 
-  // Verify truecolor Rose Pine frame does not apply \x1b[2m dim to muted text labels
-  const rendered = renderTuiFrame(
-    {
-      workspaceRoot: "D:\\proj",
-      workspaceName: "proj",
-      gitBranch: "main",
-      workspaceFiles: ["AGENTS.md"],
-      gitChangedFiles: [],
-      sidebarOpen: true,
-      config: { model: "gemini-4-neon", theme: "rose-pine", showThinking: true, verbose: false },
-      usageTotals: { prompt: 1000, completion: 200, total: 1200 },
-      input: "",
-      cursor: 0,
-      scrollOffset: 0,
-      hasUnreadBelow: false,
-      busy: false,
-      busyStartedAt: 0,
-      statusText: "",
-      spinnerFrame: 0,
-      timeline: [
-        { kind: "user", text: "cek tema" },
-        { kind: "assistant", reasoning: "Analisis singkat", text: "OK" },
-      ],
-      modal: null,
-      modalIdx: 0,
-      slashIdx: 0,
-      pendingConfirm: null,
-      toast: "",
-    },
-    120,
-    28
-  );
-  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;125;120;150m/);
-  assert.match(stripAnsi(rendered.frame), /Working tree bersih/);
+  // Verify truecolor Rose Pine uses distinct subtle (#65617D -> 101;97;125) for ^B hide & Working tree bersih
+  // vs muted (#908CAA -> 144;140;170) for Turns/Files, without \x1b[2m double-dimming
+  const prevColorTerm = process.env.COLORTERM;
+  const prevNoColor = process.env.NO_COLOR;
+  process.env.COLORTERM = "truecolor";
+  delete process.env.NO_COLOR;
+  let rendered;
+  try {
+    rendered = renderTuiFrame(
+      {
+        workspaceRoot: "D:\\proj",
+        workspaceName: "proj",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: true,
+        config: { model: "gemini-4-neon", theme: "rose-pine", showThinking: true, verbose: false },
+        usageTotals: { prompt: 1000, completion: 200, total: 1200 },
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        hasUnreadBelow: false,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        timeline: [
+          { kind: "user", text: "cek tema" },
+          { kind: "assistant", reasoning: "Analisis singkat", text: "OK" },
+        ],
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      120,
+      28
+    );
+  } finally {
+    if (prevColorTerm === undefined) delete process.env.COLORTERM;
+    else process.env.COLORTERM = prevColorTerm;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+  }
+  assert.doesNotMatch(rendered.frame, /\x1b\[2m\x1b\[38;2;(?:144;140;170|101;97;125)m/);
+  assert.match(rendered.frame, /\x1b\[38;2;144;140;170mTurns:/);
+  assert.match(rendered.frame, /\x1b\[38;2;101;97;125m\^B hide/);
+  assert.match(rendered.frame, /\x1b\[38;2;101;97;125mWorking tree bersih/);
 });
 
 

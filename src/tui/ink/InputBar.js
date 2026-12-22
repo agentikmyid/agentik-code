@@ -153,7 +153,7 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
       state.input.length === 0 && isFocused
         ? h(
             Text,
-            { color: palette.muted },
+            { color: palette.subtle || palette.muted },
             h(Text, { color: palette.goldBright, bold: true }, "❯ "),
             h(Text, { inverse: true }, " "),
             state.busy
@@ -191,7 +191,7 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
                 queuedCount > 0
                   ? h(Text, { color: palette.cyan, bold: true }, `Antrian: ${queuedCount} · `)
                   : null,
-                h(Text, { color: palette.muted }, "Ctrl+C batal")
+                h(Text, { color: palette.subtle || palette.muted }, "Ctrl+C batal")
               )
             ),
           ]
@@ -200,7 +200,7 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
               ? h(Text, { key: "idle-left", color: palette.goldBright, wrap: "truncate-end" }, `ℹ ${state.toast}`)
               : h(
                   Text,
-                  { key: "idle-left", color: palette.muted, wrap: "truncate-end" },
+                  { key: "idle-left", color: palette.subtle || palette.muted, wrap: "truncate-end" },
                   state.mouseMode
                     ? "Enter kirim · Mouse Scroll/Slider ON · Shift+Drag pilih · /mouse matikan"
                     : "Enter kirim · Shift+Enter baris baru · Scroll: PgUp·PgDn / Shift+↑↓ · /mouse · /help"

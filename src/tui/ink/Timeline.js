@@ -1235,14 +1235,20 @@ function renderTimelineLineAnsi(line, palette) {
   }
   const mode = palette?.mode || "truecolor";
   const lineBg = line.bgTone ? palette[line.bgTone] : null;
-  // Avoid double-dimming muted text (\x1b[2m on already-muted truecolor drops contrast below 2:1 on dark themes)
-  const allowDim = (tone, dimFlag) => Boolean(dimFlag) && (mode !== "truecolor" || tone !== "muted");
+  // Map dimmed muted text to palette.subtle in truecolor (clearly calmer than muted, never invisible from \x1b[2m)
+  const resolveToneColor = (tone, dimFlag) => {
+    if (mode === "truecolor" && tone === "muted" && dimFlag && palette.subtle) {
+      return palette.subtle;
+    }
+    return palette[tone] ?? palette.text;
+  };
+  const allowDim = (tone, dimFlag) => Boolean(dimFlag) && (mode !== "truecolor" || (tone !== "muted" && tone !== "subtle"));
   const renderSegments = (segments) =>
     segments
       .map((seg) =>
         styleAnsiSpan(
           seg.text || "",
-          palette[seg.tone] ?? palette.text,
+          resolveToneColor(seg.tone, seg.dimColor),
           Boolean(seg.bold),
           allowDim(seg.tone, seg.dimColor),
           mode,
@@ -1258,7 +1264,7 @@ function renderTimelineLineAnsi(line, palette) {
         ? renderSegments(line.segments)
         : line.rawAnsi
           ? String(line.text || "")
-          : styleAnsiSpan(line.text || "", palette[line.tone] ?? palette.text, Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
+          : styleAnsiSpan(line.text || "", resolveToneColor(line.tone, line.dimColor), Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
     ansi = `${prefixStr}${bodyStr}`;
   } else if (Array.isArray(line.segments) && line.segments.length > 0) {
     ansi = renderSegments(line.segments);
@@ -1266,7 +1272,7 @@ function renderTimelineLineAnsi(line, palette) {
     ansi = String(line.text || " ");
   } else {
     const raw = line.text || " ";
-    ansi = raw === " " ? " " : styleAnsiSpan(raw, palette[line.tone] ?? palette.text, Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
+    ansi = raw === " " ? " " : styleAnsiSpan(raw, resolveToneColor(line.tone, line.dimColor), Boolean(line.bold), allowDim(line.tone, line.dimColor), mode, lineBg);
   }
   if (line && typeof line === "object") {
     renderedAnsiLineCache.set(line, { palette, ansi });
@@ -1561,7 +1567,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
                 )
               : h(
                   Text,
-                  { color: palette.muted },
+                  { color: palette.subtle || palette.muted },
                   `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
                 )
         )
