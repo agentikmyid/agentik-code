@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli } from "../src/cli.js";
-import { loadSavedConfig, resolveModelAlias, resolveRuntimeConfig, saveConfig, VERSION } from "../src/config.js";
+import { fetchAvailableModels } from "../src/client.js";
+import { isLocalBaseUrl, loadSavedConfig, parseLocalCommandArgs, resolveModelAlias, resolveRuntimeConfig, saveConfig, VERSION } from "../src/config.js";
 
 test("resolveModelAlias maps shortcuts to live verified models", () => {
   assert.equal(resolveModelAlias("fast"), "gemini-4-hydrogen");
@@ -99,4 +101,82 @@ test("maskApiKey and promptMaskedSecret mask TTY input, support paste, backspace
   const res2 = await p2;
   assert.equal(res2, "");
   assert.equal(tty2.input.isRaw, false);
+});
+
+test("/local provider presets, URL detection, config preservation, and keyless model discovery", async () => {
+  assert.equal(isLocalBaseUrl("http://localhost:11434/v1"), true);
+  assert.equal(isLocalBaseUrl("http://127.0.0.1:1234/v1"), true);
+  assert.equal(isLocalBaseUrl("http://192.168.1.20:8080/v1"), true);
+  assert.equal(isLocalBaseUrl("https://api.agentik.my.id/v1"), false);
+
+  assert.deepEqual(parseLocalCommandArgs(""), { action: "status" });
+  assert.deepEqual(parseLocalCommandArgs("off"), { action: "off" });
+  const ollama = parseLocalCommandArgs("ollama qwen2.5-coder:7b");
+  assert.equal(ollama.action, "enable");
+  assert.equal(ollama.baseUrl, "http://127.0.0.1:11434/v1");
+  assert.equal(ollama.model, "qwen2.5-coder:7b");
+  assert.equal(ollama.apiKey, "ollama");
+
+  const keyless = parseLocalCommandArgs("http://localhost:8080/v1 llama3 none");
+  assert.equal(keyless.action, "enable");
+  assert.equal(keyless.apiKey, "");
+  assert.equal(keyless.model, "llama3");
+
+  // Preserves Agentik cloud apiKey & model when toggling localProvider on/off
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-local-"));
+  try {
+    saveConfig(
+      {
+        apiKey: "agtk_live_keepme",
+        model: "gemini-4-neon",
+        localProvider: {
+          enabled: true,
+          name: "Ollama",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "",
+          model: "qwen2.5-coder:7b",
+        },
+      },
+      fakeHome
+    );
+    const localCfg = resolveRuntimeConfig({}, {}, fakeHome);
+    assert.equal(localCfg.isLocal, true);
+    assert.equal(localCfg.baseUrl, "http://127.0.0.1:11434/v1");
+    assert.equal(localCfg.apiKey, "");
+    assert.equal(localCfg.model, "qwen2.5-coder:7b");
+
+    saveConfig({ localProvider: { enabled: false } }, fakeHome);
+    const cloudCfg = resolveRuntimeConfig({}, {}, fakeHome);
+    assert.equal(cloudCfg.isLocal, false);
+    assert.equal(cloudCfg.apiKey, "agtk_live_keepme");
+    assert.equal(cloudCfg.model, "gemini-4-neon");
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+
+  // fetchAvailableModels works without API key on local server and omits Authorization header
+  let seenAuth = "not-called";
+  const server = createServer((req, res) => {
+    seenAuth = req.headers.authorization || "";
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "qwen2.5-coder:7b" }, { id: "deepseek-r1:8b" }] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = server.address().port;
+    const res = await fetchAvailableModels({
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: "",
+      isLocal: true,
+      timeoutMs: 3000,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(seenAuth, "");
+    assert.deepEqual(
+      res.models.map((m) => m.id),
+      ["qwen2.5-coder:7b", "deepseek-r1:8b"]
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

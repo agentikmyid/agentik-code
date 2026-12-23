@@ -30,6 +30,115 @@ export const VERIFIED_MODELS = Object.freeze([
 export const DEFAULT_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_MAX_STEPS = 50;
 
+export const LOCAL_PROVIDER_PRESETS = Object.freeze({
+  ollama: {
+    id: "ollama",
+    label: "Ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    apiKey: "ollama",
+  },
+  lmstudio: {
+    id: "lmstudio",
+    label: "LM Studio",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    apiKey: "lm-studio",
+  },
+  llamacpp: {
+    id: "llamacpp",
+    label: "llama.cpp",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    apiKey: "local",
+  },
+  vllm: {
+    id: "vllm",
+    label: "vLLM",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    apiKey: "local",
+  },
+});
+
+export function isLocalBaseUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]" || host === "0.0.0.0" || host.endsWith(".local")) {
+      return true;
+    }
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function parseLocalCommandArgs(arg = "") {
+  const trimmed = String(arg || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "status") {
+    return { action: "status" };
+  }
+  const parts = trimmed.split(/\s+/);
+  const targetRaw = parts[0];
+  const targetLower = targetRaw.toLowerCase();
+  if (["off", "agentik", "cloud", "reset", "disable"].includes(targetLower)) {
+    return { action: "off" };
+  }
+
+  const aliasMap = {
+    ollama: "ollama",
+    lmstudio: "lmstudio",
+    "lm-studio": "lmstudio",
+    llamacpp: "llamacpp",
+    "llama.cpp": "llamacpp",
+    "llama-cpp": "llamacpp",
+    vllm: "vllm",
+  };
+  const presetKey = aliasMap[targetLower];
+  const preset = presetKey ? LOCAL_PROVIDER_PRESETS[presetKey] : null;
+
+  let baseUrl = "";
+  let name = "Local AI";
+  let defaultKey = "local";
+
+  if (preset) {
+    baseUrl = preset.baseUrl;
+    name = preset.label;
+    defaultKey = preset.apiKey;
+  } else {
+    const withProto = /^https?:\/\//i.test(targetRaw) ? targetRaw : `http://${targetRaw}`;
+    try {
+      const parsed = new URL(withProto);
+      if (!parsed.hostname) return { action: "error", error: `URL lokal tidak valid: ${targetRaw}` };
+      baseUrl = parsed.toString().replace(/\/+$/, "");
+      name = `Local (${parsed.host})`;
+    } catch {
+      return {
+        action: "error",
+        error: `Preset/URL tidak valid: ${targetRaw}. Gunakan ollama, lmstudio, llamacpp, vllm, atau URL seperti http://127.0.0.1:11434/v1`,
+      };
+    }
+  }
+
+  const model = parts[1] ? String(parts[1]).trim() : "";
+  let apiKey = defaultKey;
+  if (parts[2] !== undefined) {
+    const keyArg = String(parts[2]).trim();
+    apiKey = ["none", "-", "empty", "null"].includes(keyArg.toLowerCase()) ? "" : keyArg;
+  }
+
+  return {
+    action: "enable",
+    preset: preset?.id || "custom",
+    name,
+    baseUrl,
+    model,
+    apiKey,
+  };
+}
+
 export function resolveModelAlias(input) {
   if (!input) return DEFAULT_MODEL;
   const cleaned = String(input).trim().toLowerCase();
@@ -68,9 +177,22 @@ export function saveConfig(patch, home = homedir()) {
 
 export function resolveRuntimeConfig(flags = {}, env = process.env, home = homedir()) {
   const saved = loadSavedConfig(home);
-  const apiKey = flags.key || env.AGENTIK_API_KEY || env.OPENAI_API_KEY || saved.apiKey || "";
-  const baseUrl = (flags["base-url"] || env.OPENAI_BASE_URL || saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
-  const model = resolveModelAlias(flags.model || env.AGENTIK_MODEL || saved.model || DEFAULT_MODEL);
+  const savedLocal =
+    saved.localProvider && typeof saved.localProvider === "object" && !Array.isArray(saved.localProvider)
+      ? saved.localProvider
+      : null;
+  const explicitBaseUrl = flags["base-url"] || env.OPENAI_BASE_URL || "";
+  const useSavedLocal = !explicitBaseUrl && Boolean(savedLocal?.enabled && savedLocal?.baseUrl);
+
+  const baseUrl = (explicitBaseUrl || (useSavedLocal ? savedLocal.baseUrl : saved.baseUrl) || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
+  const isLocal = useSavedLocal || isLocalBaseUrl(baseUrl);
+
+  const apiKey = useSavedLocal
+    ? flags.key || env.OPENAI_API_KEY || (savedLocal.apiKey !== undefined ? savedLocal.apiKey : "local")
+    : flags.key || env.AGENTIK_API_KEY || env.OPENAI_API_KEY || saved.apiKey || (isLocal ? "local" : "");
+
+  const rawModel = flags.model || env.AGENTIK_MODEL || (useSavedLocal ? savedLocal.model : "") || saved.model || DEFAULT_MODEL;
+  const model = isLocal && !VERIFIED_MODELS.some((m) => m.id === rawModel || m.alias === rawModel) ? String(rawModel).trim() : resolveModelAlias(rawModel);
   const autoApprove = Boolean(flags.auto || flags.yes);
   const maxSteps =
     Number(flags["max-steps"]) > 0
@@ -104,6 +226,8 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     apiKey,
     baseUrl,
     model,
+    isLocal,
+    localProvider: savedLocal,
     autoApprove,
     maxSteps,
     stream,

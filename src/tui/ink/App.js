@@ -4,7 +4,17 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
 import { buildSystemPrompt, hasProjectInstructions, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
 import { fetchAvailableModels } from "../../client.js";
-import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
+import {
+  DEFAULT_MODEL,
+  ENDPOINTS,
+  loadSavedConfig,
+  LOCAL_PROVIDER_PRESETS,
+  parseLocalCommandArgs,
+  resolveModelAlias,
+  saveConfig,
+  VERIFIED_MODELS,
+  VERSION,
+} from "../../config.js";
 import { buildInitPrompt, parseInitArgs } from "../../init.js";
 import { createMcpManager, formatMcpStatusSummary } from "../../mcp.js";
 import {
@@ -659,10 +669,15 @@ export function AgentikTuiApp({
   const syncAvailableModels = useCallback(() => {
     const st = stateRef.current;
     if (!st || cleanedUpRef.current || st.modelsLoading) return;
-    if (!config?.baseUrl || !config?.apiKey) return;
+    if (!config?.baseUrl || (!config?.apiKey && !config?.isLocal)) return;
     st.modelsLoading = true;
     if (st.modal === "models") bump();
-    fetchAvailableModels({ baseUrl: config.baseUrl, apiKey: config.apiKey, timeoutMs: 5000 })
+    fetchAvailableModels({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      isLocal: Boolean(config.isLocal),
+      timeoutMs: 5000,
+    })
       .then((res) => {
         if (cleanedUpRef.current) return;
         st.modelsLoading = false;
@@ -1074,9 +1089,14 @@ export function AgentikTuiApp({
             bump();
             if (!st.modelsSynced) syncAvailableModels();
           } else {
-            config.model = resolveModelAlias(arg);
+            config.model = config.isLocal ? String(arg).trim() : resolveModelAlias(arg);
             try {
-              saveConfig({ model: config.model });
+              if (config.isLocal && config.localProvider?.enabled) {
+                config.localProvider = { ...config.localProvider, model: config.model };
+                saveConfig({ localProvider: config.localProvider });
+              } else {
+                saveConfig({ model: config.model });
+              }
             } catch {
               // ignore
             }
@@ -1086,6 +1106,126 @@ export function AgentikTuiApp({
             showToast(`Model aktif & tersimpan: ${config.model}`);
           }
           return;
+        case "/local": {
+          const parsed = parseLocalCommandArgs(arg);
+          if (parsed.action === "error") {
+            pushSystem(parsed.error, "warn");
+            return;
+          }
+          if (parsed.action === "status") {
+            const modeLabel = config.isLocal
+              ? `LOKAL (${config.localProvider?.name || "Custom"})`
+              : "Agentik Cloud";
+            const keyInfo = config.isLocal
+              ? config.apiKey
+                ? `dummy/custom (${config.apiKey})`
+                : "tanpa Authorization header"
+              : config.apiKey
+                ? "terkonfigurasi"
+                : "belum diisi";
+            const presetLines = Object.values(LOCAL_PROVIDER_PRESETS)
+              .map((p) => `  • /local ${p.id.padEnd(9)} → ${p.baseUrl}`)
+              .join("\n");
+            pushSystem(
+              [
+                `Provider aktif: ${modeLabel}`,
+                `Base URL: ${config.baseUrl}`,
+                `Model   : ${config.model}`,
+                `API Key : ${keyInfo}`,
+                "",
+                "Preset cepat AI lokal (tanpa API key / dummy key):",
+                presetLines,
+                "  • /local <url> [model] [key|none]  → custom endpoint",
+                "  • /local off                       → kembali ke Agentik Cloud",
+              ].join("\n"),
+              "info"
+            );
+            return;
+          }
+          if (parsed.action === "off") {
+            const saved = loadSavedConfig();
+            const nextLocal = { ...(saved.localProvider || config.localProvider || {}), enabled: false };
+            try {
+              saveConfig({ localProvider: nextLocal });
+            } catch {
+              // ignore
+            }
+            config.baseUrl = (saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
+            config.apiKey = saved.apiKey || process.env.AGENTIK_API_KEY || process.env.OPENAI_API_KEY || "";
+            config.model = resolveModelAlias(saved.model || DEFAULT_MODEL);
+            config.isLocal = false;
+            config.localProvider = nextLocal;
+            st.availableModels = VERIFIED_MODELS;
+            st.modelsSynced = false;
+            bump();
+            syncAvailableModels();
+            const warnKey = !config.apiKey ? " (API Key Agentik belum diisi — jalankan acode login)" : "";
+            pushSystem(`Kembali ke Agentik Cloud (${config.baseUrl}) · model: ${config.model}${warnKey}`, "success");
+            showToast(`Provider: Agentik Cloud (${config.model})`);
+            return;
+          }
+
+          showToast(`Menghubungkan ke ${parsed.name} (${parsed.baseUrl})...`, 3500);
+          fetchAvailableModels({
+            baseUrl: parsed.baseUrl,
+            apiKey: parsed.apiKey,
+            isLocal: true,
+            timeoutMs: 4000,
+          })
+            .then((probe) => {
+              if (cleanedUpRef.current) return;
+              const nextModel =
+                parsed.model ||
+                (probe.ok && probe.models[0]?.id) ||
+                config.localProvider?.model ||
+                config.model;
+              const nextLocal = {
+                enabled: true,
+                name: parsed.name,
+                baseUrl: parsed.baseUrl,
+                apiKey: parsed.apiKey,
+                model: nextModel,
+              };
+              config.baseUrl = parsed.baseUrl;
+              config.apiKey = parsed.apiKey;
+              config.model = nextModel;
+              config.isLocal = true;
+              config.localProvider = nextLocal;
+              try {
+                saveConfig({ localProvider: nextLocal });
+              } catch {
+                // ignore
+              }
+              if (probe.ok && probe.models.length > 0) {
+                st.availableModels = probe.models;
+                st.modelsSynced = true;
+                const sample = probe.models.slice(0, 5).map((m) => m.id).join(", ");
+                pushSystem(
+                  `AI Lokal aktif: ${parsed.name} (${parsed.baseUrl})\n` +
+                    `Model aktif: ${nextModel} · ${probe.models.length} model terdeteksi (${sample}${probe.models.length > 5 ? ", ..." : ""})\n` +
+                    `API Key Agentik tetap aman tersimpan. Tekan Ctrl+P (/model) untuk ganti model lokal, atau /local off untuk kembali ke Agentik.`,
+                  "success"
+                );
+                showToast(`AI Lokal: ${parsed.name} (${nextModel})`);
+              } else {
+                st.availableModels = [];
+                st.modelsSynced = false;
+                pushSystem(
+                  `AI Lokal disimpan: ${parsed.name} (${parsed.baseUrl}) · model: ${nextModel}\n` +
+                    `Catatan: server belum merespons /models (${probe.error || "tidak terjangkau"}). Pastikan ${parsed.name} sudah berjalan, lalu ketik /model atau langsung kirim prompt.`,
+                  "warn"
+                );
+                showToast(`AI Lokal disimpan (${parsed.name}) — server belum aktif`);
+              }
+              bump();
+            })
+            .catch((err) => {
+              if (cleanedUpRef.current) return;
+              pushSystem(`Gagal menghubungkan AI lokal: ${err?.message || err}`, "error");
+              bump();
+            });
+          return;
+        }
         case "/themes":
         case "/theme": {
           if (!arg) {
@@ -2280,7 +2420,12 @@ export function AgentikTuiApp({
         if (picked) {
           config.model = picked.id;
           try {
-            saveConfig({ model: picked.id });
+            if (config.isLocal && config.localProvider?.enabled) {
+              config.localProvider = { ...config.localProvider, model: picked.id };
+              saveConfig({ localProvider: config.localProvider });
+            } else {
+              saveConfig({ model: picked.id });
+            }
           } catch {
             // ignore
           }

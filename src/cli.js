@@ -2,11 +2,15 @@ import { execSync, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
+import { fetchAvailableModels } from "./client.js";
 import { buildInitPrompt, parseInitArgs } from "./init.js";
 import { createMcpManager, formatMcpStatusSummary } from "./mcp.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
+  loadSavedConfig,
+  LOCAL_PROVIDER_PRESETS,
+  parseLocalCommandArgs,
   resolveModelAlias,
   resolveRuntimeConfig,
   saveConfig,
@@ -497,7 +501,7 @@ export async function runCli(
     }
   }
 
-  if (!config.apiKey) {
+  if (!config.apiKey && !config.isLocal) {
     // Beginner-friendly automatic onboarding wizard in interactive terminal
     if (!flags.prompt && process.stdin.isTTY && process.stdout.isTTY) {
       const ok = await runOnboardingWizard(config, io);
@@ -828,15 +832,83 @@ export async function runCli(
             if (!arg) {
               io.log(`Model aktif: ${style.bold(config.model)} (ketik /models untuk daftar & alias)`);
             } else {
-              config.model = resolveModelAlias(arg);
+              config.model = config.isLocal ? String(arg).trim() : resolveModelAlias(arg);
               try {
-                saveConfig({ model: config.model });
+                if (config.isLocal && config.localProvider?.enabled) {
+                  config.localProvider = { ...config.localProvider, model: config.model };
+                  saveConfig({ localProvider: config.localProvider });
+                } else {
+                  saveConfig({ model: config.model });
+                }
               } catch {
                 // ignore
               }
               io.log(style.green(`Model diganti & disimpan sebagai default: ${config.model}`));
             }
             continue;
+          case "/local": {
+            const parsed = parseLocalCommandArgs(arg);
+            if (parsed.action === "error") {
+              io.log(style.yellow(parsed.error));
+              continue;
+            }
+            if (parsed.action === "status") {
+              const modeLabel = config.isLocal ? `LOKAL (${config.localProvider?.name || "Custom"})` : "Agentik Cloud";
+              io.log(`Provider: ${style.bold(modeLabel)} | Base URL: ${config.baseUrl} | Model: ${config.model}`);
+              io.log(style.dim(`Preset: ${Object.keys(LOCAL_PROVIDER_PRESETS).join(", ")} | custom: /local <url> [model] [key|none] | balik: /local off`));
+              continue;
+            }
+            if (parsed.action === "off") {
+              const saved = loadSavedConfig();
+              const nextLocal = { ...(saved.localProvider || config.localProvider || {}), enabled: false };
+              try {
+                saveConfig({ localProvider: nextLocal });
+              } catch {
+                // ignore
+              }
+              config.baseUrl = (saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
+              config.apiKey = saved.apiKey || process.env.AGENTIK_API_KEY || process.env.OPENAI_API_KEY || "";
+              config.model = resolveModelAlias(saved.model || DEFAULT_MODEL);
+              config.isLocal = false;
+              config.localProvider = nextLocal;
+              io.log(style.green(`Kembali ke Agentik Cloud (${config.baseUrl}) · model: ${config.model}`));
+              continue;
+            }
+            const probe = await fetchAvailableModels({
+              baseUrl: parsed.baseUrl,
+              apiKey: parsed.apiKey,
+              isLocal: true,
+              timeoutMs: 4000,
+            });
+            const nextModel =
+              parsed.model ||
+              (probe.ok && probe.models[0]?.id) ||
+              config.localProvider?.model ||
+              config.model;
+            const nextLocal = {
+              enabled: true,
+              name: parsed.name,
+              baseUrl: parsed.baseUrl,
+              apiKey: parsed.apiKey,
+              model: nextModel,
+            };
+            config.baseUrl = parsed.baseUrl;
+            config.apiKey = parsed.apiKey;
+            config.model = nextModel;
+            config.isLocal = true;
+            config.localProvider = nextLocal;
+            try {
+              saveConfig({ localProvider: nextLocal });
+            } catch {
+              // ignore
+            }
+            if (probe.ok && probe.models.length > 0) {
+              io.log(style.green(`AI Lokal aktif: ${parsed.name} (${parsed.baseUrl}) · model: ${nextModel} (${probe.models.length} model terdeteksi)`));
+            } else {
+              io.log(style.yellow(`AI Lokal disimpan: ${parsed.name} (${parsed.baseUrl}) · model: ${nextModel} (server belum merespons /models: ${probe.error || "offline"})`));
+            }
+            continue;
+          }
           case "/undo": {
             const undone = undoManager.undoLast();
             io.log(undone.ok ? style.green(undone.message) : style.yellow(undone.message));

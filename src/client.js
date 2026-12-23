@@ -4,7 +4,7 @@
  * and tool-call delta accumulation.
  */
 
-import { VERIFIED_MODELS } from "./config.js";
+import { isLocalBaseUrl, VERIFIED_MODELS } from "./config.js";
 
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
@@ -125,12 +125,15 @@ export async function createChatCompletion({
 
     try {
       armIdleTimer();
+      const headers = {
+        "Content-Type": "application/json",
+      };
+      if (apiKey) {
+        headers.Authorization = "Bearer " + apiKey;
+      }
       res = await fetch(baseUrl + "/chat/completions", {
         method: "POST",
-        headers: {
-          Authorization: "Bearer " + apiKey,
-          "Content-Type": "application/json",
-        },
+        headers,
         body: JSON.stringify({
           model,
           messages,
@@ -249,7 +252,8 @@ export async function createChatCompletion({
           throw err;
         }
         if (!res) {
-          throw new Error("Gagal terhubung ke gateway Agentik (" + baseUrl + "): " + err.message);
+          const targetLabel = isLocalBaseUrl(baseUrl) ? "server AI lokal" : "gateway Agentik";
+          throw new Error("Gagal terhubung ke " + targetLabel + " (" + baseUrl + "): " + err.message);
         }
         throw new Error("Koneksi stream ke gateway Agentik terputus (" + (err.message || "terminated") + "). Silakan kirim ulang pesan atau coba lagi.");
       }
@@ -480,7 +484,7 @@ function formatContextBadge(contextLength) {
   return String(num);
 }
 
-export function mergeLiveModelsWithCatalog(liveItems, catalog = VERIFIED_MODELS) {
+export function mergeLiveModelsWithCatalog(liveItems, catalog = VERIFIED_MODELS, { defaultRole = "Model live sesuai paket aktif" } = {}) {
   if (!Array.isArray(liveItems) || liveItems.length === 0) return [];
   const liveById = new Map();
   for (const raw of liveItems) {
@@ -509,17 +513,19 @@ export function mergeLiveModelsWithCatalog(liveItems, catalog = VERIFIED_MODELS)
       alias: id,
       label: id,
       context: formatContextBadge(liveMeta.context_length),
-      role: String(liveMeta.description || "Model live sesuai paket aktif"),
+      role: String(liveMeta.description || defaultRole),
     });
   }
   return ordered;
 }
 
-export async function fetchAvailableModels({ baseUrl, apiKey, timeoutMs = 6000, signal } = {}) {
+export async function fetchAvailableModels({ baseUrl, apiKey, isLocal, timeoutMs = 6000, signal } = {}) {
   const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
   const cleanKey = String(apiKey || "").trim();
-  if (!cleanBase || !cleanKey) {
-    return { ok: false, models: [...VERIFIED_MODELS], error: "API Key atau Base URL belum dikonfigurasi." };
+  const localEndpoint = Boolean(isLocal || isLocalBaseUrl(cleanBase));
+  const fallbackModels = isLocal ? [] : [...VERIFIED_MODELS];
+  if (!cleanBase || (!cleanKey && !localEndpoint)) {
+    return { ok: false, models: fallbackModels, error: "API Key atau Base URL belum dikonfigurasi." };
   }
 
   const controller = new AbortController();
@@ -531,26 +537,35 @@ export async function fetchAvailableModels({ baseUrl, apiKey, timeoutMs = 6000, 
   }
 
   try {
+    const headers = {
+      Accept: "application/json",
+    };
+    if (cleanKey) {
+      headers.Authorization = `Bearer ${cleanKey}`;
+    }
     const res = await fetch(`${cleanBase}/models`, {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${cleanKey}`,
-        Accept: "application/json",
-      },
+      headers,
       signal: controller.signal,
     });
     if (!res.ok) {
-      return { ok: false, models: [...VERIFIED_MODELS], error: `HTTP ${res.status}` };
+      return { ok: false, models: fallbackModels, error: `HTTP ${res.status}` };
     }
     const json = await res.json();
-    const list = Array.isArray(json?.data) ? json.data : [];
-    const merged = mergeLiveModelsWithCatalog(list, VERIFIED_MODELS);
+    const list = Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.models)
+        ? json.models.map((m) => (typeof m === "string" ? m : { ...m, id: m?.id || m?.name || m?.model }))
+        : [];
+    const merged = mergeLiveModelsWithCatalog(list, VERIFIED_MODELS, {
+      defaultRole: isLocal ? "Model AI lokal" : "Model live sesuai paket aktif",
+    });
     if (merged.length === 0) {
-      return { ok: false, models: [...VERIFIED_MODELS], error: "Daftar model kosong." };
+      return { ok: false, models: fallbackModels, error: "Daftar model kosong." };
     }
     return { ok: true, models: merged };
   } catch (err) {
-    return { ok: false, models: [...VERIFIED_MODELS], error: err?.message || "Gagal mengambil daftar model." };
+    return { ok: false, models: fallbackModels, error: err?.message || "Gagal mengambil daftar model." };
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener("abort", onParentAbort);
