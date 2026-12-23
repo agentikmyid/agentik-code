@@ -174,6 +174,99 @@ function isAbortError(err, signal) {
   return Boolean(signal?.aborted || err?.name === "AbortError");
 }
 
+const FOREIGN_SCRIPT_RE = /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/;
+const TRANSLATION_INTENT_RE =
+  /\b(terjemah\w*|translate\w*|korea\w*|hangul|jepang|japan\w*|kanji|hiragana|katakana|mandarin|china|chinese|cina|arab\w*|rusia\w*|russian|thai\w*)\b/i;
+
+export function detectPrematureStop({
+  content = "",
+  reasoning = "",
+  toolCalls = [],
+  finishReason = null,
+  step = 1,
+  userPrompt = "",
+} = {}) {
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+    return { premature: false };
+  }
+  const trimmed = String(content || "").trim();
+  const hasReasoning = Boolean(String(reasoning || "").trim());
+
+  if (trimmed.length === 0) {
+    return {
+      premature: true,
+      reason: "empty_response",
+      label: "respons kosong tanpa teks/tool",
+    };
+  }
+
+  const promptStr = String(userPrompt || "");
+  if (
+    trimmed.length <= 24 &&
+    FOREIGN_SCRIPT_RE.test(trimmed) &&
+    !FOREIGN_SCRIPT_RE.test(promptStr) &&
+    !TRANSLATION_INTENT_RE.test(promptStr) &&
+    (step > 1 || hasReasoning)
+  ) {
+    return {
+      premature: true,
+      reason: "foreign_token_slip",
+      label: `token nyasar "${trimmed}"`,
+    };
+  }
+
+  if (finishReason === "length") {
+    return {
+      premature: true,
+      reason: "truncated_length",
+      label: "respons terpotong batas panjang",
+    };
+  }
+
+  return { premature: false };
+}
+
+function extractLastUserText(messages) {
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== "user") continue;
+    if (typeof m.content === "string") return m.content;
+    if (Array.isArray(m.content)) {
+      return m.content
+        .filter((p) => p && p.type === "text" && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("\n");
+    }
+    return "";
+  }
+  return "";
+}
+
+function sleepWithAbort(ms, signal) {
+  const delay = Math.max(0, Number(ms) || 0);
+  if (delay <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error("Permintaan dibatalkan oleh user.");
+      err.name = "AbortError";
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delay);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err = new Error("Permintaan dibatalkan oleh user.");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export const DEFAULT_READ_CONCURRENCY = 4;
 
 export async function runWithConcurrency(items, concurrency, worker) {
@@ -326,6 +419,14 @@ export async function runAgentTurn({
   const seenOverlapPathCount = new Map();
   const seenTotalPathChunks = new Map();
   let duplicateReadCount = 0;
+  let prematureRetries = 0;
+  const maxPrematureRetries = Number.isFinite(config.maxPrematureRetries)
+    ? Math.max(0, Math.floor(config.maxPrematureRetries))
+    : 2;
+  const prematureRetryDelayMs = Number.isFinite(config.prematureRetryDelayMs)
+    ? Math.max(0, Math.floor(config.prematureRetryDelayMs))
+    : 400;
+  const turnUserPrompt = extractLastUserText(messages);
 
   const normalizePathKey = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
   const parseReadRange = (args) => {
@@ -519,7 +620,7 @@ export async function runAgentTurn({
     }
 
     const stepDurationMs = Math.round(performance.now() - stepT0);
-    const { message, usage } = completion;
+    const { message, usage, reasoning = "", finishReason = null } = completion;
     if (!quiet && (streamedAny || streamedReasoning)) io.write("\n");
 
     if (usage) {
@@ -541,6 +642,66 @@ export async function runAgentTurn({
         ? ` · in=${usage.prompt_tokens || 0} out=${usage.completion_tokens || 0} tot=${usage.total_tokens || 0}${cachePart}`
         : "";
       io.log(style.dim(`  [verbose] step ${step} · ${config.model} · ${stepDurationMs} ms${tokPart}`));
+    }
+
+    const prematureCheck = detectPrematureStop({
+      content: message.content || "",
+      reasoning,
+      toolCalls: message.tool_calls || [],
+      finishReason,
+      step,
+      userPrompt: turnUserPrompt,
+    });
+    if (
+      prematureCheck.premature &&
+      prematureRetries < maxPrematureRetries &&
+      step < config.maxSteps &&
+      !signal?.aborted
+    ) {
+      prematureRetries++;
+      if (prematureCheck.reason === "truncated_length") {
+        messages.push({ role: "assistant", content: message.content || null });
+        emit({
+          type: "assistant_done",
+          step,
+          model: config.model,
+          durationMs: stepDurationMs,
+          content: message.content || "",
+          toolCalls: [],
+          usage,
+        });
+        messages.push({
+          role: "user",
+          content: "Lanjutkan tepat dari bagian terakhir yang terpotong tanpa mengulang.",
+        });
+      }
+      emit({
+        type: "premature_retry",
+        step,
+        attempt: prematureRetries,
+        maxRetries: maxPrematureRetries,
+        reason: prematureCheck.reason,
+        label: prematureCheck.label,
+        snippet: String(message.content || "").trim().slice(0, 40),
+      });
+      if (!quiet) {
+        io.log(
+          style.yellow(
+            `  ↻ Respons terhenti dini (${prematureCheck.label}), otomatis lanjut (${prematureRetries}/${maxPrematureRetries})...`
+          )
+        );
+      }
+      try {
+        await sleepWithAbort(prematureRetryDelayMs, signal);
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          emit({ type: "turn_aborted", steps: step });
+          if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
+          return { finished: false, aborted: true, steps: step, finalText: "" };
+        }
+        throw err;
+      }
+      continue;
     }
 
     const assistantMsg = {

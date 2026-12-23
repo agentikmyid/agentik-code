@@ -156,10 +156,11 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
 
     // Slash autocomplete Enter resolves /m, /, /model cleanly
     assert.equal(resolveSlashEnter("/", 0), "/model");
+    assert.equal(resolveSlashEnter("/", 9), "/help");
     assert.equal(resolveSlashEnter("/m", 0), "/model");
     assert.equal(resolveSlashEnter("/models", 0), "/models");
-    assert.equal(resolveSlashEnter("/c", 0), "/cd");
-    assert.equal(resolveSlashEnter("/c", 1), "/compact");
+    assert.equal(resolveSlashEnter("/c", 0), "/compact");
+    assert.equal(resolveSlashEnter("/c", 1), "/commit");
     assert.equal(resolveSlashEnter("/model", 0), "/model");
     assert.equal(resolveSlashEnter("/model neon", 0), "/model neon");
     assert.equal(resolveSlashEnter("/v", 0), "/verbose");

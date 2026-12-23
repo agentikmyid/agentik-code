@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildSystemPrompt, hasProjectInstructions, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
+import { buildSystemPrompt, detectPrematureStop, hasProjectInstructions, runAgentTurn, runWithConcurrency, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, formatApiError } from "../src/client.js";
 import { createUndoManager } from "../src/session.js";
 import { writeFileTool } from "../src/tools.js";
@@ -1201,5 +1201,242 @@ test("createChatCompletion auto-retries empty HTTP 200 SSE stream up to maxRetri
     server.close();
   }
 });
+
+test("detectPrematureStop flags foreign token slips, empty replies, and length truncation without false positives", () => {
+  // Exact real-world incident: mid-turn Korean token slip "방금" after reasoning
+  const slip = detectPrematureStop({
+    content: "방금",
+    reasoning: "Writing bandwidth tables into billing core",
+    toolCalls: [],
+    finishReason: "stop",
+    step: 13,
+    userPrompt: "ok gass",
+  });
+  assert.equal(slip.premature, true);
+  assert.equal(slip.reason, "foreign_token_slip");
+
+  // Empty response after reasoning (missed by client.js because reasoning streamed)
+  const empty = detectPrematureStop({
+    content: "   ",
+    reasoning: "Preparing edit_file call",
+    toolCalls: [],
+    finishReason: "stop",
+    step: 2,
+    userPrompt: "ubah file",
+  });
+  assert.equal(empty.premature, true);
+  assert.equal(empty.reason, "empty_response");
+
+  // Truncated by finish_reason=length
+  const truncated = detectPrematureStop({
+    content: "Sebagian jawaban yang belum selesai",
+    reasoning: "",
+    toolCalls: [],
+    finishReason: "length",
+    step: 1,
+    userPrompt: "jelaskan panjang",
+  });
+  assert.equal(truncated.premature, true);
+  assert.equal(truncated.reason, "truncated_length");
+
+  // No false positive: legitimate short Latin reply
+  assert.equal(
+    detectPrematureStop({
+      content: "Oke, selesai.",
+      reasoning: "Done",
+      toolCalls: [],
+      finishReason: "stop",
+      step: 5,
+      userPrompt: "ok gass",
+    }).premature,
+    false
+  );
+
+  // No false positive: user explicitly requested Korean translation
+  assert.equal(
+    detectPrematureStop({
+      content: "방금",
+      reasoning: "Translating to Korean",
+      toolCalls: [],
+      finishReason: "stop",
+      step: 1,
+      userPrompt: "terjemahkan kata barusan ke bahasa Korea",
+    }).premature,
+    false
+  );
+
+  // No false positive: user wrote in Korean
+  assert.equal(
+    detectPrematureStop({
+      content: "방금",
+      reasoning: "",
+      toolCalls: [],
+      finishReason: "stop",
+      step: 2,
+      userPrompt: "방금 뭐했어?",
+    }).premature,
+    false
+  );
+
+  // No false positive: tool_calls present
+  assert.equal(
+    detectPrematureStop({
+      content: "",
+      reasoning: "Calling tool",
+      toolCalls: [{ id: "call_1", function: { name: "read_file", arguments: "{}" } }],
+      finishReason: "tool_calls",
+      step: 2,
+      userPrompt: "cek file",
+    }).premature,
+    false
+  );
+});
+
+test("runAgentTurn auto-recovers from mid-turn foreign token slip without polluting messages", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-slip-recover-"));
+  writeFileTool(ws, { path: "note.txt", content: "alpha\n" });
+
+  let reqCount = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      reqCount++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (reqCount === 1) {
+        // Step 1: read_file
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [{ index: 0, id: "call_read", type: "function", function: { name: "read_file", arguments: '{"path":"note.txt"}' } }],
+                },
+              },
+            ],
+          })}\n\n`
+        );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      if (reqCount === 2) {
+        // Step 2: simulates Gemini thinking + Korean token-slip "방금" early stop
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "Editing note.txt next" } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "방금" }, finish_reason: "stop" }] })}\n\n`);
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      if (reqCount === 3) {
+        // Auto-recovered step: executes edit_file
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_edit",
+                      type: "function",
+                      function: { name: "edit_file", arguments: '{"path":"note.txt","target":"alpha","replacement":"beta"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`
+        );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      // Final summary
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Selesai ubah alpha menjadi beta." }, finish_reason: "stop" }] })}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const messages = [{ role: "user", content: "gass ubah alpha jadi beta di note.txt" }];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 8,
+        stream: true,
+        prematureRetryDelayMs: 5,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.equal(reqCount, 4);
+    assert.equal(readFileSync(join(ws, "note.txt"), "utf8"), "beta\n");
+    assert.match(res.finalText, /beta/);
+    const recoveryEvents = events.filter((e) => e.type === "premature_retry");
+    assert.equal(recoveryEvents.length, 1);
+    assert.equal(recoveryEvents[0].reason, "foreign_token_slip");
+    // Ensure garbled "방금" was NOT saved into conversation history
+    assert.equal(messages.some((m) => m.content === "방금"), false);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("runAgentTurn bounds premature-stop retries strictly and never loops infinitely", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-slip-bound-"));
+  let reqCount = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      reqCount++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "Thinking..." } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "방금" }, finish_reason: "stop" }] })}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [{ role: "user", content: "ok gass" }],
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-neon-thinking",
+        autoApprove: true,
+        maxSteps: 10,
+        maxPrematureRetries: 2,
+        prematureRetryDelayMs: 5,
+        stream: true,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.equal(reqCount, 3); // initial + 2 retries max
+    assert.equal(events.filter((e) => e.type === "premature_retry").length, 2);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 

@@ -263,34 +263,34 @@ export function getConfirmOptions(pendingConfirm) {
 
 export const SLASH_COMMANDS = [
   { cmd: "/model", desc: "Ganti model aktif / buka Model Picker (Ctrl+P)", args: "<id|alias>" },
-  { cmd: "/theme", desc: "Ganti tema warna TUI (Obsidian, OpenCode, GitHub, Tokyo, dll.)", args: "<nama>" },
-  { cmd: "/icons", desc: "Toggle / ganti mode ikon TUI (unicode / nerd)", args: "<unicode|nerd>" },
-  { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
-  { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/sessions", desc: "Lanjutkan atau hapus sesi percakapan tersimpan", args: "[delete <id>|clear]" },
-  { cmd: "/plan", desc: "Toggle mode PLAN (read-only: susun rencana tanpa edit file)", args: "" },
-  { cmd: "/init", desc: "Buat AGENTS.md otomatis dari struktur proyek", args: "[--force]" },
-  { cmd: "/undo", desc: "Batalkan edit file terakhir oleh agent", args: "" },
-  { cmd: "/rewind", desc: "Batalkan seluruh perubahan file pada giliran terakhir", args: "" },
-  { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
-  { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
-  { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },
-  { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
-  { cmd: "/verbose", desc: "Toggle mode detail (latency, args & output tool)", args: "" },
-  { cmd: "/sidebar", desc: "Tampilkan/sembunyikan sidebar kanan (Ctrl+B)", args: "" },
-  { cmd: "/mouse", desc: "Toggle scroll mouse & drag slider vs select/paste normal", args: "" },
-  { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
-  { cmd: "/attach", desc: "Lampirkan foto/gambar (bisa dari folder luar workspace)", args: "<path|clear>" },
-  { cmd: "/thinking", desc: "Toggle tampilan reasoning/thinking model", args: "" },
-  { cmd: "/diff", desc: "Lihat git diff workspace di TUI (bisa klik dropdown)", args: "[staged|file]" },
-  { cmd: "/commit", desc: "Stage & commit perubahan (auto-generate pesan bila kosong)", args: "[pesan]" },
-  { cmd: "/find", desc: "Cari teks di timeline & lompat ke hasil (Ctrl+F)", args: "<teks>" },
-  { cmd: "/tokens", desc: "Lihat detail pemakaian token & estimasi biaya IDR sesi", args: "" },
-  { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload)", args: "[reload]" },
-  { cmd: "/clear", desc: "Bersihkan layar chat (konteks percakapan tetap aktif)", args: "" },
   { cmd: "/new", desc: "Mulai sesi baru & reset konteks percakapan", args: "" },
+  { cmd: "/plan", desc: "Toggle mode PLAN (read-only: susun rencana tanpa edit file)", args: "" },
+  { cmd: "/undo", desc: "Batalkan edit file terakhir oleh agent", args: "" },
+  { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
+  { cmd: "/diff", desc: "Lihat git diff workspace di TUI (bisa klik dropdown)", args: "[staged|file]" },
+  { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
   { cmd: "/update", desc: "Cek & langsung install versi terbaru Agentik Code", args: "" },
   { cmd: "/help", desc: "Tampilkan panduan shortcut & perintah", args: "" },
+  { cmd: "/commit", desc: "Stage & commit perubahan (auto-generate pesan bila kosong)", args: "[pesan]" },
+  { cmd: "/rewind", desc: "Batalkan seluruh perubahan file pada giliran terakhir", args: "" },
+  { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
+  { cmd: "/attach", desc: "Lampirkan foto/gambar (bisa dari folder luar workspace)", args: "<path|clear>" },
+  { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
+  { cmd: "/find", desc: "Cari teks di timeline & lompat ke hasil (Ctrl+F)", args: "<teks>" },
+  { cmd: "/tokens", desc: "Lihat detail pemakaian token & estimasi biaya IDR sesi", args: "" },
+  { cmd: "/theme", desc: "Ganti tema warna TUI (Obsidian, OpenCode, GitHub, Tokyo, dll.)", args: "<nama>" },
+  { cmd: "/icons", desc: "Toggle / ganti mode ikon TUI (unicode / nerd)", args: "<unicode|nerd>" },
+  { cmd: "/thinking", desc: "Toggle tampilan reasoning/thinking model", args: "" },
+  { cmd: "/sidebar", desc: "Tampilkan/sembunyikan sidebar kanan (Ctrl+B)", args: "" },
+  { cmd: "/mouse", desc: "Toggle scroll mouse & drag slider vs select/paste normal", args: "" },
+  { cmd: "/verbose", desc: "Toggle mode detail (latency, args & output tool)", args: "" },
+  { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
+  { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },
+  { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload)", args: "[reload]" },
+  { cmd: "/init", desc: "Buat AGENTS.md otomatis dari struktur proyek", args: "[--force]" },
+  { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
+  { cmd: "/clear", desc: "Bersihkan layar chat (konteks percakapan tetap aktif)", args: "" },
   { cmd: "/exit", desc: "Keluar dari Agentik Code", args: "" },
 ];
 
@@ -418,10 +418,12 @@ export function getSlashSuggestions(input) {
   return SLASH_COMMANDS.filter((item) => item.cmd.startsWith(firstToken));
 }
 
+export const MAX_SLASH_SUGGESTIONS = 10;
+
 export function resolveSlashEnter(input, slashIdx = 0) {
   const suggestions = getSlashSuggestions(input);
   if (suggestions.length === 0) return input;
-  const shownCount = Math.min(suggestions.length, 6);
+  const shownCount = Math.min(suggestions.length, MAX_SLASH_SUGGESTIONS);
   const pick = suggestions[((slashIdx % shownCount) + shownCount) % shownCount];
   return pick ? pick.cmd : input;
 }

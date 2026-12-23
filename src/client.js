@@ -180,6 +180,7 @@ export async function createChatCompletion({
             tool_calls: message.tool_calls || [],
           },
           reasoning,
+          finishReason: data?.choices?.[0]?.finish_reason || null,
           usage: data?.usage || null,
         };
       }
@@ -283,6 +284,7 @@ export async function parseSseStream(body, callbacks = null) {
   let buffer = "";
   let content = "";
   let reasoning = "";
+  let finishReason = null;
   let usage = null;
   const toolMap = new Map();
   let thinkState = "init";
@@ -374,7 +376,9 @@ export async function parseSseStream(body, callbacks = null) {
       }
       if (parsed.usage) usage = parsed.usage;
 
-      const delta = parsed?.choices?.[0]?.delta;
+      const choice = parsed?.choices?.[0];
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      const delta = choice?.delta;
       if (!delta) continue;
 
       const reasoningChunk = extractReasoningField(delta);
@@ -463,6 +467,7 @@ export async function parseSseStream(body, callbacks = null) {
       tool_calls: toolCalls,
     },
     reasoning,
+    finishReason,
     usage,
   };
 }

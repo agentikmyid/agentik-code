@@ -37,6 +37,7 @@ import {
   getConfirmOptions,
   getFileSuggestions,
   getSlashSuggestions,
+  MAX_SLASH_SUGGESTIONS,
   resolveSlashEnter,
 } from "../constants.js";
 import { ConfirmBar } from "./ConfirmBar.js";
@@ -248,7 +249,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const confirmOptionCount = state.pendingConfirm ? getConfirmOptions(state.pendingConfirm).length : 0;
   const confirmHeight = state.pendingConfirm ? confirmOptionCount + 4 : 0;
   const isFocused = !state.modal && !state.pendingConfirm;
-  const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, 6) : [];
+  const slashItems = isFocused ? getSlashSuggestions(state.input).slice(0, MAX_SLASH_SUGGESTIONS) : [];
   const filePopup = isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] };
   const slashPopupCount = slashItems.length;
   const filePopupCount = filePopup.items.length;
@@ -1683,6 +1684,15 @@ export function AgentikTuiApp({
               case "retry":
                 st.statusText = `Koneksi/limit (${ev.reason}), coba ulang ${ev.attempt}/${ev.maxRetries}...`;
                 break;
+              case "premature_retry":
+                if (ev.reason !== "truncated_length" && currentAssistant) {
+                  const idx = st.timeline.lastIndexOf(currentAssistant);
+                  if (idx !== -1) st.timeline.splice(idx, 1);
+                  currentAssistant = null;
+                }
+                st.statusText = `Respons terhenti dini (${ev.label}), lanjut otomatis ${ev.attempt}/${ev.maxRetries}...`;
+                pushSystem(`↻ Respons terhenti dini (${ev.label}), lanjut otomatis (${ev.attempt}/${ev.maxRetries})...`, "info");
+                break;
               case "reasoning_delta":
                 isHighFreqDelta = true;
                 if (currentAssistant) {
@@ -2609,7 +2619,7 @@ export function AgentikTuiApp({
     // Slash suggestions navigation
     const suggestions = getSlashSuggestions(st.input);
     if (suggestions.length > 0) {
-      const shownCount = Math.min(suggestions.length, 6);
+      const shownCount = Math.min(suggestions.length, MAX_SLASH_SUGGESTIONS);
       if (key.tab) {
         const pick = suggestions[st.slashIdx % shownCount];
         st.input = pick.args ? `${pick.cmd} ` : pick.cmd;

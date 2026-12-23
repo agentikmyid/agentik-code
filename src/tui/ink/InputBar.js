@@ -5,6 +5,7 @@ import {
   getFileSuggestions,
   getSlashSuggestions,
   getThinkingAnimation,
+  MAX_SLASH_SUGGESTIONS,
 } from "../constants.js";
 
 const h = React.createElement;
@@ -54,7 +55,7 @@ function renderInputWithCursor(input, cursor, palette, isFocused) {
 
 export function InputBar({ state, palette, slashItems: precomputedSlash, filePopup: precomputedFile }) {
   const isFocused = !state.modal && !state.pendingConfirm;
-  const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, 6) : []);
+  const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, MAX_SLASH_SUGGESTIONS) : []);
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
   const anim = getThinkingAnimation(state.spinnerFrame || 0);
   const spinner = anim.spinner;
