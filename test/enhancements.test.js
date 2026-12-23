@@ -7,7 +7,7 @@ import test from "node:test";
 import { buildSystemPrompt, isToolPreApproved, runAgentTurn, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, parseRetryAfterMs } from "../src/client.js";
 import { isProjectHooksTrusted, runPostEditHooks, trustProjectHooks } from "../src/hooks.js";
-import { initAgentsMd } from "../src/init.js";
+import { buildInitPrompt, initAgentsMd, parseInitArgs } from "../src/init.js";
 import { renderTuiFrame } from "../src/tui/app.js";
 import { stripAnsi } from "../src/tui/text.js";
 import {
@@ -550,4 +550,40 @@ test("TUI ConfirmBar renders dangerous warning & granular scope buttons, and Hea
   const safeAllowRow = safeLines.findIndex((l) => l.includes("[Y] IZINKAN"));
   const safeDenyRow = safeLines.findIndex((l) => l.includes("[N] TOLAK"));
   assert.ok(safeAllowRow >= 0 && safeDenyRow === safeAllowRow + 1, "SAFE options should stack vertically row by row");
+});
+
+test("parseInitArgs and buildInitPrompt build OpenCode-style agentic codebase analysis prompts", () => {
+  assert.deepEqual(parseInitArgs(""), { force: false, extraInstructions: "" });
+  assert.deepEqual(parseInitArgs("--force"), { force: true, extraInstructions: "" });
+  assert.deepEqual(parseInitArgs("-f fokus backend python"), { force: true, extraInstructions: "fokus backend python" });
+  assert.deepEqual(parseInitArgs("fokus testing & arsitektur"), { force: false, extraInstructions: "fokus testing & arsitektur" });
+
+  const ws = mkdtempSync(join(tmpdir(), "acode-init-prompt-"));
+  try {
+    writeFileTool(ws, { path: "package.json", content: JSON.stringify({ name: "sample-api", scripts: { test: "node --test" } }) });
+    writeFileTool(ws, { path: ".cursorrules", content: "Always use strict TypeScript.\n" });
+    writeFileTool(ws, { path: ".github/copilot-instructions.md", content: "Keep modules small.\n" });
+
+    // 1. Fresh repo without AGENTS.md: instructs full codebase analysis + merging existing rules
+    const freshPrompt = buildInitPrompt(ws);
+    assert.match(freshPrompt, /AGENTS\.md/);
+    assert.match(freshPrompt, /list_dir|read_file|search_files/);
+    assert.match(freshPrompt, /\.cursorrules/);
+    assert.match(freshPrompt, /\.github\/copilot-instructions\.md/);
+    assert.match(freshPrompt, /single test|1 file\/kasus test/i);
+    assert.match(freshPrompt, /write_file/);
+
+    // 2. Repo with existing AGENTS.md (no --force): instructs reading & improving rather than blind overwrite
+    writeFileTool(ws, { path: "AGENTS.md", content: "# Existing rules\nDo not drop prod DB.\n" });
+    const updatePrompt = buildInitPrompt(ws, { force: false, extraInstructions: "fokus keamanan & deploy" });
+    assert.match(updatePrompt, /sudah ada/i);
+    assert.match(updatePrompt, /perbarui|sempurnakan|pertahankan/i);
+    assert.match(updatePrompt, /fokus keamanan & deploy/);
+
+    // 3. Repo with existing AGENTS.md (--force): instructs fresh rebuild
+    const forcePrompt = buildInitPrompt(ws, { force: true });
+    assert.match(forcePrompt, /--force|bangun ulang|tulis ulang/i);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

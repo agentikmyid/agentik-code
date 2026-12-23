@@ -288,7 +288,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
   { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },
   { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload)", args: "[reload]" },
-  { cmd: "/init", desc: "Buat AGENTS.md otomatis dari struktur proyek", args: "[--force]" },
+  { cmd: "/init", desc: "Analisis repo dengan AI & buat/perbarui AGENTS.md", args: "[--force|catatan]" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/clear", desc: "Bersihkan layar chat (konteks percakapan tetap aktif)", args: "" },
   { cmd: "/exit", desc: "Keluar dari Agentik Code", args: "" },

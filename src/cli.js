@@ -2,7 +2,7 @@ import { execSync, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
-import { initAgentsMd } from "./init.js";
+import { buildInitPrompt, parseInitArgs } from "./init.js";
 import { createMcpManager, formatMcpStatusSummary } from "./mcp.js";
 import {
   DEFAULT_MODEL,
@@ -701,9 +701,12 @@ export async function runCli(
 
       if (!input) continue;
 
+      let effectiveInput = input;
+      let isInitTurn = false;
       if (input.startsWith("/")) {
         const [cmd, ...rest] = input.split(/\s+/);
         const arg = rest.join(" ").trim();
+        let runAsPrompt = false;
         switch (cmd.toLowerCase()) {
           case "/exit":
           case "/quit":
@@ -711,7 +714,7 @@ export async function runCli(
             return 0;
           case "/help":
             io.log(
-              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /plan, /init [--force], /cd <path>, /workspace <path>, /undo, /rewind, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /new, /exit"
+              "Slash commands: /model <id|alias>, /models, /sessions [delete <id>|clear], /attach <path|clear>, /plan, /init [--force|catatan], /cd <path>, /workspace <path>, /undo, /rewind, /compact, /verbose, /auto, /thinking, /tokens, /diff, /clear, /new, /exit"
             );
             continue;
           case "/plan":
@@ -723,13 +726,15 @@ export async function runCli(
             );
             continue;
           case "/init": {
-            const force = /--force|-f/i.test(arg);
-            const res = initAgentsMd(workspaceRoot, { force });
-            if (res.created && messages.length > 0 && messages[0].role === "system") {
-              messages[0].content = buildSystemPrompt(workspaceRoot);
+            if (config.planMode) {
+              io.log(style.yellow("Mode PLAN aktif (read-only). Matikan /plan terlebih dahulu agar /init dapat menulis AGENTS.md."));
+              continue;
             }
-            io.log(res.created ? style.green(res.message) : style.yellow(res.message));
-            continue;
+            const { force, extraInstructions } = parseInitArgs(arg);
+            effectiveInput = buildInitPrompt(workspaceRoot, { force, extraInstructions });
+            isInitTurn = true;
+            runAsPrompt = true;
+            break;
           }
           case "/attach": {
             if (!arg) {
@@ -951,11 +956,12 @@ export async function runCli(
             io.log(style.yellow(`Slash command tidak dikenal: ${cmd}. Ketik /help.`));
             continue;
         }
+        if (!runAsPrompt) continue;
       }
 
       const queuedImages = pendingAttachments;
       pendingAttachments = [];
-      const expanded = expandFileMentions(input, workspaceRoot, queuedImages);
+      const expanded = expandFileMentions(effectiveInput, workspaceRoot, queuedImages);
       if (expanded.warnings?.length > 0) {
         for (const w of expanded.warnings) io.log(style.yellow(`  ⚠ ${w}`));
       }
@@ -980,6 +986,9 @@ export async function runCli(
         io.error(style.red(`\nError: ${err.message}\n`));
       } finally {
         activeController = null;
+        if (isInitTurn && messages.length > 0 && messages[0].role === "system") {
+          messages[0].content = buildSystemPrompt(workspaceRoot);
+        }
       }
     }
   } finally {

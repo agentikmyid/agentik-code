@@ -5,7 +5,7 @@ import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
 import { buildSystemPrompt, hasProjectInstructions, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
 import { fetchAvailableModels } from "../../client.js";
 import { resolveModelAlias, saveConfig, VERIFIED_MODELS, VERSION } from "../../config.js";
-import { initAgentsMd } from "../../init.js";
+import { buildInitPrompt, parseInitArgs } from "../../init.js";
 import { createMcpManager, formatMcpStatusSummary } from "../../mcp.js";
 import {
   appendPromptHistory,
@@ -1211,18 +1211,12 @@ export function AgentikTuiApp({
           bump();
           return;
         case "/init": {
-          const force = /--force|-f/i.test(arg);
-          const res = initAgentsMd(workspaceRootRef.current, { force });
-          if (res.created) {
-            st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
-            st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
-            st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
-            if (messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
-              messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current);
-            }
+          if (config.planMode) {
+            pushSystem("Mode PLAN aktif (read-only). Matikan /plan terlebih dahulu agar /init dapat menulis AGENTS.md.", "warn");
+            return;
           }
-          pushSystem(res.message, res.created ? "success" : "warn");
-          return;
+          const { force, extraInstructions } = parseInitArgs(arg);
+          return buildInitPrompt(workspaceRootRef.current, { force, extraInstructions });
         }
         case "/attach": {
           if (!arg) {
@@ -1609,6 +1603,7 @@ export function AgentikTuiApp({
       st.fileIdx = 0;
 
       let effectivePrompt = trimmed;
+      const isInitCmd = /^\/init(?:\s|$)/i.test(trimmed);
       if (trimmed.startsWith("/")) {
         const delegatedPrompt = handleSlashCommand(trimmed);
         if (!delegatedPrompt) return;
@@ -1887,6 +1882,9 @@ export function AgentikTuiApp({
         st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
         st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
         st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
+        if (isInitCmd && messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
+          messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current);
+        }
         st.undoCount = undoManagerRef.current.count();
         try {
           saveSession({
