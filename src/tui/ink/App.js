@@ -798,8 +798,15 @@ export function AgentikTuiApp({
   const openTrajectoryModal = useCallback(() => {
     const st = stateRef.current;
     const items = buildTrajectoryItems(st.timeline);
+    let lastTurnIdx = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]?.kind === "turn") {
+        lastTurnIdx = i;
+        break;
+      }
+    }
     st.modal = "trajectory";
-    st.modalIdx = Math.max(items.length - 1, 0);
+    st.modalIdx = lastTurnIdx >= 0 ? lastTurnIdx : Math.max(items.length - 1, 0);
     st.trajectoryPeek = false;
     st.trajectoryExpanded = [];
     st.trajectoryScroll = null;
@@ -2075,13 +2082,23 @@ export function AgentikTuiApp({
         const clicked = view.visibleRows[relRow];
         if (!clicked || typeof clicked.stepIdx !== "number") return;
         st.modalIdx = clicked.stepIdx;
-        if (clicked.kind === "step" || clicked.kind === "detail_header") {
+        if (clicked.kind === "turn" || clicked.kind === "step" || clicked.kind === "detail_header") {
           const baseExpanded = st.trajectoryPeek
-            ? toggleTrajectoryStep(st.trajectoryExpanded, view.selIdx, { mode: "expand", itemCount: view.items.length })
+            ? toggleTrajectoryStep(st.trajectoryExpanded, view.selIdx, {
+                mode: "expand",
+                itemCount: view.items.length,
+                parentTurnIdx: view.parentTurnByStep?.get(view.selIdx) ?? null,
+              })
             : st.trajectoryExpanded;
+          const isTurnRow = clicked.kind === "turn";
+          const mode = isTurnRow
+            ? (clicked.isExpanded ? "collapse" : "expand")
+            : "toggle";
           st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, clicked.stepIdx, {
-            mode: "toggle",
+            mode,
             itemCount: view.items.length,
+            childStepIdxs: isTurnRow ? (view.childrenByTurn?.get(clicked.stepIdx) || null) : null,
+            parentTurnIdx: view.parentTurnByStep?.get(clicked.stepIdx) ?? null,
           });
           st.trajectoryPeek = false;
           st.trajectoryScroll = view.start;
@@ -2488,25 +2505,55 @@ export function AgentikTuiApp({
     }
 
     if (st.modal === "trajectory") {
-      const items = buildTrajectoryItems(st.timeline);
-      const selIdx = items.length > 0 ? ((st.modalIdx % items.length) + items.length) % items.length : 0;
+      const view = buildTrajectoryView(st);
+      const { items, selIdx, selectableStepIdxs, expandedSet, expandedTurns, childrenByTurn, parentTurnByStep } = view;
       if (key.escape || (key.ctrl && input === "t")) {
         st.modal = null;
         st.trajectoryPeek = false;
         st.trajectoryExpanded = [];
         st.trajectoryScroll = null;
-      } else if (key.upArrow && items.length > 0) {
-        st.modalIdx = (selIdx - 1 + items.length) % items.length;
+      } else if (key.upArrow && selectableStepIdxs.length > 0) {
+        const pos = selectableStepIdxs.indexOf(selIdx);
+        const nextPos = pos >= 0 ? (pos - 1 + selectableStepIdxs.length) % selectableStepIdxs.length : selectableStepIdxs.length - 1;
+        st.modalIdx = selectableStepIdxs[nextPos];
         st.trajectoryScroll = null;
-      } else if (key.downArrow && items.length > 0) {
-        st.modalIdx = (selIdx + 1) % items.length;
+      } else if (key.downArrow && selectableStepIdxs.length > 0) {
+        const pos = selectableStepIdxs.indexOf(selIdx);
+        const nextPos = pos >= 0 ? (pos + 1) % selectableStepIdxs.length : 0;
+        st.modalIdx = selectableStepIdxs[nextPos];
         st.trajectoryScroll = null;
       } else if ((input === " " || key.rightArrow || key.leftArrow) && items.length > 0) {
-        const mode = key.rightArrow ? "expand" : key.leftArrow ? "collapse" : "toggle";
+        const isTurnRow = childrenByTurn.has(selIdx);
+        const parentTurnIdx = parentTurnByStep.get(selIdx) ?? null;
         const baseExpanded = st.trajectoryPeek
-          ? toggleTrajectoryStep(st.trajectoryExpanded, selIdx, { mode: "expand", itemCount: items.length })
+          ? toggleTrajectoryStep(st.trajectoryExpanded, selIdx, {
+              mode: "expand",
+              itemCount: items.length,
+              parentTurnIdx,
+            })
           : st.trajectoryExpanded;
-        st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, selIdx, { mode, itemCount: items.length });
+        if (key.leftArrow && !isTurnRow && !expandedSet.has(selIdx) && parentTurnIdx !== null) {
+          st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, parentTurnIdx, {
+            mode: "collapse",
+            itemCount: items.length,
+            childStepIdxs: childrenByTurn.get(parentTurnIdx) || null,
+          });
+          st.modalIdx = parentTurnIdx;
+        } else {
+          const mode = key.rightArrow
+            ? "expand"
+            : key.leftArrow
+              ? "collapse"
+              : isTurnRow
+                ? (expandedTurns.has(selIdx) ? "collapse" : "expand")
+                : "toggle";
+          st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, selIdx, {
+            mode,
+            itemCount: items.length,
+            childStepIdxs: isTurnRow ? (childrenByTurn.get(selIdx) || null) : null,
+            parentTurnIdx,
+          });
+        }
         st.trajectoryPeek = false;
         st.trajectoryScroll = null;
       } else if (key.return && items.length > 0) {

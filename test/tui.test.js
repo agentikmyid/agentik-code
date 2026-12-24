@@ -421,7 +421,7 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
       34
     ).frame
   );
-  assert.match(modalPlain, /TRAJECTORY INSPECTOR · 4 LANGKAH/);
+  assert.match(modalPlain, /TRAJECTORY INSPECTOR · 1 TURN · 4 LANGKAH/);
   assert.match(modalPlain, /read_file\(src\/tui\/render\.js\)/);
   assert.match(modalPlain, /■ DETAIL:/);
   assert.match(modalPlain, /args: \{"path":"src\/tui\/render\.js"\}/);
@@ -2207,10 +2207,12 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
       preview: "export function login() { return true; }",
     },
     { kind: "assistant", text: "Sudah diperbaiki di src/auth.js.", reasoning: "Analisa alur auth" },
+    { kind: "user", text: "lanjut tambah test" },
+    { kind: "assistant", text: "Test sudah ditambahkan." },
   ];
 
-  // 2. Multi-step inline expansion & exact row coordinate alignment (listTopRow = 9 => line index 8)
-  const state = {
+  // 2. Per-turn grouping: collapsed turns show only Turn rows; expanding a turn reveals its steps
+  const collapsedState = {
     workspaceName: "agentik-code",
     gitBranch: "main",
     workspaceFiles: ["AGENTS.md"],
@@ -2225,26 +2227,42 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
     busy: false,
     modal: "trajectory",
     modalIdx: 0,
-    trajectoryExpanded: [0, 1],
+    trajectoryExpanded: [],
     trajectoryScroll: 0,
     slashIdx: 0,
     pendingConfirm: null,
     toast: "",
   };
+  const collapsedView = buildTrajectoryView(collapsedState, { maxRows: 16, maxWidth: 94 });
+  assert.equal(collapsedView.turnCount, 2);
+  assert.deepEqual(collapsedView.selectableStepIdxs, [0, 4]);
+  assert.equal(collapsedView.rows.length, 2);
+  const collapsedRendered = stripAnsi(renderTuiFrame(collapsedState, 100, 30).frame);
+  assert.match(collapsedRendered, /TRAJECTORY INSPECTOR · 2 TURN · 6 LANGKAH/);
+  assert.match(collapsedRendered, /▸ ■ Turn 1: cek bug login \(3 langkah\)/);
+  assert.match(collapsedRendered, /▸ ■ Turn 2: lanjut tambah test \(1 langkah\)/);
+  assert.doesNotMatch(collapsedRendered, /read_file\(src\/auth\.js\)/);
+
+  // 2b. Multi-step inline expansion inside Turn 1 & exact row coordinate alignment (listTopRow = 9 => line index 8)
+  const state = {
+    ...collapsedState,
+    trajectoryExpanded: [0, 1],
+  };
 
   const view = buildTrajectoryView(state, { maxRows: 16, maxWidth: 94 });
   assert.equal(view.listTopRow, 9);
   assert.equal(view.expandedSet.size, 2);
+  assert.deepEqual(view.selectableStepIdxs, [0, 1, 2, 3, 4]);
 
   const rendered = stripAnsi(renderTuiFrame(state, 100, 30).frame);
   const lines = rendered.split("\n");
-  assert.match(lines[view.listTopRow - 1], /▾ ■ Turn 1: cek bug login/);
+  assert.match(lines[view.listTopRow - 1], /▾ ■ Turn 1: cek bug login \(3 langkah\)/);
   assert.match(rendered, /baris kedua prompt/);
   assert.match(rendered, /▾ ✓ read_file\(src\/auth\.js\) \(24 ms\)/);
   assert.match(rendered, /export function login\(\) \{ return true; \}/);
   assert.match(rendered, /2 terbuka/);
 
-  // 3. Interactive mouse click on trajectory step toggles dropdown open and closed
+  // 3. Interactive mouse click on Turn 1 expands its steps, clicking Turn 1 again collapses them
   const mouseEmitter = new EventEmitter();
   const instance = renderInk(
     React.createElement(AgentikTuiApp, {
@@ -2261,21 +2279,33 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
     instance.stdin.write("\x14");
     await new Promise((r) => setTimeout(r, 80));
     let plain = stripAnsi(instance.lastFrame() || "");
-    assert.match(plain, /TRAJECTORY INSPECTOR · 4 LANGKAH/);
+    assert.match(plain, /TRAJECTORY INSPECTOR · 2 TURN · 6 LANGKAH/);
+    assert.match(plain, /▸ ■ Turn 1: cek bug login \(3 langkah\)/);
+    assert.match(plain, /▸ ■ Turn 2: lanjut tambah test \(1 langkah\)/);
+    assert.doesNotMatch(plain, /read_file\(src\/auth\.js\)/);
     assert.doesNotMatch(plain, /baris kedua prompt/);
 
-    // Click row 9 (step 0: Turn 1) to expand dropdown
+    // Click row 9 (Turn 1) to expand Turn 1 dropdown and reveal its child steps
     mouseEmitter.emit("pointer", { action: "down", x: 10, y: 9 });
     await new Promise((r) => setTimeout(r, 60));
     plain = stripAnsi(instance.lastFrame() || "");
-    assert.match(plain, /▾ ■ Turn 1: cek bug login/);
+    assert.match(plain, /▾ ■ Turn 1: cek bug login \(3 langkah\)/);
     assert.match(plain, /baris kedua prompt/);
+    assert.match(plain, /▸ ✓ read_file\(src\/auth\.js\) \(24 ms\)/);
 
-    // Click row 9 again to collapse dropdown
+    // Click row 11 (child step: read_file) to expand step detail inline
+    mouseEmitter.emit("pointer", { action: "down", x: 10, y: 11 });
+    await new Promise((r) => setTimeout(r, 60));
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /▾ ✓ read_file\(src\/auth\.js\) \(24 ms\)/);
+    assert.match(plain, /export function login\(\) \{ return true; \}/);
+
+    // Click row 9 (Turn 1) again to collapse Turn 1 and its expanded child steps
     mouseEmitter.emit("pointer", { action: "down", x: 10, y: 9 });
     await new Promise((r) => setTimeout(r, 60));
     plain = stripAnsi(instance.lastFrame() || "");
-    assert.match(plain, /▸ ■ Turn 1: cek bug login/);
+    assert.match(plain, /▸ ■ Turn 1: cek bug login \(3 langkah\)/);
+    assert.doesNotMatch(plain, /read_file\(src\/auth\.js\)/);
     assert.doesNotMatch(plain, /baris kedua prompt/);
   } finally {
     instance.unmount();

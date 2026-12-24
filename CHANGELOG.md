@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.19] - 2026-12-25
+
+### Changed
+- Grouped Trajectory Inspector (`Ctrl+T` / `/trajectory`) into collapsible per-turn trees (Turn → Step → Detail), defaulting to collapsed turns focused on the latest turn, with step counts per turn, keyboard navigation over visible rows, and mouse click/toggle support.
+
 ## [2.2.18] - 2026-12-24
 
 ### Added

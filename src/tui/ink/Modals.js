@@ -39,7 +39,11 @@ function normalizeExpandedSet(state, selIdx, itemCount) {
   return set;
 }
 
-export function toggleTrajectoryStep(expanded, stepIdx, { mode = "toggle", itemCount = Infinity } = {}) {
+export function toggleTrajectoryStep(
+  expanded,
+  stepIdx,
+  { mode = "toggle", itemCount = Infinity, childStepIdxs = null, parentTurnIdx = null } = {}
+) {
   const next = new Set();
   if (expanded instanceof Set || Array.isArray(expanded)) {
     for (const idx of expanded) {
@@ -49,75 +53,225 @@ export function toggleTrajectoryStep(expanded, stepIdx, { mode = "toggle", itemC
   if (!Number.isInteger(stepIdx) || stepIdx < 0 || stepIdx >= itemCount) {
     return [...next].sort((a, b) => a - b);
   }
-  if (mode === "expand") {
+  const shouldExpand = mode === "expand" ? true : mode === "collapse" ? false : !next.has(stepIdx);
+  if (shouldExpand) {
     next.add(stepIdx);
-  } else if (mode === "collapse") {
-    next.delete(stepIdx);
+    if (Number.isInteger(parentTurnIdx) && parentTurnIdx >= 0 && parentTurnIdx < itemCount) {
+      next.add(parentTurnIdx);
+    }
   } else {
-    if (next.has(stepIdx)) next.delete(stepIdx);
-    else next.add(stepIdx);
+    next.delete(stepIdx);
+    if (Array.isArray(childStepIdxs)) {
+      for (const childIdx of childStepIdxs) {
+        next.delete(childIdx);
+      }
+    }
   }
   return [...next].sort((a, b) => a - b);
+}
+
+function groupTrajectoryTurns(items) {
+  const groups = [];
+  let currentGroup = null;
+  for (let stepIdx = 0; stepIdx < items.length; stepIdx++) {
+    const item = items[stepIdx];
+    if (item.kind === "turn") {
+      currentGroup = {
+        turnStepIdx: stepIdx,
+        turn: item.turn,
+        item,
+        children: [],
+      };
+      groups.push(currentGroup);
+    } else if (currentGroup && item.turn === currentGroup.turn) {
+      currentGroup.children.push({ stepIdx, item });
+    } else {
+      groups.push({
+        turnStepIdx: null,
+        turn: item.turn || 0,
+        item: null,
+        children: [{ stepIdx, item }],
+      });
+    }
+  }
+  return groups;
 }
 
 export function buildTrajectoryView(state, { maxRows = 14, maxWidth = 86 } = {}) {
   const items = buildTrajectoryItems(state?.timeline);
   const selIdx = items.length > 0 ? ((Number(state?.modalIdx || 0) % items.length) + items.length) % items.length : 0;
   const expandedSet = normalizeExpandedSet(state, selIdx, items.length);
-  const safeWidth = Math.max(30, Number(maxWidth) || 86);
-  const labelMax = Math.max(20, safeWidth - 18);
-  const detailMax = Math.max(20, safeWidth - 9);
+  const groups = groupTrajectoryTurns(items);
+  const parentTurnByStep = new Map();
+  const childrenByTurn = new Map();
+  let turnCount = 0;
 
+  for (const group of groups) {
+    if (group.turnStepIdx !== null) {
+      turnCount++;
+      const childIdxs = group.children.map((c) => c.stepIdx);
+      childrenByTurn.set(group.turnStepIdx, childIdxs);
+      for (const c of group.children) {
+        parentTurnByStep.set(c.stepIdx, group.turnStepIdx);
+      }
+    }
+  }
+
+  // Ensure parent turn is expanded whenever one of its children is expanded or selected.
+  const expandedTurns = new Set();
+  for (const group of groups) {
+    if (group.turnStepIdx === null) continue;
+    const hasExpandedChild = group.children.some((c) => expandedSet.has(c.stepIdx) || c.stepIdx === selIdx);
+    if (expandedSet.has(group.turnStepIdx) || hasExpandedChild) {
+      expandedTurns.add(group.turnStepIdx);
+    }
+  }
+
+  const safeWidth = Math.max(30, Number(maxWidth) || 86);
   const rows = [];
+  const selectableStepIdxs = [];
   let selRowIdx = 0;
   let selEndRowIdx = 0;
 
-  for (let stepIdx = 0; stepIdx < items.length; stepIdx++) {
-    const item = items[stepIdx];
-    const isSel = stepIdx === selIdx;
-    const isExpanded = expandedSet.has(stepIdx);
-    const dur = typeof item.durationMs === "number" ? ` (${item.durationMs} ms)` : "";
-    const chevron = isExpanded ? "▾" : "▸";
-    const rowIndex = rows.length;
-    if (isSel) {
-      selRowIdx = rowIndex;
-      selEndRowIdx = rowIndex;
-    }
+  const pushDetailRows = (stepIdx, item, isSel, indent) => {
+    const detailMax = Math.max(18, safeWidth - indent.length - 4);
+    const rawDetailLines = String(item.detail || "").split(/\r?\n/);
+    const shownDetail = rawDetailLines.slice(0, MAX_TRAJECTORY_DETAIL_LINES);
     rows.push({
-      kind: "step",
+      kind: "detail_header",
       stepIdx,
       isSel,
-      isExpanded,
-      text: `${isSel ? "› " : "  "}${chevron} ${item.icon} ${clip(item.label, labelMax)}${dur}`,
+      text: `${indent}│ ■ DETAIL: ${clip(item.label, Math.max(14, safeWidth - indent.length - 14))}`,
     });
-
-    if (isExpanded) {
-      const rawDetailLines = String(item.detail || "").split(/\r?\n/);
-      const shownDetail = rawDetailLines.slice(0, MAX_TRAJECTORY_DETAIL_LINES);
+    for (let j = 0; j < shownDetail.length; j++) {
       rows.push({
-        kind: "detail_header",
+        kind: "detail_line",
         stepIdx,
         isSel,
-        text: `     │ ■ DETAIL: ${clip(item.label, Math.max(16, safeWidth - 18))}`,
+        text: `${indent}│ ${clip(shownDetail[j], detailMax)}`,
       });
-      for (let j = 0; j < shownDetail.length; j++) {
-        rows.push({
-          kind: "detail_line",
-          stepIdx,
-          isSel,
-          text: `     │ ${clip(shownDetail[j], detailMax)}`,
-        });
-      }
-      if (rawDetailLines.length > MAX_TRAJECTORY_DETAIL_LINES) {
-        rows.push({
-          kind: "detail_more",
-          stepIdx,
-          isSel,
-          text: `     └ … (+${rawDetailLines.length - MAX_TRAJECTORY_DETAIL_LINES} baris lagi · Enter lompat ke timeline)`,
-        });
-      }
+    }
+    if (rawDetailLines.length > MAX_TRAJECTORY_DETAIL_LINES) {
+      rows.push({
+        kind: "detail_more",
+        stepIdx,
+        isSel,
+        text: `${indent}└ … (+${rawDetailLines.length - MAX_TRAJECTORY_DETAIL_LINES} baris lagi · Enter lompat ke timeline)`,
+      });
+    }
+  };
+
+  for (const group of groups) {
+    if (group.turnStepIdx !== null) {
+      const stepIdx = group.turnStepIdx;
+      const item = group.item;
+      const isSel = stepIdx === selIdx;
+      const isTurnExpanded = expandedTurns.has(stepIdx);
+      const chevron = isTurnExpanded ? "▾" : "▸";
+      const childCount = group.children.length;
+      const countSuffix = childCount > 0 ? ` (${childCount} langkah)` : "";
+      const labelMax = Math.max(18, safeWidth - 10 - countSuffix.length);
+      const rowIndex = rows.length;
       if (isSel) {
-        selEndRowIdx = rows.length - 1;
+        selRowIdx = rowIndex;
+        selEndRowIdx = rowIndex;
+      }
+      selectableStepIdxs.push(stepIdx);
+      rows.push({
+        kind: "turn",
+        stepIdx,
+        isSel,
+        isExpanded: isTurnExpanded,
+        childCount,
+        text: `${isSel ? "› " : "  "}${chevron} ${item.icon} ${clip(item.label, labelMax)}${countSuffix}`,
+      });
+
+      if (isTurnExpanded) {
+        const rawPromptLines = String(item.detail || "").split(/\r?\n/).filter((l, idx) => idx > 0 && l.trim());
+        if (childCount === 0) {
+          pushDetailRows(stepIdx, item, isSel, "     ");
+        } else if (rawPromptLines.length > 0) {
+          const shownPrompt = rawPromptLines.slice(0, 3);
+          for (const line of shownPrompt) {
+            rows.push({
+              kind: "detail_line",
+              stepIdx,
+              isSel,
+              text: `     │ ${clip(line, Math.max(18, safeWidth - 9))}`,
+            });
+          }
+          if (rawPromptLines.length > 3) {
+            rows.push({
+              kind: "detail_more",
+              stepIdx,
+              isSel,
+              text: `     └ … (+${rawPromptLines.length - 3} baris prompt lagi)`,
+            });
+          }
+        }
+        if (isSel && childCount === 0) {
+          selEndRowIdx = rows.length - 1;
+        }
+
+        for (const child of group.children) {
+          const cIdx = child.stepIdx;
+          const cItem = child.item;
+          const cIsSel = cIdx === selIdx;
+          const cIsExpanded = expandedSet.has(cIdx);
+          const cChevron = cIsExpanded ? "▾" : "▸";
+          const dur = typeof cItem.durationMs === "number" ? ` (${cItem.durationMs} ms)` : "";
+          const cLabelMax = Math.max(16, safeWidth - 14 - dur.length);
+          const cRowIndex = rows.length;
+          if (cIsSel) {
+            selRowIdx = cRowIndex;
+            selEndRowIdx = cRowIndex;
+          }
+          selectableStepIdxs.push(cIdx);
+          rows.push({
+            kind: "step",
+            stepIdx: cIdx,
+            parentTurnIdx: stepIdx,
+            isSel: cIsSel,
+            isExpanded: cIsExpanded,
+            text: `${cIsSel ? "›   " : "    "}${cChevron} ${cItem.icon} ${clip(cItem.label, cLabelMax)}${dur}`,
+          });
+          if (cIsExpanded) {
+            pushDetailRows(cIdx, cItem, cIsSel, "       ");
+            if (cIsSel) {
+              selEndRowIdx = rows.length - 1;
+            }
+          }
+        }
+      }
+    } else {
+      for (const child of group.children) {
+        const cIdx = child.stepIdx;
+        const cItem = child.item;
+        const cIsSel = cIdx === selIdx;
+        const cIsExpanded = expandedSet.has(cIdx);
+        const cChevron = cIsExpanded ? "▾" : "▸";
+        const dur = typeof cItem.durationMs === "number" ? ` (${cItem.durationMs} ms)` : "";
+        const cLabelMax = Math.max(18, safeWidth - 10 - dur.length);
+        const cRowIndex = rows.length;
+        if (cIsSel) {
+          selRowIdx = cRowIndex;
+          selEndRowIdx = cRowIndex;
+        }
+        selectableStepIdxs.push(cIdx);
+        rows.push({
+          kind: "step",
+          stepIdx: cIdx,
+          parentTurnIdx: null,
+          isSel: cIsSel,
+          isExpanded: cIsExpanded,
+          text: `${cIsSel ? "› " : "  "}${cChevron} ${cItem.icon} ${clip(cItem.label, cLabelMax)}${dur}`,
+        });
+        if (cIsExpanded) {
+          pushDetailRows(cIdx, cItem, cIsSel, "     ");
+          if (cIsSel) {
+            selEndRowIdx = rows.length - 1;
+          }
+        }
       }
     }
   }
@@ -136,8 +290,13 @@ export function buildTrajectoryView(state, { maxRows = 14, maxWidth = 86 } = {})
 
   return {
     items,
+    turnCount,
     selIdx,
     expandedSet,
+    expandedTurns,
+    selectableStepIdxs,
+    parentTurnByStep,
+    childrenByTurn,
     rows,
     visibleRows: rows.slice(start, start + viewportRows),
     start,
@@ -356,12 +515,13 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
     if (typeof onTrajectoryView === "function") {
       onTrajectoryView(view);
     }
-    const { items, expandedSet, rows, visibleRows, start } = view;
+    const { items, turnCount, expandedSet, rows, visibleRows, start } = view;
     const scrollHint =
       rows.length > visibleRows.length
         ? ` · baris ${start + 1}-${start + visibleRows.length}/${rows.length}`
         : "";
     const expandedHint = expandedSet.size > 0 ? ` · ${expandedSet.size} terbuka` : "";
+    const turnSummary = turnCount > 0 ? `${turnCount} TURN · ` : "";
 
     return h(
       Box,
@@ -378,12 +538,12 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
       h(
         Text,
         { color: palette.indigo, bold: true, wrap: "truncate-end" },
-        `■ TRAJECTORY INSPECTOR · ${items.length} LANGKAH${expandedHint}${scrollHint}`
+        `■ TRAJECTORY INSPECTOR · ${turnSummary}${items.length} LANGKAH${expandedHint}${scrollHint}`
       ),
       h(
         Text,
         { color: palette.subtle || palette.muted, wrap: "truncate-end" },
-        "Klik / Space / →← buka-tutup isi step · ↑/↓ / Scroll · Enter lompat · Esc tutup"
+        "Klik / Space / →← buka-tutup turn & step · ↑/↓ / Scroll · Enter lompat · Esc tutup"
       ),
       h(
         Box,
@@ -392,6 +552,19 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
           ? h(Text, { color: palette.subtle || palette.muted }, "Belum ada langkah pada sesi ini.")
           : visibleRows.map((row, relIdx) => {
               const key = `traj-${start + relIdx}-${row.kind}-${row.stepIdx}`;
+              if (row.kind === "turn") {
+                return h(
+                  Text,
+                  {
+                    key,
+                    color: row.isSel ? palette.goldBright : row.isExpanded ? palette.gold || palette.cyan : palette.text,
+                    bold: true,
+                    inverse: row.isSel,
+                    wrap: "truncate-end",
+                  },
+                  row.text
+                );
+              }
               if (row.kind === "step") {
                 return h(
                   Text,
