@@ -270,7 +270,6 @@ export const SLASH_COMMANDS = [
   { cmd: "/compact", desc: "Ringkas riwayat chat panjang (hemat token)", args: "" },
   { cmd: "/diff", desc: "Lihat git diff workspace di TUI (bisa klik dropdown)", args: "[staged|file]" },
   { cmd: "/workspace", desc: "Pindah folder workspace (Ctrl+O / picker)", args: "<path>" },
-  { cmd: "/update", desc: "Cek & langsung install versi terbaru Agentik Code", args: "" },
   { cmd: "/help", desc: "Tampilkan panduan shortcut & perintah", args: "" },
   { cmd: "/local", desc: "Pakai AI lokal (Ollama, LM Studio, llama.cpp, vLLM) tanpa API key", args: "[ollama|lmstudio|url|off]" },
   { cmd: "/commit", desc: "Stage & commit perubahan (auto-generate pesan bila kosong)", args: "[pesan]" },

@@ -851,6 +851,16 @@ export function recordRecentWorkspace(workspaceRoot, home = homedir(), maxItems 
 export function resolveWorkspaceTarget(currentRoot, rawInput, home = homedir()) {
   let target = String(rawInput || "").trim();
   if (!target) return null;
+  if (
+    (target.startsWith('"') && target.endsWith('"') && target.length >= 2) ||
+    (target.startsWith("'") && target.endsWith("'") && target.length >= 2)
+  ) {
+    target = target.slice(1, -1).trim();
+  } else if (target.endsWith('"') && !target.startsWith('"')) {
+    // Handle Windows cmd/PowerShell trailing backslash escaping closing quote: "D:\Folder\"
+    target = target.slice(0, -1).trim();
+  }
+  if (!target) return null;
   if (target === "~" || target.startsWith("~/") || target.startsWith("~\\")) {
     target = join(home, target.slice(1));
   }

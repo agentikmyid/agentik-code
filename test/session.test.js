@@ -156,7 +156,8 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
 
     // Slash autocomplete Enter resolves /m, /, /model cleanly
     assert.equal(resolveSlashEnter("/", 0), "/model");
-    assert.equal(resolveSlashEnter("/", 9), "/help");
+    assert.equal(resolveSlashEnter("/", 8), "/help");
+    assert.equal(resolveSlashEnter("/", 9), "/local");
     assert.equal(resolveSlashEnter("/m", 0), "/model");
     assert.equal(resolveSlashEnter("/models", 0), "/models");
     assert.equal(resolveSlashEnter("/c", 0), "/compact");
@@ -277,6 +278,25 @@ test("session persistence, prompt history, @file expansion, and /compact work cl
       assert.equal(cwdFlag.flags.cwd, ws2);
       assert.equal(resolveSlashEnter("/cd", 0), "/cd");
       assert.equal(resolveSlashEnter("/w", 0), "/workspace");
+
+      // Spaces and quotes in workspace paths (e.g. D:\TEKSINI AGENTIK)
+      const wsSpace = mkdtempSync(join(tmpdir(), "acode ws space "));
+      try {
+        assert.equal(resolveWorkspaceTarget(ws, wsSpace, fakeHome), wsSpace);
+        assert.equal(resolveWorkspaceTarget(ws, `"${wsSpace}"`, fakeHome), wsSpace);
+        assert.equal(resolveWorkspaceTarget(ws, `'${wsSpace}'`, fakeHome), wsSpace);
+        assert.equal(resolveWorkspaceTarget(ws, `${wsSpace}"`, fakeHome), wsSpace);
+
+        const unquotedSpace = parseCliArgs(["-C", "D:\\TEKSINI", "AGENTIK", "-m", "neon"]);
+        assert.equal(unquotedSpace.flags.cwd, "D:\\TEKSINI AGENTIK");
+        assert.equal(unquotedSpace.flags.model, "neon");
+        assert.equal(unquotedSpace.positionals.length, 0);
+
+        const inlineDir = parseCliArgs(["--dir=D:\\TEKSINI AGENTIK"]);
+        assert.equal(inlineDir.flags.cwd, "D:\\TEKSINI AGENTIK");
+      } finally {
+        rmSync(wsSpace, { recursive: true, force: true });
+      }
 
       const wsModal = stripAnsi(
         renderTuiFrame(

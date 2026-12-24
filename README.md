@@ -141,7 +141,6 @@ acode help                      # Bantuan lengkap semua opsi CLI
 | `/auto` | Toggle mode `SAFE` vs `AUTO-APPROVE` |
 | `/tokens` | Cek total pemakaian token sesi (`in`/`out`) |
 | `/diff` | Lihat ringkasan `git diff --stat` hasil edit agent |
-| `/update` | Cek versi terbaru `agentikcode` di npm |
 | `/clear` | Bersihkan layar chat (konteks percakapan tetap aktif) |
 | `/new` | Mulai sesi baru & reset konteks percakapan |
 | `/help` | Tampilkan panduan shortcut & perintah |

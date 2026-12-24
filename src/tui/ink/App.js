@@ -38,7 +38,7 @@ import {
   resolveWorkspaceTarget,
   saveSession,
 } from "../../session.js";
-import { checkForUpdates, formatUpdateNotice, installLatestUpdateAsync } from "../../update.js";
+import { checkForUpdates, DEFAULT_CHECK_INTERVAL_MS } from "../../update.js";
 import { copyToClipboard } from "../console.js";
 import {
   buildTrajectoryItems,
@@ -53,7 +53,7 @@ import {
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
 import { InputBar } from "./InputBar.js";
-import { ModalOverlay, UpdatePopupBar } from "./Modals.js";
+import { ModalOverlay } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
   buildBottomRowFillEscape,
@@ -264,12 +264,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const slashPopupCount = slashItems.length;
   const filePopupCount = filePopup.items.length;
   const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
-  const isUpdatePopup = state.modal === "update";
-  const hasOverlayModal = Boolean(state.modal) && !isUpdatePopup;
-  const updateBarHeight = isUpdatePopup ? 4 : 0;
   const headerHeight = 3;
   const inputBoxHeight = Math.min(inputLines, 6) + 3;
-  const bottomBarHeight = (state.pendingConfirm ? confirmHeight : inputBoxHeight) + updateBarHeight;
+  const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
   const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
   const headerRenderKey = [
@@ -293,7 +290,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const srch = state.search;
   const srchSig = srch ? `${srch.active ? 1 : 0}:${srch.query || ""}:${srch.activeMatchIdx ?? srch.matchIdx ?? 0}` : "";
   const revealingDiff = hasActiveDiffReveal(timelineArr);
-  const timelineRenderKey = !hasOverlayModal
+  const timelineRenderKey = !state.modal
     ? [
         contentWidth,
         viewportHeight,
@@ -373,7 +370,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
       h(
         Box,
         { flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflow: "hidden" },
-        hasOverlayModal
+        state.modal
           ? h(ModalOverlay, { state, palette })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
       ),
@@ -381,7 +378,6 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
         ? h(Sidebar, { state, palette, height: sidebarHeight, renderKey: sidebarRenderKey })
         : null
     ),
-    isUpdatePopup ? h(UpdatePopupBar, { state, palette }) : null,
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
       : h(InputBar, { state, palette, slashItems, filePopup })
@@ -398,7 +394,6 @@ export function AgentikTuiApp({
   initialSession = null,
   mouseEmitter = null,
   onToggleMouseMode = null,
-  onRequestRelaunch = null,
   onExitCode,
 }) {
   const { exit } = useApp();
@@ -507,7 +502,6 @@ export function AgentikTuiApp({
       fileIdx: 0,
       pendingConfirm: null,
       updateInfo: null,
-      updateModal: null,
       toast: initialSession ? `Melanjutkan sesi: ${initialSession.title || initialSession.id}` : "", 
     };
   }
@@ -622,10 +616,7 @@ export function AgentikTuiApp({
       const st = stateRef.current;
       if (!st || cleanedUpRef.current) return;
       const revealing = hasActiveDiffReveal(st.timeline);
-      const updatingModal =
-        st.modal === "update" &&
-        (st.updateModal?.phase === "checking" || st.updateModal?.phase === "installing");
-      if (!st.busy && !revealing && !updatingModal) {
+      if (!st.busy && !revealing) {
         if (spinnerTimerRef.current) {
           clearTimeout(spinnerTimerRef.current);
           spinnerTimerRef.current = null;
@@ -633,18 +624,15 @@ export function AgentikTuiApp({
         return;
       }
       if (spinnerTimerRef.current) return;
-      const delay = revealing || updatingModal ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
+      const delay = revealing ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
       spinnerTimerRef.current = setTimeout(() => {
         spinnerTimerRef.current = null;
         const cur = stateRef.current;
         if (!cur || cleanedUpRef.current) return;
         const stillRevealing = hasActiveDiffReveal(cur.timeline);
-        const stillUpdatingModal =
-          cur.modal === "update" &&
-          (cur.updateModal?.phase === "checking" || cur.updateModal?.phase === "installing");
-        if (!cur.busy && !stillRevealing && !stillUpdatingModal) return;
+        if (!cur.busy && !stillRevealing) return;
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
-        if (stillRevealing || stillUpdatingModal || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
+        if (stillRevealing || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
           bump();
         } else {
           scheduleNext();
@@ -699,17 +687,30 @@ export function AgentikTuiApp({
       });
   }, [bump, config]);
 
-  // Background npm update check & live /models sync sesuai paket API key
+  // Background npm update notifier (on startup & periodically) + live /models sync sesuai paket API key
   useEffect(() => {
     syncAvailableModels();
-    checkForUpdates()
-      .then((info) => {
-        if (cleanedUpRef.current || !info) return;
-        stateRef.current.updateInfo = info;
-        showToast(`Update tersedia: v${info.latestVersion} — ketik /update untuk langsung install`, 6500);
-      })
-      .catch(() => {});
+    let notifiedVersion = "";
+    const pollUpdate = () => {
+      checkForUpdates()
+        .then((info) => {
+          if (cleanedUpRef.current) return;
+          if (!info) return;
+          stateRef.current.updateInfo = info;
+          if (notifiedVersion !== info.latestVersion) {
+            notifiedVersion = info.latestVersion;
+            showToast(`Update tersedia: v${info.latestVersion} — jalankan "acode update" di terminal`, 8000);
+          } else {
+            bump();
+          }
+        })
+        .catch(() => {});
+    };
+    pollUpdate();
+    const updateTimer = setInterval(pollUpdate, DEFAULT_CHECK_INTERVAL_MS);
+    updateTimer.unref?.();
     return () => {
+      clearInterval(updateTimer);
       clearTimeout(toastTimerRef.current);
       clearTimeout(streamBumpTimerRef.current);
       streamBumpTimerRef.current = null;
@@ -911,152 +912,13 @@ export function AgentikTuiApp({
     [config, showToast, usageTotals]
   );
 
-  const startUpdateInstall = useCallback(
-    (info) => {
-      const st = stateRef.current;
-      if (!info || st.updating) return;
-      st.updating = true;
-      st.updateInfo = info;
-      st.modal = "update";
-      st.updateModal = {
-        phase: "installing",
-        currentVersion: info.currentVersion || VERSION,
-        info,
-        logs: [],
-        error: "",
-        status: 0,
-      };
-      bump();
-      installLatestUpdateAsync({
-        verbose: true,
-        onLog: (line) => {
-          if (cleanedUpRef.current) return;
-          const cur = stateRef.current;
-          if (!cur.updateModal) return;
-          cur.updateModal.logs = [...cur.updateModal.logs.slice(-19), line];
-          if (cur.modal === "update") bumpStream();
-        },
-      })
-        .then((res) => {
-          if (cleanedUpRef.current) return;
-          const cur = stateRef.current;
-          if (res.ok) {
-            cur.updateInfo = null;
-            cur.updateModal = {
-              ...(cur.updateModal || {}),
-              phase: "success",
-              currentVersion: info.currentVersion || VERSION,
-              info,
-              error: "",
-              status: 0,
-            };
-            pushSystem(
-              `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tekan Enter di popup update atau /exit lalu buka lagi acode.`,
-              "success"
-            );
-            if (cur.modal !== "update") {
-              cur.modal = "update";
-            }
-            bump();
-          } else {
-            cur.updateModal = {
-              ...(cur.updateModal || {}),
-              phase: "error",
-              currentVersion: info.currentVersion || VERSION,
-              info,
-              error: res.error || "npm install gagal",
-              status: res.status || 1,
-            };
-            pushSystem(
-              `[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Coba jalankan manual: ${info.command}`,
-              "error"
-            );
-            if (cur.modal !== "update") {
-              cur.modal = "update";
-            }
-            bump();
-          }
-        })
-        .catch((err) => {
-          if (cleanedUpRef.current) return;
-          const cur = stateRef.current;
-          cur.updateModal = {
-            ...(cur.updateModal || {}),
-            phase: "error",
-            currentVersion: info.currentVersion || VERSION,
-            info,
-            error: err?.message || String(err),
-            status: 1,
-          };
-          cur.modal = "update";
-          bump();
-        })
-        .finally(() => {
-          stateRef.current.updating = false;
-        });
-    },
-    [bump, bumpStream, pushSystem]
-  );
-
-  const runUpdateFlow = useCallback(() => {
-    const st = stateRef.current;
-    if (st.updating) {
-      st.modal = "update";
-      bump();
-      return;
-    }
-    st.updating = true;
-    st.modal = "update";
-    st.updateModal = {
-      phase: "checking",
-      currentVersion: VERSION,
-      info: st.updateInfo || null,
-      logs: [],
-      error: "",
-      status: 0,
-    };
-    bump();
-    checkForUpdates({ force: true })
-      .then((info) => {
-        if (cleanedUpRef.current) return;
-        const cur = stateRef.current;
-        cur.updating = false;
-        if (!info) {
-          cur.updateInfo = null;
-          cur.updateModal = {
-            phase: "up-to-date",
-            currentVersion: VERSION,
-            info: null,
-            logs: [],
-            error: "",
-            status: 0,
-          };
-          bump();
-          return;
-        }
-        startUpdateInstall(info);
-      })
-      .catch((err) => {
-        if (cleanedUpRef.current) return;
-        const cur = stateRef.current;
-        cur.updating = false;
-        cur.updateModal = {
-          phase: "error",
-          currentVersion: VERSION,
-          info: cur.updateInfo || null,
-          logs: [],
-          error: err?.message || "Gagal mengecek registry npm.",
-          status: 1,
-        };
-        bump();
-      });
-  }, [bump, startUpdateInstall]);
-
   const handleSlashCommand = useCallback(
     (rawInput) => {
       const st = stateRef.current;
-      const [cmd, ...rest] = rawInput.trim().split(/\s+/);
-      const arg = rest.join(" ").trim();
+      const trimmedInput = rawInput.trim();
+      const firstSpace = trimmedInput.search(/\s/);
+      const cmd = firstSpace === -1 ? trimmedInput : trimmedInput.slice(0, firstSpace);
+      const arg = firstSpace === -1 ? "" : trimmedInput.slice(firstSpace).trim();
       const normalizedCmd = cmd.toLowerCase();
 
       if (st.busy && ["/cd", "/workspace", "/ws", "/sessions", "/undo", "/compact", "/clear", "/new"].includes(normalizedCmd)) {
@@ -1630,9 +1492,6 @@ export function AgentikTuiApp({
           st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
           showToast("Sesi baru dimulai (konteks & token di-reset).");
           return;
-        case "/update":
-          runUpdateFlow();
-          return;
         default:
           showToast(`Slash command tidak dikenal: ${cmd} (ketik /help)`);
       }
@@ -1645,7 +1504,6 @@ export function AgentikTuiApp({
       openWorkspaceModal,
       pushSystem,
       quit,
-      runUpdateFlow,
       showToast,
       switchWorkspace,
       toggleCollapsedBlocks,
@@ -2580,77 +2438,6 @@ export function AgentikTuiApp({
     }
 
     if (st.modal === "help") {
-      if (key.escape || key.return || input === "q") {
-        st.modal = null;
-        bump();
-      }
-      return;
-    }
-
-    if (st.modal === "update") {
-      const phase = st.updateModal?.phase || "checking";
-      if (phase === "checking") {
-        if (key.escape) {
-          st.modal = null;
-          bump();
-        }
-        return;
-      }
-      if (phase === "installing") {
-        if (key.escape) {
-          st.modal = null;
-          showToast("Update berjalan di background — ketik /update untuk lihat progress.", 3500);
-        }
-        return;
-      }
-      if (phase === "available") {
-        if (key.return || input === "y" || input === "Y") {
-          if (st.updateModal?.info) startUpdateInstall(st.updateModal.info);
-        } else if (key.escape || input === "n" || input === "N" || input === "q") {
-          st.modal = null;
-          bump();
-        }
-        return;
-      }
-      if (phase === "success") {
-        if (key.return) {
-          const hasSession = messagesRef.current.length > 1;
-          if (hasSession) {
-            try {
-              saveSession({
-                id: sessionIdRef.current,
-                workspaceRoot: workspaceRootRef.current,
-                model: config.model,
-                title: sessionTitleRef.current || "Sesi Agentik Code",
-                usageTotals,
-                messages: messagesRef.current,
-                timeline: st.timeline,
-              });
-            } catch {
-              // ignore save errors on relaunch
-            }
-          }
-          onRequestRelaunch?.(hasSession ? sessionIdRef.current : "");
-          quit(0);
-        } else if (key.escape || input === "q") {
-          st.modal = null;
-          bump();
-        }
-        return;
-      }
-      if (phase === "error") {
-        if (input === "r" || input === "R") {
-          if (st.updateModal?.info) {
-            startUpdateInstall(st.updateModal.info);
-          } else {
-            runUpdateFlow();
-          }
-        } else if (key.escape || key.return || input === "q") {
-          st.modal = null;
-          bump();
-        }
-        return;
-      }
       if (key.escape || key.return || input === "q") {
         st.modal = null;
         bump();

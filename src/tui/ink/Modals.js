@@ -1,10 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { VERIFIED_MODELS, VERSION } from "../../config.js";
+import { VERIFIED_MODELS } from "../../config.js";
 import { buildTrajectoryItems, SLASH_COMMANDS } from "../constants.js";
 import { DEFAULT_THEME, resolveThemeName, THEME_PRESETS } from "./theme.js";
-
-const UPDATE_SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const h = React.createElement;
 
@@ -331,62 +329,5 @@ export function ModalOverlay({ state, palette }) {
   }
 
   return null;
-}
-
-export function UpdatePopupBar({ state, palette }) {
-  if (state.modal !== "update") return null;
-  const u = state.updateModal || { phase: "checking", currentVersion: VERSION, info: null, error: "" };
-  const phase = u.phase || "checking";
-  const info = u.info || state.updateInfo || null;
-  const curVer = u.currentVersion || info?.currentVersion || VERSION;
-  const latestVer = info?.latestVersion || "";
-  const spin = UPDATE_SPINNER[(state.spinnerFrame || 0) % UPDATE_SPINNER.length];
-
-  const borderColor =
-    phase === "success" || phase === "up-to-date"
-      ? palette.emerald
-      : phase === "error"
-        ? palette.rose
-        : phase === "available"
-          ? palette.goldBright
-          : palette.cyan;
-
-  let headline = `${spin} Mengecek update...`;
-  let hint = "Esc tutup";
-  if (phase === "available") {
-    headline = `↑ Update v${latestVer} tersedia`;
-    hint = "Enter install · Esc tutup";
-  } else if (phase === "installing") {
-    headline = `${spin} Mengupdate ke v${latestVer || "latest"}...`;
-    hint = "Esc sembunyikan";
-  } else if (phase === "up-to-date") {
-    headline = `✓ Sudah versi terbaru (v${curVer})`;
-    hint = "Enter / Esc tutup";
-  } else if (phase === "success") {
-    headline = `✓ Update v${latestVer || "terbaru"} selesai`;
-    hint = "Enter restart · Esc tutup";
-  } else if (phase === "error") {
-    headline = `✗ Update gagal${u.error ? `: ${clip(u.error, 42)}` : ""}`;
-    hint = "r coba lagi · Esc tutup";
-  }
-
-  return h(
-    Box,
-    {
-      flexDirection: "column",
-      width: "100%",
-      height: 4,
-      flexShrink: 0,
-      overflow: "hidden",
-      borderStyle: "round",
-      borderColor,
-      backgroundColor: palette.surface,
-      borderBackgroundColor: palette.surface,
-      paddingX: 1,
-      paddingY: 0,
-    },
-    h(Text, { color: borderColor, bold: true, wrap: "truncate-end" }, headline),
-    h(Text, { color: palette.subtle || palette.muted, wrap: "truncate-end" }, hint)
-  );
 }
 

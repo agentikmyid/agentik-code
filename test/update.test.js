@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { parseCliArgs, relaunchProcess, releaseStdinForChild } from "../src/cli.js";
 import { resolveRuntimeConfig, saveConfig } from "../src/config.js";
-import { renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
+import { renderTuiFrame } from "../src/tui/app.js";
+import { getSlashSuggestions, SLASH_COMMANDS } from "../src/tui/constants.js";
 import { stripAnsi } from "../src/tui/text.js";
 import {
   checkForUpdates,
@@ -96,8 +97,9 @@ test("update notifier semver comparison, caching, env opt-out, and TUI badge", a
     });
     assert.equal(failed, null);
 
-    // TUI slash completion and header update badge
-    assert.equal(resolveSlashEnter("/up", 0), "/update");
+    // /update is removed from TUI slash commands, while header badge & toast remain active
+    assert.equal(SLASH_COMMANDS.some((c) => c.cmd === "/update"), false);
+    assert.equal(getSlashSuggestions("/up").length, 0);
     const frame = stripAnsi(
       renderTuiFrame(
         {
@@ -386,7 +388,7 @@ test("maybeAutoUpdateOnStartup supports confirmUpdateImpl prompt and installLate
   assert.match(failRes.error, /EACCES/);
 });
 
-test("installLatestUpdateAsync streams onLog lines and update popup modal renders all phases", async () => {
+test("installLatestUpdateAsync streams onLog lines cleanly", async () => {
   const streamed = [];
   const res = await installLatestUpdateAsync({
     platform: "linux",
@@ -408,93 +410,6 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
   assert.equal(streamed.length, 2);
   assert.match(streamed[0], /npm http fetch GET 200/);
   assert.match(streamed[1], /added 1 package/);
-
-  const baseState = {
-    workspaceName: "agentik-code",
-    gitBranch: "main",
-    workspaceFiles: [],
-    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
-    usageTotals: { prompt: 0, completion: 0, total: 0 },
-    timeline: [{ kind: "user", text: "cek update" }],
-    input: "",
-    cursor: 0,
-    scrollOffset: 0,
-    busy: false,
-    busyStartedAt: 0,
-    statusText: "",
-    spinnerFrame: 2,
-    modal: "update",
-    modalIdx: 0,
-    sessionList: [],
-    slashIdx: 0,
-    pendingConfirm: null,
-    toast: "",
-  };
-
-  const installingFrame = stripAnsi(
-    renderTuiFrame(
-      {
-        ...baseState,
-        updateModal: {
-          phase: "installing",
-          currentVersion: "2.2.7",
-          info: {
-            currentVersion: "2.2.7",
-            latestVersion: "2.2.8",
-            unpackedSize: 512000,
-            fileCount: 29,
-            command: UPDATE_COMMAND,
-          },
-          logs: ["npm http fetch GET 200 https://registry.npmjs.org/agentikcode"],
-        },
-      },
-      100,
-      28
-    ).frame
-  );
-  assert.match(installingFrame, /cek update/);
-  assert.match(installingFrame, /Mengupdate ke v2\.2\.8\.\.\./);
-  assert.match(installingFrame, /Esc sembunyikan/);
-  assert.doesNotMatch(installingFrame, /LOG NPM/);
-  assert.doesNotMatch(installingFrame, /npm http fetch GET 200/);
-
-  const successFrame = stripAnsi(
-    renderTuiFrame(
-      {
-        ...baseState,
-        updateModal: {
-          phase: "success",
-          currentVersion: "2.2.7",
-          info: { currentVersion: "2.2.7", latestVersion: "2.2.8", command: UPDATE_COMMAND },
-          logs: [],
-        },
-      },
-      100,
-      28
-    ).frame
-  );
-  assert.match(successFrame, /Update v2\.2\.8 selesai/);
-  assert.match(successFrame, /Enter restart · Esc tutup/);
-
-  const errorFrame = stripAnsi(
-    renderTuiFrame(
-      {
-        ...baseState,
-        updateModal: {
-          phase: "error",
-          currentVersion: "2.2.7",
-          info: { currentVersion: "2.2.7", latestVersion: "2.2.8", command: UPDATE_COMMAND },
-          status: 1,
-          error: "EACCES permission denied",
-          logs: [],
-        },
-      },
-      100,
-      28
-    ).frame
-  );
-  assert.match(errorFrame, /Update gagal: EACCES permission denied/);
-  assert.match(errorFrame, /r coba lagi · Esc tutup/);
 });
 
 test("update relaunch releases stdin before setRawMode(false), ignores npm stdin, and awaits async spawn", async () => {
@@ -564,7 +479,7 @@ test("update relaunch releases stdin before setRawMode(false), ignores npm stdin
   assert.equal(asyncRelaunchRes.exitCode, 42);
 });
 
-test("UpdatePopupBar with open Sidebar on compact 24-row terminal never overflows or clips InputBar", () => {
+test("TUI shows header update badge and toast notification cleanly on compact 24-row terminal", () => {
   const frame = stripAnsi(
     renderTuiFrame(
       {
@@ -577,7 +492,7 @@ test("UpdatePopupBar with open Sidebar on compact 24-row terminal never overflow
         config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
         usageTotals: { prompt: 12000, completion: 3000, total: 15000, cached: 6000 },
         lastPromptTokens: 12000,
-        timeline: [{ kind: "user", text: "/update" }],
+        timeline: [{ kind: "user", text: "halo" }],
         input: "",
         cursor: 0,
         scrollOffset: 0,
@@ -585,19 +500,14 @@ test("UpdatePopupBar with open Sidebar on compact 24-row terminal never overflow
         busyStartedAt: 0,
         statusText: "",
         spinnerFrame: 0,
-        modal: "update",
-        updateModal: {
-          phase: "success",
-          currentVersion: "2.2.11",
-          info: { currentVersion: "2.2.11", latestVersion: "2.2.12", command: UPDATE_COMMAND },
-          logs: [],
-        },
+        modal: null,
         modalIdx: 0,
         sessionList: [],
         slashIdx: 0,
         fileIdx: 0,
         pendingConfirm: null,
-        toast: "",
+        updateInfo: { currentVersion: "2.2.14", latestVersion: "2.2.15", command: UPDATE_COMMAND },
+        toast: 'Update tersedia: v2.2.15 — jalankan "acode update" di terminal',
       },
       120,
       24
@@ -605,8 +515,8 @@ test("UpdatePopupBar with open Sidebar on compact 24-row terminal never overflow
   );
   const lines = frame.split("\n");
   assert.equal(lines.length, 24);
-  assert.match(frame, /Update v2\.2\.12 selesai/);
-  assert.match(frame, /Enter restart · Esc tutup/);
+  assert.match(frame, /↑ v2\.2\.15/);
+  assert.match(frame, /Update tersedia: v2\.2\.15 — jalankan "acode update" di terminal/);
   assert.match(frame, /❯/);
 });
 

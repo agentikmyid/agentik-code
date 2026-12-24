@@ -41,6 +41,8 @@ import {
   maybeAutoUpdateOnStartup,
 } from "./update.js";
 
+const KNOWN_CLI_COMMANDS = new Set(["login", "doctor", "models", "update", "help", "version"]);
+
 export function parseCliArgs(argv) {
   const positionals = [];
   const flags = {};
@@ -67,7 +69,18 @@ export function parseCliArgs(argv) {
     ) {
       flags[token.slice(2)] = true;
     } else if (token === "-C" || token === "--cwd" || token === "--dir") {
-      flags.cwd = argv[++i] || "";
+      const parts = [];
+      if (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
+        parts.push(argv[++i]);
+        while (
+          i + 1 < argv.length &&
+          !argv[i + 1].startsWith("-") &&
+          !KNOWN_CLI_COMMANDS.has(argv[i + 1])
+        ) {
+          parts.push(argv[++i]);
+        }
+      }
+      flags.cwd = parts.join(" ");
     } else if (token === "-c" || token === "--continue") {
       flags.resume = true;
     } else if (token === "-r" || token === "--resume") {
@@ -77,13 +90,16 @@ export function parseCliArgs(argv) {
         flags.resume = true;
       }
     } else if (token.startsWith("--")) {
-      const [key, inlineVal] = token.slice(2).split("=");
-      if (inlineVal !== undefined) {
-        flags[key] = inlineVal;
+      const raw = token.slice(2);
+      const eqIdx = raw.indexOf("=");
+      const key = eqIdx === -1 ? raw : raw.slice(0, eqIdx);
+      const targetKey = key === "dir" ? "cwd" : key;
+      if (eqIdx !== -1) {
+        flags[targetKey] = raw.slice(eqIdx + 1);
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
-        flags[key] = argv[++i];
+        flags[targetKey] = argv[++i];
       } else {
-        flags[key] = true;
+        flags[targetKey] = true;
       }
     } else {
       positionals.push(token);
@@ -459,7 +475,7 @@ export async function runCli(
     write: (m) => process.stdout.write(m),
   }
 ) {
-  const { command, flags } = parseCliArgs(argv);
+  const { command, positionals, flags } = parseCliArgs(argv);
 
   if (flags.version || command === "version") {
     io.log(`agentikcode v${VERSION}`);
@@ -587,9 +603,14 @@ export async function runCli(
   }
 
   let workspaceRoot = process.cwd();
-  if (flags.cwd) {
+  let explicitCwd = Boolean(flags.cwd);
+  const rawWorkspaceTarget =
+    flags.cwd ||
+    (positionals.length > 0 && !KNOWN_CLI_COMMANDS.has(command) ? positionals.join(" ") : "");
+  if (rawWorkspaceTarget) {
     try {
-      workspaceRoot = resolveWorkspaceTarget(workspaceRoot, flags.cwd);
+      workspaceRoot = resolveWorkspaceTarget(workspaceRoot, rawWorkspaceTarget);
+      explicitCwd = true;
     } catch (err) {
       io.error(style.red(`Error: ${err.message}`));
       return 1;
@@ -613,7 +634,7 @@ export async function runCli(
     }
     if (initialSession) {
       const resumedWs = resolveResumedWorkspaceRoot(workspaceRoot, initialSession, {
-        explicitCwd: Boolean(flags.cwd),
+        explicitCwd,
       });
       if (resumedWs.switched) {
         workspaceRoot = resumedWs.workspaceRoot;
@@ -669,31 +690,12 @@ export async function runCli(
 
   // Full-screen OpenCode-style TUI when running interactively in a TTY (unless --plain)
   if (!flags.plain && process.stdin.isTTY && process.stdout.isTTY) {
-    let relaunchSessionId = null;
-    const code = await runTuiApp({
+    return runTuiApp({
       workspaceRoot,
       config,
       usageTotals,
       initialSession,
-      onRequestRelaunch: (sessionId) => {
-        relaunchSessionId = sessionId || "";
-      },
     });
-    if (relaunchSessionId !== null) {
-      const entry = process.argv[1];
-      if (entry) {
-        const nextArgv = argv.filter((a, i, arr) => {
-          if (a === "--resume" || a === "-r") return false;
-          if (i > 0 && (arr[i - 1] === "--resume" || arr[i - 1] === "-r") && !a.startsWith("-")) return false;
-          return true;
-        });
-        if (relaunchSessionId) {
-          nextArgv.push("--resume", relaunchSessionId);
-        }
-        return relaunchProcess(entry, nextArgv);
-      }
-    }
-    return code;
   }
 
   // Fallback classic interactive REPL (--plain or non-TTY)

@@ -379,7 +379,7 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
     }
     const approved = await confirmUpdateImpl(info);
     if (!approved) {
-      io.log(`Update dilewati. Ketik /update kapan saja untuk menginstall v${info.latestVersion}.`);
+      io.log(`Update dilewati. Jalankan "acode update" di terminal kapan saja untuk menginstall v${info.latestVersion}.`);
       return { status: "declined", info };
     }
     io.log(`Menginstall v${info.latestVersion} via "${info.command}"...`);
