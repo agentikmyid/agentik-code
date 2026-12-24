@@ -40,6 +40,7 @@ import {
   computeScrollOffsetForRow,
   extractSelectedTimelineText,
   findTimelineMatches,
+  formatAssistantReplyMeta,
   getToolVisualMeta,
   hasTruncatedDiff,
   normalizeSelectionRange,
@@ -2014,6 +2015,109 @@ test("All 13 TUI themes enforce 3-tier text > muted > subtle hierarchy with clea
   assert.match(rendered.frame, /\x1b\[38;2;144;140;170mTurns:/);
   assert.match(rendered.frame, /\x1b\[38;2;88;84;110m\^B hide/);
   assert.match(rendered.frame, /\x1b\[38;2;88;84;110mWorking tree bersih/);
+});
+
+test("Timeline renders elapsed seconds and token count below completed assistant replies", () => {
+  assert.equal(
+    formatAssistantReplyMeta({
+      durationMs: 2340,
+      usage: { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500 },
+    }),
+    "2.3s · 1.5k tok (in 1.2k · out 300)"
+  );
+  assert.equal(
+    formatAssistantReplyMeta({
+      durationMs: 65000,
+      usage: { total_tokens: 420 },
+    }),
+    "1m 05s · 420 tok"
+  );
+  assert.equal(formatAssistantReplyMeta(null), "");
+
+  const doneFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: false,
+        config: { model: "gemini-4-hydrogen", showThinking: true, verbose: false },
+        usageTotals: { prompt: 1200, completion: 300, total: 1500 },
+        timeline: [
+          { kind: "user", text: "Halo" },
+          {
+            kind: "assistant",
+            text: "Halo juga!",
+            streaming: false,
+            telemetry: {
+              step: 1,
+              model: "gemini-4-hydrogen",
+              durationMs: 1850,
+              usage: { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500 },
+            },
+          },
+        ],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      100,
+      24
+    ).frame
+  );
+  const doneLines = doneFrame.split("\n");
+  const replyIdx = doneLines.findIndex((l) => l.includes("Halo juga!"));
+  const metaIdx = doneLines.findIndex((l) => l.includes("1.9s · 1.5k tok (in 1.2k · out 300)"));
+  assert.ok(replyIdx >= 0, "expected assistant reply line");
+  assert.equal(metaIdx, replyIdx + 1, "expected seconds & token meta directly below assistant reply");
+
+  // Should not show meta footer while still streaming
+  const streamingFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: false,
+        config: { model: "gemini-4-hydrogen", showThinking: true, verbose: false },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        timeline: [
+          {
+            kind: "assistant",
+            text: "Sedang menjawab...",
+            streaming: true,
+            telemetry: { durationMs: 500, usage: { total_tokens: 100 } },
+          },
+        ],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: true,
+        busyStartedAt: Date.now() - 1000,
+        statusText: "Menulis...",
+        spinnerFrame: 1,
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.doesNotMatch(streamingFrame, /0\.5s · 100 tok/);
 });
 
 

@@ -5,6 +5,8 @@ import {
   CREST_TOP,
   extractLatestThoughtLine,
   extractStreamingToolPreview,
+  formatElapsed,
+  formatTokens,
   getThinkingAnimation,
   getThinkingPhaseInfo,
   SPINNER_FRAMES,
@@ -15,6 +17,32 @@ import { getInkIcons } from "./theme.js";
 const h = React.createElement;
 
 export const DIFF_REVEAL_DURATION_MS = 420;
+
+export function formatAssistantReplyMeta(telemetry) {
+  if (!telemetry || typeof telemetry !== "object") return "";
+  const parts = [];
+  if (typeof telemetry.durationMs === "number" && Number.isFinite(telemetry.durationMs) && telemetry.durationMs >= 0) {
+    if (telemetry.durationMs < 60_000) {
+      parts.push(`${(telemetry.durationMs / 1000).toFixed(1)}s`);
+    } else {
+      parts.push(formatElapsed(Math.round(telemetry.durationMs / 1000)));
+    }
+  }
+  const usage = telemetry.usage;
+  if (usage && typeof usage === "object") {
+    const promptTok = Math.max(0, Number(usage.prompt_tokens) || 0);
+    const completionTok = Math.max(0, Number(usage.completion_tokens) || 0);
+    const totalTok = Math.max(0, Number(usage.total_tokens) || (promptTok + completionTok));
+    if (totalTok > 0) {
+      if (promptTok > 0 && completionTok > 0) {
+        parts.push(`${formatTokens(totalTok)} tok (in ${formatTokens(promptTok)} · out ${formatTokens(completionTok)})`);
+      } else {
+        parts.push(`${formatTokens(totalTok)} tok`);
+      }
+    }
+  }
+  return parts.join(" · ");
+}
 
 export function getToolVisualMeta(toolName, iconMode = "unicode") {
   const icons = getInkIcons(iconMode);
@@ -760,6 +788,15 @@ export function buildTimelineLines(state, contentWidth) {
               text: `  ${ml}`,
               rawAnsi: true,
               ...(codeClickTarget ? { clickTarget: codeClickTarget } : {}),
+            });
+          }
+        }
+        if (!isStreaming && entry.telemetry) {
+          const replyMeta = formatAssistantReplyMeta(entry.telemetry);
+          if (replyMeta) {
+            lines.push({
+              text: `  ${replyMeta}`,
+              tone: "subtle",
             });
           }
         }
