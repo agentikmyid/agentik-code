@@ -574,16 +574,27 @@ export async function runCli(
                 .toLowerCase();
               return ans === "" || ans === "y" || ans === "yes";
             } finally {
+              process.stdin.pause?.();
               rl.close();
               releaseStdinForChild(process.stdin);
             }
           },
-      relaunchImpl: async () => {
-        return relaunchProcess(process.argv[1], argv);
-      },
+      // On Windows, spawning a nested child Node TUI from a parent process that
+      // touched CONIN$ causes console input deadlocks; exit cleanly so the user
+      // launches the newly installed version in a fresh console session.
+      relaunchImpl:
+        process.platform === "win32"
+          ? null
+          : async () => {
+              return relaunchProcess(process.argv[1], argv);
+            },
     });
     if (startupUpdate.status === "updated-relaunch") {
       return startupUpdate.exitCode;
+    }
+    if (startupUpdate.status === "updated") {
+      io.log(style.cyan('Jalankan kembali "acode" untuk mulai memakai versi terbaru.'));
+      return 0;
     }
   }
 

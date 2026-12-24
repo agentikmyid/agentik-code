@@ -477,6 +477,19 @@ test("update relaunch releases stdin before setRawMode(false), ignores npm stdin
   });
   assert.equal(asyncRelaunchRes.status, "updated-relaunch");
   assert.equal(asyncRelaunchRes.exitCode, 42);
+
+  // Without relaunchImpl (Windows path), maybeAutoUpdateOnStartup returns status "updated" cleanly
+  const noRelaunchRes = await maybeAutoUpdateOnStartup({
+    autoUpdate: true,
+    isTTY: true,
+    isDevCheckout: false,
+    env: {},
+    io: { log: () => {}, error: () => {} },
+    checkForUpdatesImpl: async () => ({ currentVersion: "2.2.15", latestVersion: "2.2.16", command: UPDATE_COMMAND }),
+    installLatestUpdateImpl: () => ({ ok: true, status: 0, command: UPDATE_COMMAND, error: "" }),
+    relaunchImpl: null,
+  });
+  assert.equal(noRelaunchRes.status, "updated");
 });
 
 test("TUI shows header update badge and toast notification cleanly on compact 24-row terminal", () => {
