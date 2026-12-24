@@ -134,6 +134,9 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel, onMousePointe
     if (!attached) return;
     attached = false;
     realStdin.off("data", onData);
+    // Pause BEFORE leaving raw mode so Windows libuv stops reading cleanly
+    // instead of starting a blocking cooked-mode ReadConsoleW thread.
+    realStdin.pause?.();
   };
 
   proxy.setRawMode = (mode) => {
@@ -164,6 +167,13 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel, onMousePointe
   }
   const cleanup = () => {
     detach();
+    if (realStdin.isTTY && realStdin.isRaw && typeof realStdin.setRawMode === "function") {
+      try {
+        realStdin.setRawMode(false);
+      } catch {
+        // ignore
+      }
+    }
     proxy.end();
   };
   return { stdin: proxy, cleanup };

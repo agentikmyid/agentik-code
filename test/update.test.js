@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseCliArgs } from "../src/cli.js";
+import { parseCliArgs, relaunchProcess, releaseStdinForChild } from "../src/cli.js";
 import { resolveRuntimeConfig, saveConfig } from "../src/config.js";
 import { renderTuiFrame, resolveSlashEnter } from "../src/tui/app.js";
 import { stripAnsi } from "../src/tui/text.js";
@@ -495,5 +495,72 @@ test("installLatestUpdateAsync streams onLog lines and update popup modal render
   );
   assert.match(errorFrame, /Update gagal: EACCES permission denied/);
   assert.match(errorFrame, /r coba lagi · Esc tutup/);
+});
+
+test("update relaunch releases stdin before setRawMode(false), ignores npm stdin, and awaits async spawn", async () => {
+  // installLatestUpdate should not inherit stdin so npm.cmd never touches CONIN$
+  let capturedStdio = null;
+  installLatestUpdate({
+    platform: "win32",
+    spawnImpl: (_cmd, _args, opts) => {
+      capturedStdio = opts.stdio;
+      return { status: 0 };
+    },
+  });
+  assert.deepEqual(capturedStdio, ["ignore", "inherit", "inherit"]);
+
+  // releaseStdinForChild must pause BEFORE setRawMode(false) to avoid Windows ReadConsoleW hang
+  const order = [];
+  const fakeStdin = new EventEmitter();
+  fakeStdin.isTTY = true;
+  fakeStdin.pause = () => order.push("pause");
+  fakeStdin.setRawMode = (mode) => order.push(`setRawMode:${mode}`);
+  fakeStdin.unref = () => order.push("unref");
+  fakeStdin.on("data", () => {});
+  fakeStdin.on("keypress", () => {});
+  fakeStdin.on("readable", () => {});
+
+  releaseStdinForChild(fakeStdin);
+  assert.equal(order[0], "pause");
+  assert.equal(order[1], "setRawMode:false");
+  assert.ok(order.includes("unref"));
+  assert.equal(fakeStdin.listenerCount("data"), 0);
+  assert.equal(fakeStdin.listenerCount("keypress"), 0);
+  assert.equal(fakeStdin.listenerCount("readable"), 0);
+
+  // relaunchProcess spawns asynchronously with AGENTIK_SKIP_STARTUP_UPDATE=1
+  let spawnArgs = null;
+  let spawnEnv = null;
+  const code = await relaunchProcess("/fake/bin/agentik-code.js", ["--resume", "s1"], {
+    execPath: "node",
+    env: { FOO: "bar" },
+    stdin: fakeStdin,
+    settleDelayMs: 0,
+    spawnImpl: (_cmd, args, opts) => {
+      spawnArgs = args;
+      spawnEnv = opts.env;
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("exit", 0, null));
+      return child;
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(spawnArgs, ["/fake/bin/agentik-code.js", "--resume", "s1"]);
+  assert.equal(spawnEnv.AGENTIK_SKIP_STARTUP_UPDATE, "1");
+  assert.equal(spawnEnv.FOO, "bar");
+
+  // maybeAutoUpdateOnStartup awaits async relaunchImpl
+  const asyncRelaunchRes = await maybeAutoUpdateOnStartup({
+    autoUpdate: true,
+    isTTY: true,
+    isDevCheckout: false,
+    env: {},
+    io: { log: () => {}, error: () => {} },
+    checkForUpdatesImpl: async () => ({ currentVersion: "2.2.10", latestVersion: "2.2.11", command: UPDATE_COMMAND }),
+    installLatestUpdateImpl: () => ({ ok: true, status: 0, command: UPDATE_COMMAND, error: "" }),
+    relaunchImpl: async () => 42,
+  });
+  assert.equal(asyncRelaunchRes.status, "updated-relaunch");
+  assert.equal(asyncRelaunchRes.exitCode, 42);
 });
 

@@ -122,7 +122,7 @@ export function formatUpdateDetails(info) {
 export function installLatestUpdate(options = {}) {
   const {
     spawnImpl = spawnSync,
-    stdio = "inherit",
+    stdio = ["ignore", "inherit", "inherit"],
     platform = process.platform,
     verbose = true,
   } = options;
@@ -402,7 +402,7 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
 
   io.log(`[OK] Berhasil auto-update ke Agentik Code v${info.latestVersion}!`);
   if (typeof relaunchImpl === "function") {
-    const exitCode = relaunchImpl(info);
+    const exitCode = await relaunchImpl(info);
     return { status: "updated-relaunch", info, exitCode };
   }
   return { status: "updated", info };

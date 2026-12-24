@@ -1,4 +1,4 @@
-import { execSync, spawnSync } from "node:child_process";
+import { execSync, spawn, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
@@ -254,12 +254,12 @@ export async function promptMaskedSecret(
 
     const cleanup = () => {
       input.off("data", onData);
+      input.pause();
       try {
         input.setRawMode(wasRaw);
       } catch {
         // ignore
       }
-      input.pause();
     };
 
     const onData = (chunk) => {
@@ -376,6 +376,81 @@ async function runLogin(flags, io) {
   return 0;
 }
 
+export function releaseStdinForChild(stdin = process.stdin) {
+  if (!stdin) return;
+  try {
+    // Pause BEFORE leaving raw mode so Windows libuv stops reading cleanly
+    // instead of spawning a blocking cooked-mode ReadConsoleW thread on CONIN$.
+    stdin.pause?.();
+  } catch {
+    // ignore
+  }
+  try {
+    if (stdin.isTTY && typeof stdin.setRawMode === "function") {
+      stdin.setRawMode(false);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    stdin.removeAllListeners?.("data");
+    stdin.removeAllListeners?.("keypress");
+    stdin.removeAllListeners?.("readable");
+    stdin.pause?.();
+    stdin.unref?.();
+  } catch {
+    // ignore
+  }
+}
+
+export async function relaunchProcess(entry, nextArgv = [], options = {}) {
+  const {
+    execPath = process.execPath,
+    env = process.env,
+    stdin = process.stdin,
+    spawnImpl = spawn,
+    settleDelayMs = 40,
+  } = options;
+  if (!entry) return 0;
+
+  releaseStdinForChild(stdin);
+  if (settleDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
+  }
+
+  return new Promise((resolve) => {
+    const ignoreSigint = () => {};
+    process.on("SIGINT", ignoreSigint);
+    let settled = false;
+    const done = (code) => {
+      if (settled) return;
+      settled = true;
+      process.off("SIGINT", ignoreSigint);
+      resolve(typeof code === "number" ? code : 0);
+    };
+    let child;
+    try {
+      child = spawnImpl(execPath, [entry, ...nextArgv], {
+        stdio: "inherit",
+        env: { ...env, AGENTIK_SKIP_STARTUP_UPDATE: "1" },
+      });
+    } catch {
+      done(1);
+      return;
+    }
+    child.on("error", () => done(1));
+    child.on("exit", (code, signal) => {
+      if (typeof code === "number") {
+        done(code);
+      } else if (signal === "SIGINT") {
+        done(130);
+      } else {
+        done(0);
+      }
+    });
+  });
+}
+
 export async function runCli(
   argv,
   io = {
@@ -484,16 +559,11 @@ export async function runCli(
               return ans === "" || ans === "y" || ans === "yes";
             } finally {
               rl.close();
+              releaseStdinForChild(process.stdin);
             }
           },
-      relaunchImpl: () => {
-        const entry = process.argv[1];
-        if (!entry) return 0;
-        const child = spawnSync(process.execPath, [entry, ...argv], {
-          stdio: "inherit",
-          env: { ...process.env, AGENTIK_SKIP_STARTUP_UPDATE: "1" },
-        });
-        return typeof child.status === "number" ? child.status : 0;
+      relaunchImpl: async () => {
+        return relaunchProcess(process.argv[1], argv);
       },
     });
     if (startupUpdate.status === "updated-relaunch") {
@@ -620,11 +690,7 @@ export async function runCli(
         if (relaunchSessionId) {
           nextArgv.push("--resume", relaunchSessionId);
         }
-        const child = spawnSync(process.execPath, [entry, ...nextArgv], {
-          stdio: "inherit",
-          env: { ...process.env, AGENTIK_SKIP_STARTUP_UPDATE: "1" },
-        });
-        return typeof child.status === "number" ? child.status : 0;
+        return relaunchProcess(entry, nextArgv);
       }
     }
     return code;
