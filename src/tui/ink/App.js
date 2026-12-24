@@ -53,7 +53,7 @@ import {
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
 import { InputBar } from "./InputBar.js";
-import { ModalOverlay } from "./Modals.js";
+import { buildTrajectoryView, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
   buildBottomRowFillEscape,
@@ -268,7 +268,7 @@ export function resolveRenderRows(rawRows, platform = process.platform) {
   return platform === "win32" && safeRows > 12 ? safeRows - 1 : safeRows;
 }
 
-export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
+export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTrajectoryView }) {
   const previewTheme =
     state.modal === "themes"
       ? THEME_PRESETS[((state.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length]?.id
@@ -289,7 +289,8 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const headerHeight = 3;
   const queuedStripHeight = Array.isArray(state.queuedPrompts) && state.queuedPrompts.length > 0 ? 1 : 0;
   const attachStripHeight = Array.isArray(state.pendingAttachments) && state.pendingAttachments.length > 0 ? 1 : 0;
-  const inputBoxHeight = Math.min(inputLines, 6) + 3 + queuedStripHeight + attachStripHeight;
+  const updateStripHeight = state.updateInfo?.latestVersion ? 1 : 0;
+  const inputBoxHeight = Math.min(inputLines, 6) + 3 + queuedStripHeight + attachStripHeight + updateStripHeight;
   const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
   const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
@@ -378,6 +379,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
       ].join("|")
     : "";
 
+  const modalHeight = Math.max(8, rows - headerHeight - bottomBarHeight);
+  const modalWidth = Math.max(36, cols - sidebarWidth);
+
   return h(
     Box,
     {
@@ -395,7 +399,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
         Box,
         { flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflow: "hidden" },
         state.modal
-          ? h(ModalOverlay, { state, palette })
+          ? h(ModalOverlay, { state, palette, modalHeight, modalWidth, onTrajectoryView })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
       ),
       showSidebar
@@ -444,6 +448,7 @@ export function AgentikTuiApp({
   const lastBumpAtRef = useRef(0);
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
+  const trajectoryViewRef = useRef(null);
   const layoutRef = useRef({
     entryLineOffsets: new Map(),
     totalContentLines: 0,
@@ -497,6 +502,8 @@ export function AgentikTuiApp({
       lastPromptTokens: getLatestPromptTokens(initialSession?.timeline),
       collapsedBlocks: false,
       trajectoryPeek: false,
+      trajectoryExpanded: [],
+      trajectoryScroll: null,
       busy: false,
       busyStartedAt: 0,
       animatingUntil: 0,
@@ -794,6 +801,8 @@ export function AgentikTuiApp({
     st.modal = "trajectory";
     st.modalIdx = Math.max(items.length - 1, 0);
     st.trajectoryPeek = false;
+    st.trajectoryExpanded = [];
+    st.trajectoryScroll = null;
     bump();
   }, [bump]);
 
@@ -2000,6 +2009,17 @@ export function AgentikTuiApp({
       wheelTimer = null;
       if (pendingWheelDelta === 0) return;
       const st = stateRef.current;
+      if (st.modal === "trajectory") {
+        const view = trajectoryViewRef.current;
+        if (view && view.maxScroll > 0) {
+          const baseStart = typeof st.trajectoryScroll === "number" ? st.trajectoryScroll : view.start;
+          st.trajectoryScroll = Math.max(0, Math.min(baseStart - pendingWheelDelta, view.maxScroll));
+          bump();
+        }
+        pendingWheelDelta = 0;
+        lastWheelAt = Date.now();
+        return;
+      }
       if (st.modal) {
         pendingWheelDelta = 0;
         return;
@@ -2013,7 +2033,7 @@ export function AgentikTuiApp({
     };
     const onWheel = (direction) => {
       const st = stateRef.current;
-      if (st.modal) return;
+      if (st.modal && st.modal !== "trajectory") return;
       const delta = direction === "up" ? 3 : direction === "down" ? -3 : 0;
       if (delta === 0) return;
       pendingWheelDelta += delta;
@@ -2041,6 +2061,34 @@ export function AgentikTuiApp({
     };
     const onPointer = (ev) => {
       const st = stateRef.current;
+      if (ev && st.modal === "trajectory") {
+        draggingScrollbarRef.current = false;
+        selectionDragRef.current = null;
+        if (ev.action !== "down") return;
+        const showSidebar = Boolean(st.sidebarOpen) && cols >= 104;
+        const sidebarWidth = showSidebar ? 34 : 0;
+        const modalRight = cols - sidebarWidth;
+        const view = trajectoryViewRef.current;
+        if (!view || ev.x < 1 || ev.x > modalRight) return;
+        const relRow = ev.y - (view.listTopRow || 9);
+        if (relRow < 0 || relRow >= view.visibleRows.length) return;
+        const clicked = view.visibleRows[relRow];
+        if (!clicked || typeof clicked.stepIdx !== "number") return;
+        st.modalIdx = clicked.stepIdx;
+        if (clicked.kind === "step" || clicked.kind === "detail_header") {
+          const baseExpanded = st.trajectoryPeek
+            ? toggleTrajectoryStep(st.trajectoryExpanded, view.selIdx, { mode: "expand", itemCount: view.items.length })
+            : st.trajectoryExpanded;
+          st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, clicked.stepIdx, {
+            mode: "toggle",
+            itemCount: view.items.length,
+          });
+          st.trajectoryPeek = false;
+          st.trajectoryScroll = view.start;
+        }
+        bump();
+        return;
+      }
       if (!ev || st.modal) {
         draggingScrollbarRef.current = false;
         selectionDragRef.current = null;
@@ -2441,17 +2489,28 @@ export function AgentikTuiApp({
 
     if (st.modal === "trajectory") {
       const items = buildTrajectoryItems(st.timeline);
+      const selIdx = items.length > 0 ? ((st.modalIdx % items.length) + items.length) % items.length : 0;
       if (key.escape || (key.ctrl && input === "t")) {
         st.modal = null;
         st.trajectoryPeek = false;
+        st.trajectoryExpanded = [];
+        st.trajectoryScroll = null;
       } else if (key.upArrow && items.length > 0) {
-        st.modalIdx = (st.modalIdx - 1 + items.length) % items.length;
+        st.modalIdx = (selIdx - 1 + items.length) % items.length;
+        st.trajectoryScroll = null;
       } else if (key.downArrow && items.length > 0) {
-        st.modalIdx = (st.modalIdx + 1) % items.length;
-      } else if (input === " " && items.length > 0) {
-        st.trajectoryPeek = !st.trajectoryPeek;
+        st.modalIdx = (selIdx + 1) % items.length;
+        st.trajectoryScroll = null;
+      } else if ((input === " " || key.rightArrow || key.leftArrow) && items.length > 0) {
+        const mode = key.rightArrow ? "expand" : key.leftArrow ? "collapse" : "toggle";
+        const baseExpanded = st.trajectoryPeek
+          ? toggleTrajectoryStep(st.trajectoryExpanded, selIdx, { mode: "expand", itemCount: items.length })
+          : st.trajectoryExpanded;
+        st.trajectoryExpanded = toggleTrajectoryStep(baseExpanded, selIdx, { mode, itemCount: items.length });
+        st.trajectoryPeek = false;
+        st.trajectoryScroll = null;
       } else if (key.return && items.length > 0) {
-        const picked = items[st.modalIdx % items.length];
+        const picked = items[selIdx];
         const layout = layoutRef.current;
         if (picked && layout.entryLineOffsets?.has(picked.timelineIndex)) {
           const lineIdx = layout.entryLineOffsets.get(picked.timelineIndex);
@@ -2462,6 +2521,8 @@ export function AgentikTuiApp({
         }
         st.modal = null;
         st.trajectoryPeek = false;
+        st.trajectoryExpanded = [];
+        st.trajectoryScroll = null;
       }
       bump();
       return;
@@ -2744,10 +2805,15 @@ export function AgentikTuiApp({
     stateRef.current.maxScroll = layout.maxScroll;
   }, []);
 
+  const handleTrajectoryView = useCallback((view) => {
+    trajectoryViewRef.current = view;
+  }, []);
+
   return h(AgentikTuiView, {
     state: stateRef.current,
     cols,
     rows,
     onLayout: handleLayout,
+    onTrajectoryView: handleTrajectoryView,
   });
 }

@@ -529,7 +529,45 @@ test("TUI shows header update badge and toast notification cleanly on compact 24
   const lines = frame.split("\n");
   assert.equal(lines.length, 24);
   assert.match(frame, /↑ v2\.2\.15/);
+  assert.match(frame, /↑ Update v2\.2\.15 tersedia · Keluar \(\/exit\) lalu jalankan: acode update/);
   assert.match(frame, /Update tersedia: v2\.2\.15 — jalankan "acode update" di terminal/);
   assert.match(frame, /❯/);
+
+  // Even after toast expires, the persistent update guidance strip below chat stays visible
+  const afterToastFrame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["src/cli.js"],
+        gitChangedFiles: [],
+        undoCount: 0,
+        sidebarOpen: false,
+        config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+        usageTotals: { prompt: 0, completion: 0, total: 0, cached: 0 },
+        lastPromptTokens: 0,
+        timeline: [{ kind: "user", text: "halo" }],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: null,
+        modalIdx: 0,
+        sessionList: [],
+        slashIdx: 0,
+        fileIdx: 0,
+        pendingConfirm: null,
+        updateInfo: { currentVersion: "2.2.14", latestVersion: "2.2.15", command: UPDATE_COMMAND },
+        toast: "",
+      },
+      120,
+      24
+    ).frame
+  );
+  assert.equal(afterToastFrame.split("\n").length, 24);
+  assert.match(afterToastFrame, /↑ Update v2\.2\.15 tersedia · Keluar \(\/exit\) lalu jalankan: acode update \(atau npm i -g agentikcode@latest\)/);
 });
 

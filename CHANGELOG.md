@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.18] - 2026-12-24
+
+### Added
+- Added per-step inline dropdowns in the Trajectory Inspector modal (`Ctrl+T` / `/trajectory`), allowing users to click or toggle individual steps to inspect their full details.
+- Added a persistent 1-line update guidance strip below the chat timeline (`↑ Update vX.Y.Z tersedia · Keluar (/exit) lalu jalankan: acode update (atau npm i -g agentikcode@latest)`) whenever a newer version is available, with height-aware layout calculation.
+
 ## [2.2.17] - 2026-12-24
 
 ### Added

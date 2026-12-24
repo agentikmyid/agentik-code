@@ -1,5 +1,6 @@
 import { fetchAvailableModels, mergeLiveModelsWithCatalog, parseSseStream } from "../src/client.js";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -15,6 +16,7 @@ import {
   renderTuiFrame,
   resolveSlashEnter,
 } from "../src/tui/app.js";
+import { buildTrajectoryView, toggleTrajectoryStep } from "../src/tui/ink/Modals.js";
 import { formatElapsed } from "../src/tui/constants.js";
 import {
   buildBottomRowFillEscape,
@@ -2182,6 +2184,102 @@ test("Prompt queue restores queued prompt on abort or turn failure and renders c
   );
   assert.match(frame, /Antrian \(1\): "jalankan npm test setelah ini"/);
   assert.match(frame, /Esc tarik kembali/);
+});
+
+test("Trajectory Inspector supports per-step inline dropdowns, exact click coordinates, and mouse toggle", async () => {
+  // 1. toggleTrajectoryStep helper
+  assert.deepEqual(toggleTrajectoryStep([], 1, { itemCount: 4 }), [1]);
+  assert.deepEqual(toggleTrajectoryStep([1], 3, { itemCount: 4 }), [1, 3]);
+  assert.deepEqual(toggleTrajectoryStep([1, 3], 1, { itemCount: 4 }), [3]);
+  assert.deepEqual(toggleTrajectoryStep([3], 2, { mode: "expand", itemCount: 4 }), [2, 3]);
+  assert.deepEqual(toggleTrajectoryStep([2, 3], 3, { mode: "collapse", itemCount: 4 }), [2]);
+
+  const timeline = [
+    { kind: "user", text: "cek bug login\nbaris kedua prompt" },
+    {
+      kind: "tool",
+      id: "t1",
+      name: "read_file",
+      summary: "read_file(src/auth.js)",
+      status: "ok",
+      durationMs: 24,
+      args: { path: "src/auth.js" },
+      preview: "export function login() { return true; }",
+    },
+    { kind: "assistant", text: "Sudah diperbaiki di src/auth.js.", reasoning: "Analisa alur auth" },
+  ];
+
+  // 2. Multi-step inline expansion & exact row coordinate alignment (listTopRow = 9 => line index 8)
+  const state = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: ["AGENTS.md"],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", showThinking: true, verbose: false },
+    usageTotals: { prompt: 10, completion: 5, total: 15 },
+    timeline,
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    busy: false,
+    modal: "trajectory",
+    modalIdx: 0,
+    trajectoryExpanded: [0, 1],
+    trajectoryScroll: 0,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const view = buildTrajectoryView(state, { maxRows: 16, maxWidth: 94 });
+  assert.equal(view.listTopRow, 9);
+  assert.equal(view.expandedSet.size, 2);
+
+  const rendered = stripAnsi(renderTuiFrame(state, 100, 30).frame);
+  const lines = rendered.split("\n");
+  assert.match(lines[view.listTopRow - 1], /▾ ■ Turn 1: cek bug login/);
+  assert.match(rendered, /baris kedua prompt/);
+  assert.match(rendered, /▾ ✓ read_file\(src\/auth\.js\) \(24 ms\)/);
+  assert.match(rendered, /export function login\(\) \{ return true; \}/);
+  assert.match(rendered, /2 terbuka/);
+
+  // 3. Interactive mouse click on trajectory step toggles dropdown open and closed
+  const mouseEmitter = new EventEmitter();
+  const instance = renderInk(
+    React.createElement(AgentikTuiApp, {
+      workspaceRoot: process.cwd(),
+      config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      initialSession: { id: "sess_traj_click", timeline },
+      mouseEmitter,
+    })
+  );
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    // Open Trajectory Inspector via Ctrl+T (\x14)
+    instance.stdin.write("\x14");
+    await new Promise((r) => setTimeout(r, 80));
+    let plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /TRAJECTORY INSPECTOR · 4 LANGKAH/);
+    assert.doesNotMatch(plain, /baris kedua prompt/);
+
+    // Click row 9 (step 0: Turn 1) to expand dropdown
+    mouseEmitter.emit("pointer", { action: "down", x: 10, y: 9 });
+    await new Promise((r) => setTimeout(r, 60));
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /▾ ■ Turn 1: cek bug login/);
+    assert.match(plain, /baris kedua prompt/);
+
+    // Click row 9 again to collapse dropdown
+    mouseEmitter.emit("pointer", { action: "down", x: 10, y: 9 });
+    await new Promise((r) => setTimeout(r, 60));
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /▸ ■ Turn 1: cek bug login/);
+    assert.doesNotMatch(plain, /baris kedua prompt/);
+  } finally {
+    instance.unmount();
+  }
 });
 
 

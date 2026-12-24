@@ -19,7 +19,135 @@ function formatSessionWorkspace(workspaceRoot) {
   return parts.length > 0 ? parts[parts.length - 1] : raw;
 }
 
-export function ModalOverlay({ state, palette }) {
+const MAX_TRAJECTORY_DETAIL_LINES = 10;
+
+function normalizeExpandedSet(state, selIdx, itemCount) {
+  const set = new Set();
+  const raw = state?.trajectoryExpanded;
+  if (raw instanceof Set) {
+    for (const idx of raw) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < itemCount) set.add(idx);
+    }
+  } else if (Array.isArray(raw)) {
+    for (const idx of raw) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < itemCount) set.add(idx);
+    }
+  }
+  if (state?.trajectoryPeek && itemCount > 0) {
+    set.add(selIdx);
+  }
+  return set;
+}
+
+export function toggleTrajectoryStep(expanded, stepIdx, { mode = "toggle", itemCount = Infinity } = {}) {
+  const next = new Set();
+  if (expanded instanceof Set || Array.isArray(expanded)) {
+    for (const idx of expanded) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < itemCount) next.add(idx);
+    }
+  }
+  if (!Number.isInteger(stepIdx) || stepIdx < 0 || stepIdx >= itemCount) {
+    return [...next].sort((a, b) => a - b);
+  }
+  if (mode === "expand") {
+    next.add(stepIdx);
+  } else if (mode === "collapse") {
+    next.delete(stepIdx);
+  } else {
+    if (next.has(stepIdx)) next.delete(stepIdx);
+    else next.add(stepIdx);
+  }
+  return [...next].sort((a, b) => a - b);
+}
+
+export function buildTrajectoryView(state, { maxRows = 14, maxWidth = 86 } = {}) {
+  const items = buildTrajectoryItems(state?.timeline);
+  const selIdx = items.length > 0 ? ((Number(state?.modalIdx || 0) % items.length) + items.length) % items.length : 0;
+  const expandedSet = normalizeExpandedSet(state, selIdx, items.length);
+  const safeWidth = Math.max(30, Number(maxWidth) || 86);
+  const labelMax = Math.max(20, safeWidth - 18);
+  const detailMax = Math.max(20, safeWidth - 9);
+
+  const rows = [];
+  let selRowIdx = 0;
+  let selEndRowIdx = 0;
+
+  for (let stepIdx = 0; stepIdx < items.length; stepIdx++) {
+    const item = items[stepIdx];
+    const isSel = stepIdx === selIdx;
+    const isExpanded = expandedSet.has(stepIdx);
+    const dur = typeof item.durationMs === "number" ? ` (${item.durationMs} ms)` : "";
+    const chevron = isExpanded ? "▾" : "▸";
+    const rowIndex = rows.length;
+    if (isSel) {
+      selRowIdx = rowIndex;
+      selEndRowIdx = rowIndex;
+    }
+    rows.push({
+      kind: "step",
+      stepIdx,
+      isSel,
+      isExpanded,
+      text: `${isSel ? "› " : "  "}${chevron} ${item.icon} ${clip(item.label, labelMax)}${dur}`,
+    });
+
+    if (isExpanded) {
+      const rawDetailLines = String(item.detail || "").split(/\r?\n/);
+      const shownDetail = rawDetailLines.slice(0, MAX_TRAJECTORY_DETAIL_LINES);
+      rows.push({
+        kind: "detail_header",
+        stepIdx,
+        isSel,
+        text: `     │ ■ DETAIL: ${clip(item.label, Math.max(16, safeWidth - 18))}`,
+      });
+      for (let j = 0; j < shownDetail.length; j++) {
+        rows.push({
+          kind: "detail_line",
+          stepIdx,
+          isSel,
+          text: `     │ ${clip(shownDetail[j], detailMax)}`,
+        });
+      }
+      if (rawDetailLines.length > MAX_TRAJECTORY_DETAIL_LINES) {
+        rows.push({
+          kind: "detail_more",
+          stepIdx,
+          isSel,
+          text: `     └ … (+${rawDetailLines.length - MAX_TRAJECTORY_DETAIL_LINES} baris lagi · Enter lompat ke timeline)`,
+        });
+      }
+      if (isSel) {
+        selEndRowIdx = rows.length - 1;
+      }
+    }
+  }
+
+  const viewportRows = Math.max(3, Number(maxRows) || 14);
+  const maxScroll = Math.max(0, rows.length - viewportRows);
+  let start;
+  if (typeof state?.trajectoryScroll === "number" && Number.isFinite(state.trajectoryScroll)) {
+    start = Math.max(0, Math.min(Math.round(state.trajectoryScroll), maxScroll));
+  } else {
+    start = Math.max(0, Math.min(selRowIdx - Math.floor(viewportRows / 3), maxScroll));
+    if (selEndRowIdx >= start + viewportRows) {
+      start = Math.min(selRowIdx, Math.max(0, Math.min(maxScroll, selEndRowIdx - viewportRows + 1)));
+    }
+  }
+
+  return {
+    items,
+    selIdx,
+    expandedSet,
+    rows,
+    visibleRows: rows.slice(start, start + viewportRows),
+    start,
+    maxScroll,
+    viewportRows,
+    listTopRow: 9,
+  };
+}
+
+export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92, onTrajectoryView = null }) {
   if (!state.modal) return null;
 
   if (state.modal === "models") {
@@ -221,12 +349,19 @@ export function ModalOverlay({ state, palette }) {
   }
 
   if (state.modal === "trajectory") {
-    const items = buildTrajectoryItems(state.timeline);
-    const selIdx = items.length > 0 ? ((state.modalIdx % items.length) + items.length) % items.length : 0;
-    const activeItem = items[selIdx] || null;
-    const windowSize = state.trajectoryPeek ? 8 : 14;
-    const start = Math.max(0, Math.min(selIdx - Math.floor(windowSize / 2), Math.max(0, items.length - windowSize)));
-    const shown = items.slice(start, start + windowSize);
+    const view = buildTrajectoryView(state, {
+      maxRows: Math.max(3, (Number(modalHeight) || 22) - 7),
+      maxWidth: Math.max(30, (Number(modalWidth) || 92) - 6),
+    });
+    if (typeof onTrajectoryView === "function") {
+      onTrajectoryView(view);
+    }
+    const { items, expandedSet, rows, visibleRows, start } = view;
+    const scrollHint =
+      rows.length > visibleRows.length
+        ? ` · baris ${start + 1}-${start + visibleRows.length}/${rows.length}`
+        : "";
+    const expandedHint = expandedSet.size > 0 ? ` · ${expandedSet.size} terbuka` : "";
 
     return h(
       Box,
@@ -242,54 +377,55 @@ export function ModalOverlay({ state, palette }) {
       },
       h(
         Text,
-        { color: palette.indigo, bold: true },
-        `■ TRAJECTORY INSPECTOR · ${items.length} LANGKAH`
+        { color: palette.indigo, bold: true, wrap: "truncate-end" },
+        `■ TRAJECTORY INSPECTOR · ${items.length} LANGKAH${expandedHint}${scrollHint}`
       ),
       h(
         Text,
-        { color: palette.subtle || palette.muted },
-        "↑/↓ pilih · Space lihat detail · Enter lompat ke timeline · Esc / Ctrl+T tutup"
+        { color: palette.subtle || palette.muted, wrap: "truncate-end" },
+        "Klik / Space / →← buka-tutup isi step · ↑/↓ / Scroll · Enter lompat · Esc tutup"
       ),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },
         items.length === 0
           ? h(Text, { color: palette.subtle || palette.muted }, "Belum ada langkah pada sesi ini.")
-          : shown.map((item, relIdx) => {
-              const absIdx = start + relIdx;
-              const isSel = absIdx === selIdx;
-              const dur = typeof item.durationMs === "number" ? ` (${item.durationMs} ms)` : "";
+          : visibleRows.map((row, relIdx) => {
+              const key = `traj-${start + relIdx}-${row.kind}-${row.stepIdx}`;
+              if (row.kind === "step") {
+                return h(
+                  Text,
+                  {
+                    key,
+                    color: row.isSel ? palette.goldBright : row.isExpanded ? palette.cyan : palette.text,
+                    bold: row.isSel || row.isExpanded,
+                    inverse: row.isSel,
+                    wrap: "truncate-end",
+                  },
+                  row.text
+                );
+              }
+              if (row.kind === "detail_header") {
+                return h(
+                  Text,
+                  { key, color: palette.cyan, bold: true, wrap: "truncate-end" },
+                  row.text
+                );
+              }
+              if (row.kind === "detail_more") {
+                return h(
+                  Text,
+                  { key, color: palette.subtle || palette.muted, italic: true, wrap: "truncate-end" },
+                  row.text
+                );
+              }
               return h(
                 Text,
-                {
-                  key: `traj-${absIdx}`,
-                  color: isSel ? palette.goldBright : palette.text,
-                  bold: isSel,
-                  inverse: isSel,
-                },
-                `${isSel ? "▸ " : "  "}${item.icon} ${clip(item.label, 62)}${dur}`
+                { key, color: palette.muted, wrap: "truncate-end" },
+                row.text
               );
             })
-      ),
-      state.trajectoryPeek && activeItem
-        ? h(
-            Box,
-            {
-              flexDirection: "column",
-              borderStyle: "single",
-              borderColor: palette.border,
-              backgroundColor: palette.bg,
-              borderBackgroundColor: palette.surface,
-              paddingX: 1,
-              marginTop: 1,
-            },
-            h(Text, { color: palette.cyan, bold: true }, `■ DETAIL: ${activeItem.label}`),
-            ...String(activeItem.detail || "")
-              .split(/\r?\n/)
-              .slice(0, 6)
-              .map((line, i) => h(Text, { key: `det-${i}`, color: palette.muted }, clip(line, 88)))
-          )
-        : null
+      )
     );
   }
 

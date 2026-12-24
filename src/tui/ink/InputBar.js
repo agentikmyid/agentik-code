@@ -154,6 +154,26 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
         )
       : null,
 
+    // Persistent update guidance strip below chat (when newer npm version is available)
+    state.updateInfo?.latestVersion
+      ? h(
+          Box,
+          { paddingX: 1, width: "100%" },
+          h(
+            Text,
+            { color: palette.goldBright, wrap: "truncate-end" },
+            h(Text, { color: palette.goldBright, bold: true }, `↑ Update v${state.updateInfo.latestVersion} tersedia`),
+            h(Text, { color: palette.muted }, " · Keluar (/exit) lalu jalankan: "),
+            h(Text, { color: palette.cyan, bold: true }, "acode update"),
+            h(
+              Text,
+              { color: palette.subtle || palette.muted },
+              ` (atau ${state.updateInfo.command || "npm i -g agentikcode@latest"})`
+            )
+          )
+        )
+      : null,
+
     // Main prompt box
     h(
       Box,
