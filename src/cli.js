@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
 import { fetchAvailableModels } from "./client.js";
 import { buildInitPrompt, parseInitArgs } from "./init.js";
-import { createMcpManager, formatMcpStatusSummary } from "./mcp.js";
+import { createMcpManager, formatMcpStatusSummary, loadMcpServerConfigs } from "./mcp.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
@@ -202,28 +202,101 @@ async function readPipedStdin(maxBytes = 48 * 1024) {
   });
 }
 
-async function runDoctor(config, io) {
-  io.log("Memeriksa konektivitas Agentik.my.id...\n");
+export async function runDoctor(config, io, deps = {}) {
+  const fetchImpl = deps.fetchImpl || fetch;
+  const checkForUpdatesImpl = deps.checkForUpdatesImpl ?? checkForUpdates;
+  const loadMcpImpl = deps.loadMcpServerConfigsImpl || loadMcpServerConfigs;
+  const spawnSyncImpl = deps.spawnSyncImpl || spawnSync;
+  const workspaceRoot = deps.workspaceRoot || process.cwd();
+  const nodeVersion = deps.nodeVersion || process.version;
+  const platform = deps.platform || process.platform;
+  const timeoutMs = Number(deps.timeoutMs) > 0 ? Number(deps.timeoutMs) : 5000;
+
+  io.log(style.bold(`Agentik Code Doctor (v${VERSION})`));
+  io.log("");
+
+  // 1. Environment (Node & Git)
+  const major = Number(String(nodeVersion).replace(/^v/i, "").split(".")[0]) || 0;
+  if (major >= 22) {
+    io.log(style.green(`[OK] Runtime: Node ${nodeVersion} (${platform})`));
+  } else {
+    io.log(style.yellow(`[WARN] Runtime: Node ${nodeVersion} (${platform}) — disarankan Node >= 22`));
+  }
+
+  try {
+    const gitRes = spawnSyncImpl("git", ["--version"], { encoding: "utf8", timeout: 3000, windowsHide: true });
+    if (gitRes && gitRes.status === 0 && gitRes.stdout) {
+      io.log(style.green(`[OK] Git: ${String(gitRes.stdout).trim()}`));
+    } else {
+      io.log(style.yellow("[WARN] Git tidak ditemukan di PATH (fitur /diff & /commit tidak tersedia)"));
+    }
+  } catch {
+    io.log(style.yellow("[WARN] Git tidak ditemukan di PATH (fitur /diff & /commit tidak tersedia)"));
+  }
+
+  // 2. Provider, Auth & Endpoint Connectivity
+  const modeLabel = config.isLocal ? `Local AI (${config.localName || "Local"})` : "Agentik.my.id";
+  const keyLabel = config.apiKey
+    ? maskApiKey(config.apiKey)
+    : config.isLocal
+      ? "tanpa API key (local)"
+      : "belum diset";
+  io.log(style.dim(`     Mode: ${modeLabel} | Model: ${config.model} | Key: ${keyLabel}`));
+  io.log(style.dim(`     Endpoint: ${config.baseUrl}`));
+
+  let exitCode = 0;
   const t0 = performance.now();
   try {
     const headers = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {};
-    const res = await fetch(`${config.baseUrl}/models`, { headers });
+    const signal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
+    const res = await fetchImpl(`${config.baseUrl}/models`, { headers, ...(signal ? { signal } : {}) });
     const ms = Math.round(performance.now() - t0);
 
-    if (config.apiKey && res.ok) {
-      io.log(style.green(`[OK] API Gateway terautentikasi (${ms} ms) — siap coding dengan model ${config.model}`));
-      return 0;
-    }
-    if (!config.apiKey && res.status === 401) {
+    if (res.ok && (config.apiKey || config.isLocal)) {
+      const label = config.isLocal ? "Endpoint lokal" : "API Gateway terautentikasi";
+      io.log(style.green(`[OK] ${label} (${ms} ms) — siap coding dengan model ${config.model}`));
+    } else if (!config.apiKey && !config.isLocal && res.status === 401) {
       io.log(style.yellow(`[OK] Gateway reachable (${ms} ms), tapi API Key belum diset. Jalankan "acode login".`));
-      return 0;
+    } else {
+      const hint = config.isLocal
+        ? "Pastikan server AI lokal aktif dan mendukung endpoint /v1/models."
+        : `Cek API Key di ${ENDPOINTS.dashboard}`;
+      io.error(style.red(`[WARN] Endpoint merespons HTTP ${res.status} (${ms} ms). ${hint}`));
+      exitCode = 1;
     }
-    io.error(style.red(`[WARN] Gateway merespons HTTP ${res.status} (${ms} ms). Cek API Key di ${ENDPOINTS.dashboard}`));
-    return 1;
   } catch (err) {
     io.error(style.red(`[FAIL] Gagal menjangkau ${config.baseUrl}: ${err.message}`));
-    return 1;
+    exitCode = 1;
   }
+
+  // 3. MCP Config Check (static validation, no heavy server spawn)
+  try {
+    const mcp = loadMcpImpl(workspaceRoot);
+    const names = Object.keys(mcp?.servers || {});
+    if (names.length > 0) {
+      io.log(style.green(`[OK] MCP: ${names.length} server terkonfigurasi (${names.join(", ")})`));
+    } else {
+      io.log(style.dim("[INFO] MCP: Belum ada server terkonfigurasi (.agentik/mcp.json)"));
+    }
+  } catch (err) {
+    io.log(style.yellow(`[WARN] MCP config error: ${err.message}`));
+  }
+
+  // 4. Version / Update Check
+  if (checkForUpdatesImpl) {
+    try {
+      const updateInfo = await checkForUpdatesImpl({ force: false });
+      if (updateInfo?.latestVersion) {
+        io.log(style.yellow(`[UPDATE] Tersedia v${updateInfo.latestVersion} (saat ini v${VERSION}) — jalankan "acode update"`));
+      } else {
+        io.log(style.green(`[OK] Versi: v${VERSION} (terbaru)`));
+      }
+    } catch {
+      io.log(style.dim(`[INFO] Versi: v${VERSION} (cek npm dilewati)`));
+    }
+  }
+
+  return exitCode;
 }
 
 async function verifyApiKey(baseUrl, apiKey) {

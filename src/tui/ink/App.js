@@ -213,6 +213,28 @@ export function tryAutoAttachPastedImages(pastedText, workspaceRoot, pendingAtta
   return { handled: true, attached, skippedLimit, warnings };
 }
 
+export function resolveQueuedPromptsAfterTurn(queuedPrompts, { aborted = false, failed = false, currentInput = "" } = {}) {
+  if (!Array.isArray(queuedPrompts) || queuedPrompts.length === 0) {
+    return { action: "none" };
+  }
+  if (aborted || failed) {
+    let restoredInput = null;
+    if (!currentInput) {
+      restoredInput = queuedPrompts.shift() || null;
+    }
+    const droppedCount = queuedPrompts.length;
+    queuedPrompts.length = 0;
+    return {
+      action: "restore",
+      reason: aborted ? "aborted" : "failed",
+      restoredInput,
+      droppedCount,
+    };
+  }
+  const nextPrompt = queuedPrompts.shift() || "";
+  return nextPrompt ? { action: "run", nextPrompt } : { action: "none" };
+}
+
 function getLatestPromptTokens(timeline) {
   if (!Array.isArray(timeline)) return 0;
   for (let i = timeline.length - 1; i >= 0; i--) {
@@ -265,7 +287,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
   const filePopupCount = filePopup.items.length;
   const popupHeight = slashPopupCount > 0 ? slashPopupCount + 2 : filePopupCount > 0 ? filePopupCount + 2 : 0;
   const headerHeight = 3;
-  const inputBoxHeight = Math.min(inputLines, 6) + 3;
+  const queuedStripHeight = Array.isArray(state.queuedPrompts) && state.queuedPrompts.length > 0 ? 1 : 0;
+  const attachStripHeight = Array.isArray(state.pendingAttachments) && state.pendingAttachments.length > 0 ? 1 : 0;
+  const inputBoxHeight = Math.min(inputLines, 6) + 3 + queuedStripHeight + attachStripHeight;
   const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
   const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
 
@@ -1642,6 +1666,7 @@ export function AgentikTuiApp({
       let currentAssistant = null;
       const toolEntries = new Map();
       let wasAborted = false;
+      let turnFailed = false;
 
       try {
         await runAgentTurn({
@@ -1857,6 +1882,7 @@ export function AgentikTuiApp({
                 pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
                 break;
               case "loop_detected":
+                turnFailed = true;
                 pushSystem(`⚠ Loop dihentikan otomatis (${ev.reason || "pembacaan berulang"}).`, "warn");
                 break;
             }
@@ -1868,6 +1894,7 @@ export function AgentikTuiApp({
           },
         });
       } catch (err) {
+        turnFailed = true;
         pushSystem(`Error: ${err.message}`, "error");
       } finally {
         const aborted = wasAborted || Boolean(activeControllerRef.current?.signal?.aborted);
@@ -1901,22 +1928,25 @@ export function AgentikTuiApp({
         bump();
 
         if (!cleanedUpRef.current && st.queuedPrompts.length > 0) {
-          if (aborted) {
-            if (!st.input) {
-              const restored = st.queuedPrompts.shift();
-              st.input = restored;
-              st.cursor = restored.length;
+          const queueDecision = resolveQueuedPromptsAfterTurn(st.queuedPrompts, {
+            aborted,
+            failed: turnFailed,
+            currentInput: st.input,
+          });
+          if (queueDecision.action === "restore") {
+            if (queueDecision.restoredInput) {
+              st.input = queueDecision.restoredInput;
+              st.cursor = queueDecision.restoredInput.length;
             }
-            const dropped = st.queuedPrompts.length;
-            st.queuedPrompts.length = 0;
+            const prefix = queueDecision.reason === "aborted" ? "Giliran dibatalkan" : "Giliran sebelumnya gagal";
             showToast(
-              dropped > 0
-                ? `Giliran dibatalkan — 1 antrian dikembalikan ke chat box, ${dropped} lainnya dibersihkan.`
-                : "Giliran dibatalkan — pesan antrian dikembalikan ke chat box.",
+              queueDecision.droppedCount > 0
+                ? `${prefix} — 1 antrian dikembalikan ke chat box, ${queueDecision.droppedCount} lainnya dibersihkan.`
+                : `${prefix} — pesan antrian dikembalikan ke chat box.`,
               3200
             );
-          } else {
-            const nextPrompt = st.queuedPrompts.shift();
+          } else if (queueDecision.action === "run") {
+            const nextPrompt = queueDecision.nextPrompt;
             setImmediate(() => {
               if (!cleanedUpRef.current && !st.busy && nextPrompt) {
                 void submitPrompt(nextPrompt);

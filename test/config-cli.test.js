@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli } from "../src/cli.js";
+import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli, runDoctor } from "../src/cli.js";
 import { fetchAvailableModels } from "../src/client.js";
 import { isLocalBaseUrl, loadSavedConfig, parseLocalCommandArgs, resolveModelAlias, resolveRuntimeConfig, saveConfig, VERSION } from "../src/config.js";
 
@@ -179,4 +179,63 @@ test("/local provider presets, URL detection, config preservation, and keyless m
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("runDoctor checks runtime, git, local/cloud endpoint, MCP config, and npm update", async () => {
+  const logs = [];
+  const errs = [];
+  const io = {
+    log: (m) => logs.push(m),
+    error: (m) => errs.push(m),
+    write: () => {},
+  };
+
+  // Keyless local provider succeeds cleanly + reports MCP servers & update notice
+  const localCode = await runDoctor(
+    {
+      isLocal: true,
+      localName: "Ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      apiKey: "",
+      model: "qwen2.5-coder:7b",
+    },
+    io,
+    {
+      fetchImpl: async () => ({ ok: true, status: 200 }),
+      loadMcpServerConfigsImpl: () => ({ servers: { filesystem: { command: "npx" } }, sources: [".agentik/mcp.json"] }),
+      checkForUpdatesImpl: async () => ({ currentVersion: VERSION, latestVersion: "9.9.9" }),
+      spawnSyncImpl: () => ({ status: 0, stdout: "git version 2.47.0\n" }),
+      nodeVersion: "v22.12.0",
+      platform: "win32",
+    }
+  );
+  assert.equal(localCode, 0);
+  assert.equal(errs.length, 0);
+  const out = logs.join("\n");
+  assert.match(out, /Node v22\.12\.0/);
+  assert.match(out, /git version 2\.47\.0/);
+  assert.match(out, /Endpoint lokal/);
+  assert.match(out, /MCP: 1 server terkonfigurasi \(filesystem\)/);
+  assert.match(out, /Tersedia v9\.9\.9/);
+
+  // Cloud endpoint error returns exit code 1
+  const failLogs = [];
+  const failErrs = [];
+  const failCode = await runDoctor(
+    {
+      isLocal: false,
+      baseUrl: "https://api.agentik.my.id/v1",
+      apiKey: "agtk_live_invalid1234",
+      model: "gemini-4-hydrogen",
+    },
+    { log: (m) => failLogs.push(m), error: (m) => failErrs.push(m), write: () => {} },
+    {
+      fetchImpl: async () => ({ ok: false, status: 403 }),
+      loadMcpServerConfigsImpl: () => ({ servers: {}, sources: [] }),
+      checkForUpdatesImpl: async () => null,
+      spawnSyncImpl: () => ({ status: 1, stdout: "" }),
+    }
+  );
+  assert.equal(failCode, 1);
+  assert.match(failErrs.join("\n"), /HTTP 403/);
 });

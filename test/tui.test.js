@@ -31,6 +31,7 @@ import { join } from "node:path";
 import {
   buildAutoCommitPrompt,
   collectWorkspaceGitDiff,
+  resolveQueuedPromptsAfterTurn,
   resolveRenderRows,
   tryAutoAttachPastedImages,
 } from "../src/tui/ink/App.js";
@@ -2118,6 +2119,69 @@ test("Timeline renders elapsed seconds and token count below completed assistant
     ).frame
   );
   assert.doesNotMatch(streamingFrame, /0\.5s · 100 tok/);
+});
+
+test("Prompt queue restores queued prompt on abort or turn failure and renders compact preview strip", () => {
+  // 1. Success runs next queued prompt
+  const q1 = ["jalankan npm test", "update readme"];
+  const runRes = resolveQueuedPromptsAfterTurn(q1, { aborted: false, failed: false, currentInput: "" });
+  assert.deepEqual(runRes, { action: "run", nextPrompt: "jalankan npm test" });
+  assert.deepEqual(q1, ["update readme"]);
+
+  // 2. Failure restores first queued prompt and drops extras instead of running blindly
+  const q2 = ["commit perubahan", "push"];
+  const failRes = resolveQueuedPromptsAfterTurn(q2, { aborted: false, failed: true, currentInput: "" });
+  assert.deepEqual(failRes, {
+    action: "restore",
+    reason: "failed",
+    restoredInput: "commit perubahan",
+    droppedCount: 1,
+  });
+  assert.equal(q2.length, 0);
+
+  // 3. Abort with existing draft input keeps draft intact and clears queue
+  const q3 = ["lanjutan"];
+  const abortRes = resolveQueuedPromptsAfterTurn(q3, { aborted: true, failed: false, currentInput: "draft" });
+  assert.deepEqual(abortRes, {
+    action: "restore",
+    reason: "aborted",
+    restoredInput: null,
+    droppedCount: 1,
+  });
+  assert.equal(q3.length, 0);
+
+  // 4. Compact 24-row frame shows queued prompt preview strip cleanly
+  const frame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["AGENTS.md"],
+        gitChangedFiles: [],
+        sidebarOpen: false,
+        config: { model: "gemini-4-hydrogen", showThinking: true, verbose: false },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        timeline: [{ kind: "user", text: "sedang jalan" }],
+        queuedPrompts: ["jalankan npm test setelah ini"],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: true,
+        busyStartedAt: Date.now() - 2000,
+        statusText: "Bekerja...",
+        spinnerFrame: 1,
+        modal: null,
+        modalIdx: 0,
+        slashIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      100,
+      24
+    ).frame
+  );
+  assert.match(frame, /Antrian \(1\): "jalankan npm test setelah ini"/);
+  assert.match(frame, /Esc tarik kembali/);
 });
 
 

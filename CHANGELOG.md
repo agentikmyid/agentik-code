@@ -4,6 +4,40 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.17] - 2026-12-24
+
+### Added
+- Expanded `acode doctor` diagnostics: checks Node.js (`>=22`), Git availability, Local AI / Agentik.my.id endpoint connectivity with 5s timeout, static MCP server config validation, and npm update status.
+- Added a compact 1-line queued prompt preview strip above `InputBar` (`⏳ Antrian (N): "..." · Esc tarik kembali`) with height-aware layout calculation.
+
+### Fixed
+- Hardened TUI prompt queue (`resolveQueuedPromptsAfterTurn`) so failed turns (API/network errors or `loop_detected`) restore the queued prompt to the input box instead of executing blindly.
+- Fixed `acode doctor` false `[WARN] HTTP 200` on keyless `/local` AI endpoints.
+
+## [2.2.16] - 2026-12-24
+
+### Fixed
+- On Windows, exit cleanly after startup auto-update instead of spawning a nested child TUI process over a shared `CONIN$` handle (preventing TUI keyboard input hang).
+
+## [2.2.15] - 2026-12-24
+
+### Changed
+- Removed the in-TUI `/update` slash command while keeping the header update badge (`↑ vX.Y.Z`) and periodic background update toast notifications active.
+
+### Fixed
+- Supported workspace paths containing spaces and quotes (e.g. `acode -C D:\TEKSINI AGENTIK`, `acode "D:\TEKSINI AGENTIK"`, `--dir=...`, and `/workspace`).
+
+## [2.2.14] - 2026-12-24
+
+### Added
+- Displayed elapsed seconds and token usage count below completed assistant replies in the TUI timeline.
+
+## [2.2.11] - 2026-12-23
+
+### Added
+- `/local` command for keyless or custom local OpenAI-compatible AI providers (Ollama, LM Studio, vLLM, llama.cpp).
+- Upgraded `/init` to OpenCode-style agentic codebase analysis and added automatic recovery for premature model stops.
+
 ## [2.2.1] - 2026-12-21
 
 ### Fixed

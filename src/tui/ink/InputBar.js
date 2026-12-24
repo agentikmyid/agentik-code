@@ -139,6 +139,21 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
         )
       : null,
 
+    // Queued prompt preview strip (when agent is busy)
+    queuedCount > 0
+      ? h(
+          Box,
+          { paddingX: 1, width: "100%" },
+          h(
+            Text,
+            { color: palette.cyan, wrap: "truncate-end" },
+            h(Text, { color: palette.cyan, bold: true }, `⏳ Antrian (${queuedCount}): `),
+            `"${String(state.queuedPrompts[0] || "").replace(/\s+/g, " ").trim().slice(0, 72)}"`,
+            h(Text, { color: palette.muted }, " · Esc tarik kembali")
+          )
+        )
+      : null,
+
     // Main prompt box
     h(
       Box,
