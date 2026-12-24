@@ -149,18 +149,19 @@ function SidebarBase({ state, palette, height = 24 }) {
   const cachedTok = Math.max(0, Number(usage.cached) || 0);
   const savedTok = Math.round(cachedTok * 0.5);
   const cachePct = usage.prompt > 0 && cachedTok > 0 ? Math.min(99, Math.round((cachedTok / usage.prompt) * 100)) : 0;
-  const innerHeight = Math.max(12, (Number(height) || 24) - 2);
+  const safeHeight = Math.max(4, Number(height) || 24);
+  const innerHeight = Math.max(2, safeHeight - 2);
   const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
   const workspaceLines = 3;
   const dividerLines = 2;
   const modifiedHeaderLines = 1;
   const footerLines = 2;
   const availableModRows = Math.max(
-    3,
+    0,
     innerHeight - sessionLines - workspaceLines - dividerLines - modifiedHeaderLines - footerLines
   );
   const hasOverflow = changed.length > availableModRows;
-  const visibleModCount = hasOverflow ? Math.max(1, availableModRows - 1) : changed.length;
+  const visibleModCount = availableModRows === 0 ? 0 : hasOverflow ? Math.max(1, availableModRows - 1) : changed.length;
   const visibleChanged = changed.slice(0, visibleModCount);
   const hiddenChangedCount = Math.max(0, changed.length - visibleModCount);
 
@@ -257,6 +258,11 @@ function SidebarBase({ state, palette, height = 24 }) {
     }
   }
 
+  // Strictly cap content rows to innerHeight - 1 so Sidebar never overflows
+  // when bottom overlays (e.g. UpdatePopupBar / ConfirmBar) shrink available height.
+  if (rows.length > innerHeight - 1) {
+    rows.length = Math.max(0, innerHeight - 1);
+  }
   // Push footer hint to the bottom of the sidebar panel
   while (rows.length < innerHeight - 1) {
     rows.push('');
@@ -267,6 +273,7 @@ function SidebarBase({ state, palette, height = 24 }) {
     Box,
     {
       width: 34,
+      height: safeHeight,
       flexShrink: 0,
       flexDirection: 'column',
       borderStyle: 'single',

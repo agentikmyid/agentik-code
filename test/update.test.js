@@ -564,3 +564,49 @@ test("update relaunch releases stdin before setRawMode(false), ignores npm stdin
   assert.equal(asyncRelaunchRes.exitCode, 42);
 });
 
+test("UpdatePopupBar with open Sidebar on compact 24-row terminal never overflows or clips InputBar", () => {
+  const frame = stripAnsi(
+    renderTuiFrame(
+      {
+        workspaceName: "agentik-code",
+        gitBranch: "main",
+        workspaceFiles: ["src/cli.js", "AGENTS.md"],
+        gitChangedFiles: ["M src/cli.js", "M src/update.js", "M src/tui/app.js", "M src/tui/ink/Sidebar.js"],
+        undoCount: 1,
+        sidebarOpen: true,
+        config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+        usageTotals: { prompt: 12000, completion: 3000, total: 15000, cached: 6000 },
+        lastPromptTokens: 12000,
+        timeline: [{ kind: "user", text: "/update" }],
+        input: "",
+        cursor: 0,
+        scrollOffset: 0,
+        busy: false,
+        busyStartedAt: 0,
+        statusText: "",
+        spinnerFrame: 0,
+        modal: "update",
+        updateModal: {
+          phase: "success",
+          currentVersion: "2.2.11",
+          info: { currentVersion: "2.2.11", latestVersion: "2.2.12", command: UPDATE_COMMAND },
+          logs: [],
+        },
+        modalIdx: 0,
+        sessionList: [],
+        slashIdx: 0,
+        fileIdx: 0,
+        pendingConfirm: null,
+        toast: "",
+      },
+      120,
+      24
+    ).frame
+  );
+  const lines = frame.split("\n");
+  assert.equal(lines.length, 24);
+  assert.match(frame, /Update v2\.2\.12 selesai/);
+  assert.match(frame, /Enter restart · Esc tutup/);
+  assert.match(frame, /❯/);
+});
+

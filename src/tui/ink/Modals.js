@@ -375,7 +375,9 @@ export function UpdatePopupBar({ state, palette }) {
     {
       flexDirection: "column",
       width: "100%",
+      height: 4,
       flexShrink: 0,
+      overflow: "hidden",
       borderStyle: "round",
       borderColor,
       backgroundColor: palette.surface,

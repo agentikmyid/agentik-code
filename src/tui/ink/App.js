@@ -328,7 +328,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     : "";
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
   const usage = state.usageTotals || {};
-  const sidebarHeight = Math.max(10, rows - headerHeight - bottomBarHeight);
+  const sidebarHeight = Math.max(4, rows - headerHeight - bottomBarHeight);
   const sidebarRenderKey = showSidebar
     ? [
         state.config?.model || "",
@@ -369,10 +369,10 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout }) {
     h(Header, { state, palette, cols, showSidebar, renderKey: headerRenderKey }),
     h(
       Box,
-      { flexDirection: "row", flexGrow: 1, width: "100%" },
+      { flexDirection: "row", flexGrow: 1, flexShrink: 1, minHeight: 0, width: "100%", overflow: "hidden" },
       h(
         Box,
-        { flexDirection: "column", flexGrow: 1 },
+        { flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflow: "hidden" },
         hasOverlayModal
           ? h(ModalOverlay, { state, palette })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
