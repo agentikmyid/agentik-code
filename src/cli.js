@@ -37,7 +37,7 @@ import {
   checkForUpdates,
   formatUpdateDetails,
   formatUpdateNotice,
-  installLatestUpdate,
+  installLatestUpdateWithProgress,
   maybeAutoUpdateOnStartup,
 } from "./update.js";
 
@@ -608,10 +608,15 @@ export async function runCli(
     if (!shouldInstall) {
       return 0;
     }
-    io.log(style.cyan(`Menjalankan ${info.command}...`));
-    const res = installLatestUpdate();
+    const res = await installLatestUpdateWithProgress({ targetVersion: info.latestVersion });
     if (res.ok) {
-      io.log(style.green(`[OK] Berhasil update ke Agentik Code v${info.latestVersion}!`));
+      const metaParts = [];
+      if (res.summary) metaParts.push(res.summary);
+      else if (typeof res.durationMs === "number" && res.durationMs > 0) {
+        metaParts.push(`${(res.durationMs / 1000).toFixed(1)}s`);
+      }
+      const meta = metaParts.length > 0 ? ` ${style.dim(`(${metaParts.join(' · ')})`)}` : "";
+      io.log(`${style.green(`[OK] Berhasil update ke Agentik Code v${info.latestVersion}!`)}${meta}`);
       return 0;
     }
     io.error(style.red(`[FAIL] Update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}.`));
@@ -1156,13 +1161,13 @@ export async function runCli(
               io.log(style.yellow(formatUpdateNotice(info)));
               const details = formatUpdateDetails(info);
               if (details) io.log(style.dim(details));
-              io.log(style.cyan(`Menginstall v${info.latestVersion} via ${info.command}...`));
-              const res = installLatestUpdate();
+              const res = await installLatestUpdateWithProgress({ targetVersion: info.latestVersion });
               if (res.ok) {
+                const meta = res.summary ? ` ${style.dim(`(${res.summary})`)}` : "";
                 io.log(
-                  style.green(
+                  `${style.green(
                     `[OK] Berhasil update ke Agentik Code v${info.latestVersion}! Tutup dan buka lagi acode untuk memakai versi baru.`
-                  )
+                  )}${meta}`
                 );
               } else {
                 io.error(

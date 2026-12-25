@@ -235,6 +235,124 @@ export function installLatestUpdateAsync(options = {}) {
   });
 }
 
+export function parseUpdateLogLine(rawLine) {
+  const line = String(rawLine || "").trim();
+  if (!line) return null;
+
+  const httpMatch = line.match(/^npm\s+http\s+fetch\s+\w+\s+\d+\s+https?:\/\/[^/\s]+\/([^\s]+)/i);
+  if (httpMatch) {
+    const rawPath = httpMatch[1].replace(/[?#].*$/, "");
+    const isTarball = rawPath.includes("/-/") || rawPath.endsWith(".tgz");
+    const pkgRaw = (isTarball ? rawPath.split("/-/")[0] : rawPath).replace(/^\/+|\/+$/g, "");
+    let pkgName = pkgRaw;
+    try {
+      pkgName = decodeURIComponent(pkgRaw);
+    } catch {
+      // keep raw
+    }
+    if (!pkgName) return isTarball ? "Mengunduh paket" : "Memeriksa registry";
+    const shortPkg = pkgName.length > 36 ? `${pkgName.slice(0, 35)}…` : pkgName;
+    return isTarball ? `Mengunduh ${shortPkg}` : `Memeriksa ${shortPkg}`;
+  }
+
+  if (/^(?:added|changed|removed|up to date)\b/i.test(line)) {
+    return "Menyelesaikan instalasi";
+  }
+
+  if (/^npm\s+(?:warn|notice|info|http|timing|sill|verb)\b/i.test(line)) {
+    return null;
+  }
+
+  const errMatch = line.match(/^npm\s+(?:error|ERR!)\s*(.+)$/i);
+  if (errMatch) {
+    const msg = errMatch[1].trim();
+    if (!msg) return null;
+    return `Error: ${msg.length > 52 ? `${msg.slice(0, 51)}…` : msg}`;
+  }
+
+  return null;
+}
+
+/**
+ * Runs global npm update asynchronously with a clean, single-line live progress spinner
+ * instead of dumping raw npm HTTP logs to the terminal.
+ */
+export async function installLatestUpdateWithProgress(options = {}) {
+  const {
+    targetVersion = "",
+    stream = process.stdout,
+    isTTY = Boolean(stream && stream.isTTY),
+    useColor = !process.env.NO_COLOR && (Boolean(stream?.isTTY) || process.env.FORCE_COLOR === "1"),
+    intervalMs = 90,
+    spawnImpl = spawn,
+    platform = process.platform,
+    onStatus = null,
+  } = options;
+
+  const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  const verLabel = targetVersion ? ` v${String(targetVersion).replace(/^v/i, "")}` : "";
+  const startedAt = Date.now();
+  let frameIdx = 0;
+  let statusText = "Menghubungi npm registry";
+  let summary = "";
+  let timer = null;
+
+  const renderLine = () => {
+    if (!isTTY || typeof stream?.write !== "function") return;
+    const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const maxCols = Math.max(28, (Number(stream.columns) || 80) - 2);
+    const prefix = `Menginstall${verLabel} · `;
+    const suffix = ` (${secs}s)`;
+    const avail = Math.max(12, maxCols - 4 - prefix.length - suffix.length);
+    const clippedStatus = statusText.length > avail ? `${statusText.slice(0, avail - 1)}…` : statusText;
+    const frameChar = frames[frameIdx % frames.length];
+    frameIdx++;
+    const styledFrame = useColor ? `\x1b[36m${frameChar}\x1b[0m` : frameChar;
+    const styledBody = useColor
+      ? `\x1b[1m${prefix}\x1b[0m\x1b[2m${clippedStatus}${suffix}\x1b[0m`
+      : `${prefix}${clippedStatus}${suffix}`;
+    stream.write(`\r\x1b[2K  ${styledFrame} ${styledBody}`);
+  };
+
+  if (isTTY) {
+    renderLine();
+    if (intervalMs > 0) {
+      timer = setInterval(renderLine, intervalMs);
+      timer.unref?.();
+    }
+  }
+
+  try {
+    const res = await installLatestUpdateAsync({
+      spawnImpl,
+      platform,
+      verbose: true,
+      onLog: (rawLine) => {
+        const trimmed = String(rawLine || "").trim();
+        if (/^(?:added|changed|removed|up to date)\b/i.test(trimmed)) {
+          summary = trimmed;
+        }
+        const parsed = parseUpdateLogLine(trimmed);
+        if (parsed && parsed !== statusText) {
+          statusText = parsed;
+          if (typeof onStatus === "function") onStatus(parsed);
+          if (isTTY) renderLine();
+        }
+      },
+    });
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    return { ...res, durationMs, summary };
+  } finally {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (isTTY && typeof stream?.write === "function") {
+      stream.write("\r\x1b[2K");
+    }
+  }
+}
+
 /**
  * Non-blocking check against npm registry with local cache and short timeout.
  * Returns { currentVersion, latestVersion, command, fromCache } when a newer version exists, or null.
@@ -350,7 +468,7 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
     io = { log: (m) => console.log(m), error: (m) => console.error(m) },
     isDevCheckout = isLocalDevCheckout(),
     checkForUpdatesImpl = checkForUpdates,
-    installLatestUpdateImpl = installLatestUpdate,
+    installLatestUpdateImpl = installLatestUpdateWithProgress,
     confirmUpdateImpl = null,
     relaunchImpl = null,
     currentVersion = VERSION,
@@ -392,7 +510,7 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
       io.log(details);
     }
   }
-  const res = installLatestUpdateImpl();
+  const res = await installLatestUpdateImpl({ targetVersion: info.latestVersion });
   if (!res.ok) {
     io.error(
       `[!] Auto-update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Melanjutkan dengan v${info.currentVersion}...`
@@ -400,7 +518,10 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
     return { status: "failed", info, result: res };
   }
 
-  io.log(`[OK] Berhasil auto-update ke Agentik Code v${info.latestVersion}!`);
+  const durSuffix = typeof res.durationMs === "number" && res.durationMs > 0
+    ? ` (${(res.durationMs / 1000).toFixed(1)}s)`
+    : "";
+  io.log(`[OK] Berhasil auto-update ke Agentik Code v${info.latestVersion}!${durSuffix}`);
   if (typeof relaunchImpl === "function") {
     const exitCode = await relaunchImpl(info);
     return { status: "updated-relaunch", info, exitCode };

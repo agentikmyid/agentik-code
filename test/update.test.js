@@ -17,8 +17,10 @@ import {
   formatUpdateNotice,
   installLatestUpdate,
   installLatestUpdateAsync,
+  installLatestUpdateWithProgress,
   isNewerVersion,
   maybeAutoUpdateOnStartup,
+  parseUpdateLogLine,
   UPDATE_COMMAND,
 } from "../src/update.js";
 
@@ -569,5 +571,64 @@ test("TUI shows header update badge and toast notification cleanly on compact 24
   );
   assert.equal(afterToastFrame.split("\n").length, 24);
   assert.match(afterToastFrame, /↑ Update v2\.2\.15 tersedia · Keluar \(\/exit\) lalu jalankan: acode update \(atau npm i -g agentikcode@latest\)/);
+});
+
+test("parseUpdateLogLine and installLatestUpdateWithProgress render clean single-line update progress", async () => {
+  assert.equal(
+    parseUpdateLogLine("npm http fetch GET 200 https://registry.npmjs.org/agentikcode 95ms (cache revalidated)"),
+    "Memeriksa agentikcode"
+  );
+  assert.equal(
+    parseUpdateLogLine("npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.20.tgz 140ms"),
+    "Mengunduh agentikcode"
+  );
+  assert.equal(
+    parseUpdateLogLine("npm http fetch GET 200 https://registry.npmjs.org/@scope%2fpkg/-/pkg-1.0.0.tgz 80ms"),
+    "Mengunduh @scope/pkg"
+  );
+  assert.equal(parseUpdateLogLine("added 1 package, changed 2 packages in 3s"), "Menyelesaikan instalasi");
+  assert.equal(parseUpdateLogLine("npm warn deprecated inflight@1.0.6"), null);
+  assert.equal(parseUpdateLogLine("npm notice New minor version of npm available"), null);
+  assert.equal(parseUpdateLogLine("npm error EACCES permission denied"), "Error: EACCES permission denied");
+
+  const writes = [];
+  const statuses = [];
+  const fakeStream = {
+    isTTY: true,
+    columns: 90,
+    write: (chunk) => writes.push(String(chunk)),
+  };
+
+  const res = await installLatestUpdateWithProgress({
+    targetVersion: "2.2.20",
+    stream: fakeStream,
+    useColor: false,
+    intervalMs: 0,
+    platform: "linux",
+    onStatus: (s) => statuses.push(s),
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stderr.emit(
+          "data",
+          "npm http fetch GET 200 https://registry.npmjs.org/agentikcode 40ms\n" +
+            "npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.20.tgz 110ms\n" +
+            "npm warn deprecated foo@1.0.0\n"
+        );
+        child.stdout.emit("data", "added 1 package in 2s\n");
+        child.emit("close", 0);
+      });
+      return child;
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.summary, "added 1 package in 2s");
+  assert.deepEqual(statuses, ["Memeriksa agentikcode", "Mengunduh agentikcode", "Menyelesaikan instalasi"]);
+  assert.ok(writes.some((w) => w.includes("Menginstall v2.2.20 · Mengunduh agentikcode")));
+  assert.ok(!writes.some((w) => w.includes("https://registry.npmjs.org")));
+  assert.equal(writes[writes.length - 1], "\r\x1b[2K");
 });
 
