@@ -4,6 +4,15 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.23] - 2026-12-25
+
+### Added
+- Added dedicated animated `COMPACTING` indicator (`auto_compact_start` event, gold/cyan wave + `[COMPACT]` phase steps in `Timeline`, inline compacting status in `InputBar`, and terminal spinner for plain REPL `/compact`).
+- Upgraded update installer progress (`installLatestUpdateWithProgress`) to a 3-line progress bar + 4-stage stepper (`↑ Update vX → vY`, `[████░░] % · stage`, and live spinner + package counter) with clean ANSI teardown.
+
+### Changed
+- Upgraded TUI animation smoothness: isolated 60fps (`16ms`) busy footer animation inside `InputBar` without re-rendering `Timeline`/`Sidebar`, and faster streaming/diff-reveal (`33ms` / ~30fps) & timeline spinner (`80ms`).
+
 ## [2.2.22] - 2026-12-25
 
 ### Added

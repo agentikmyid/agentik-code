@@ -273,51 +273,108 @@ export function parseUpdateLogLine(rawLine) {
   return null;
 }
 
+export function buildUpdateProgressBar(percent, width = 20) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  const filled = Math.round((clamped / 100) * width);
+  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, width - filled))}`;
+}
+
 /**
- * Runs global npm update asynchronously with a clean, single-line live progress spinner
+ * Runs global npm update asynchronously with a clean 3-line live progress bar + 4-stage stepper
  * instead of dumping raw npm HTTP logs to the terminal.
  */
 export async function installLatestUpdateWithProgress(options = {}) {
   const {
+    currentVersion = "",
     targetVersion = "",
     stream = process.stdout,
     isTTY = Boolean(stream && stream.isTTY),
     useColor = !process.env.NO_COLOR && (Boolean(stream?.isTTY) || process.env.FORCE_COLOR === "1"),
-    intervalMs = 90,
+    intervalMs = 80,
     spawnImpl = spawn,
     platform = process.platform,
     onStatus = null,
   } = options;
 
   const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-  const verLabel = targetVersion ? ` v${String(targetVersion).replace(/^v/i, "")}` : "";
+  const cleanCur = currentVersion ? `v${String(currentVersion).replace(/^v/i, "")}` : "";
+  const cleanTarget = targetVersion ? `v${String(targetVersion).replace(/^v/i, "")}` : "";
+  const headerText = cleanCur && cleanTarget
+    ? `↑ Update agentikcode ${cleanCur} → ${cleanTarget}`
+    : cleanTarget
+      ? `↑ Menginstall agentikcode ${cleanTarget}`
+      : "↑ Menginstall update agentikcode";
   const startedAt = Date.now();
+  let lastActivityAt = startedAt;
   let frameIdx = 0;
   let statusText = "Menghubungi npm registry";
   let summary = "";
+  let stage = 1; // 1: registry, 2: download, 3: install/reify, 4: done
+  let percent = 10;
+  let processedPackages = 0;
+  let downloadedPackages = 0;
+  let rendered = false;
   let timer = null;
 
-  const renderLine = () => {
+  const stageLabel = () => {
+    if (stage === 1) return "1/4 Memeriksa registry";
+    if (stage === 2) return "2/4 Mengunduh paket";
+    if (stage === 3) return "3/4 Memasang paket";
+    return "4/4 Selesai";
+  };
+
+  const clipText = (text, maxLen) => {
+    if (text.length <= maxLen) return text;
+    return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
+  };
+
+  const renderBlock = () => {
     if (!isTTY || typeof stream?.write !== "function") return;
-    const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
-    const maxCols = Math.max(28, (Number(stream.columns) || 80) - 2);
-    const prefix = `Menginstall${verLabel} · `;
-    const suffix = ` (${secs}s)`;
-    const avail = Math.max(12, maxCols - 4 - prefix.length - suffix.length);
-    const clippedStatus = statusText.length > avail ? `${statusText.slice(0, avail - 1)}…` : statusText;
+    const now = Date.now();
+    const secs = ((now - startedAt) / 1000).toFixed(1);
+    const maxCols = Math.max(36, (Number(stream.columns) || 80) - 2);
+
+    // Smoothly advance during npm reify/extract quiet periods so UI never feels frozen
+    if (stage === 2 && downloadedPackages > 0 && now - lastActivityAt > 1800) {
+      stage = 3;
+      percent = Math.max(percent, 74);
+      if (!/menyelesaikan|memasang/i.test(statusText)) {
+        statusText = "Mengekstrak & memasang binary";
+      }
+    } else if (stage === 3 && percent < 94) {
+      percent = Math.min(94, percent + 0.6);
+    } else if (stage === 1 && percent < 22 && now - startedAt > 1200) {
+      percent = Math.min(22, percent + 0.5);
+    }
+
+    const pctInt = Math.max(0, Math.min(100, Math.round(percent)));
+    const barWidth = maxCols >= 64 ? 20 : 12;
+    const barRaw = buildUpdateProgressBar(pctInt, barWidth);
+    const line1Raw = clipText(headerText, maxCols - 2);
+    const metaRight = ` ${String(pctInt).padStart(2, " ")}% · ${stageLabel()} (${secs}s)`;
+    const line2Raw = clipText(`[${barRaw}]${metaRight}`, maxCols - 2);
+    const pkgSuffix = processedPackages > 0 ? ` (${processedPackages} paket diproses)` : "";
     const frameChar = frames[frameIdx % frames.length];
     frameIdx++;
-    const styledFrame = useColor ? `\x1b[36m${frameChar}\x1b[0m` : frameChar;
-    const styledBody = useColor
-      ? `\x1b[1m${prefix}\x1b[0m\x1b[2m${clippedStatus}${suffix}\x1b[0m`
-      : `${prefix}${clippedStatus}${suffix}`;
-    stream.write(`\r\x1b[2K  ${styledFrame} ${styledBody}`);
+    const line3Detail = clipText(`${statusText}${pkgSuffix}`, Math.max(12, maxCols - 6));
+
+    const l1 = useColor ? `  \x1b[1m\x1b[33m${line1Raw}\x1b[0m` : `  ${line1Raw}`;
+    const l2 = useColor
+      ? `  \x1b[2m[\x1b[0m\x1b[36m${barRaw.slice(0, Math.round((pctInt / 100) * barWidth))}\x1b[0m\x1b[2m${barRaw.slice(Math.round((pctInt / 100) * barWidth))}]\x1b[0m\x1b[1m ${String(pctInt).padStart(2, " ")}%\x1b[0m\x1b[2m · ${clipText(`${stageLabel()} (${secs}s)`, Math.max(12, maxCols - barWidth - 11))}\x1b[0m`
+      : `  ${line2Raw}`;
+    const l3 = useColor
+      ? `  \x1b[36m${frameChar}\x1b[0m \x1b[2m${line3Detail}\x1b[0m`
+      : `  ${frameChar} ${line3Detail}`;
+
+    const prefixMove = rendered ? "\x1b[2A\r" : "\r";
+    stream.write(`${prefixMove}\x1b[2K${l1}\n\x1b[2K${l2}\n\x1b[2K${l3}`);
+    rendered = true;
   };
 
   if (isTTY) {
-    renderLine();
+    renderBlock();
     if (intervalMs > 0) {
-      timer = setInterval(renderLine, intervalMs);
+      timer = setInterval(renderBlock, intervalMs);
       timer.unref?.();
     }
   }
@@ -331,15 +388,39 @@ export async function installLatestUpdateWithProgress(options = {}) {
         const trimmed = String(rawLine || "").trim();
         if (/^(?:added|changed|removed|up to date)\b/i.test(trimmed)) {
           summary = trimmed;
+          stage = 3;
+          percent = Math.max(percent, 92);
         }
         const parsed = parseUpdateLogLine(trimmed);
-        if (parsed && parsed !== statusText) {
-          statusText = parsed;
-          if (typeof onStatus === "function") onStatus(parsed);
-          if (isTTY) renderLine();
+        if (parsed) {
+          lastActivityAt = Date.now();
+          if (parsed.startsWith("Memeriksa ")) {
+            processedPackages++;
+            stage = Math.max(stage, 1);
+            percent = Math.max(percent, Math.min(28, 12 + processedPackages * 3));
+          } else if (parsed.startsWith("Mengunduh ")) {
+            processedPackages++;
+            downloadedPackages++;
+            stage = Math.max(stage, 2);
+            percent = Math.max(percent, Math.min(72, 32 + downloadedPackages * 8));
+          } else if (parsed === "Menyelesaikan instalasi") {
+            stage = 3;
+            percent = Math.max(percent, 92);
+          }
+          if (parsed !== statusText) {
+            statusText = parsed;
+            if (typeof onStatus === "function") onStatus(parsed);
+            if (isTTY) renderBlock();
+          }
         }
       },
     });
+    if (res.ok && isTTY) {
+      stage = 4;
+      percent = 100;
+      statusText = "Instalasi selesai";
+      renderBlock();
+    }
     const durationMs = Math.max(0, Date.now() - startedAt);
     return { ...res, durationMs, summary };
   } finally {
@@ -347,8 +428,8 @@ export async function installLatestUpdateWithProgress(options = {}) {
       clearInterval(timer);
       timer = null;
     }
-    if (isTTY && typeof stream?.write === "function") {
-      stream.write("\r\x1b[2K");
+    if (isTTY && rendered && typeof stream?.write === "function") {
+      stream.write("\x1b[2A\r\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[2A\r");
     }
   }
 }
@@ -510,7 +591,10 @@ export async function maybeAutoUpdateOnStartup(options = {}) {
       io.log(details);
     }
   }
-  const res = await installLatestUpdateImpl({ targetVersion: info.latestVersion });
+  const res = await installLatestUpdateImpl({
+    currentVersion: info.currentVersion,
+    targetVersion: info.latestVersion,
+  });
   if (!res.ok) {
     io.error(
       `[!] Auto-update gagal (exit ${res.status})${res.error ? `: ${res.error}` : ""}. Melanjutkan dengan v${info.currentVersion}...`

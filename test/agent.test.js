@@ -1532,7 +1532,10 @@ test("runAgentTurn supports LLM auto-compact and reactive auto-compact retry on 
     assert.equal(res.finalText, "Berhasil setelah auto-compact reaktif.");
     assert.equal(agentAttempts, 2);
     assert.equal(compactCalls, 1);
-    const reactiveEv = events.find((e) => e.type === "auto_compact" && e.reactive === true);
+    const startIdx = events.findIndex((e) => e.type === "auto_compact_start" && e.mode === "reactive");
+    const doneIdx = events.findIndex((e) => e.type === "auto_compact" && e.reactive === true);
+    assert.ok(startIdx >= 0 && doneIdx > startIdx);
+    const reactiveEv = events[doneIdx];
     assert.ok(reactiveEv);
     assert.equal(reactiveEv.method, "llm");
     assert.match(messages[1].content, /Refactor modul auth/);

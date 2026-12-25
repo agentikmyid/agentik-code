@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Spacer, Text } from "ink";
 import {
   formatElapsed,
@@ -6,7 +6,11 @@ import {
   getSlashSuggestions,
   getThinkingAnimation,
   MAX_SLASH_SUGGESTIONS,
+  SPINNER_FRAMES,
+  THINKING_WAVE_FRAMES,
 } from "../constants.js";
+
+export const BUSY_FOOTER_ANIM_INTERVAL_MS = 16; // 60 FPS isolated footer animation
 
 const h = React.createElement;
 
@@ -57,8 +61,31 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
   const isFocused = !state.modal && !state.pendingConfirm;
   const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, MAX_SLASH_SUGGESTIONS) : []);
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
-  const anim = getThinkingAnimation(state.spinnerFrame || 0);
-  const spinner = anim.spinner;
+
+  // Isolated 60fps animation tick inside InputBar so Timeline & Sidebar don't re-render every 16ms
+  const [animTick, setAnimTick] = useState(0);
+  useEffect(() => {
+    if (!state.busy) {
+      setAnimTick(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setAnimTick((t) => (t + 1) % 60_000);
+    }, BUSY_FOOTER_ANIM_INTERVAL_MS);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, [state.busy]);
+
+  const baseFrame = Math.max(0, Math.floor(Number(state.spinnerFrame) || 0));
+  const anim = getThinkingAnimation(baseFrame);
+  const spinner = animTick > 0
+    ? SPINNER_FRAMES[(baseFrame + Math.floor(animTick / 4)) % SPINNER_FRAMES.length]
+    : anim.spinner;
+  const wave = animTick > 0
+    ? THINKING_WAVE_FRAMES[(baseFrame + Math.floor(animTick / 3)) % THINKING_WAVE_FRAMES.length]
+    : anim.wave;
+  const statusText = String(state.statusText || "").trim();
+  const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec = state.busy && state.busyStartedAt
     ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
     : 0;
@@ -211,7 +238,11 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
               h(
                 Text,
                 { wrap: "truncate-end" },
-                h(Text, { color: palette.amber, bold: true }, `${spinner} `),
+                h(Text, { color: isCompacting ? palette.goldBright : palette.amber, bold: true }, `${spinner} `),
+                isCompacting ? h(Text, { color: palette.cyan }, `${wave} `) : null,
+                isCompacting
+                  ? h(Text, { color: palette.goldBright, bold: true }, `${statusText} · `)
+                  : null,
                 h(Text, { color: palette.cyan, bold: true }, activeModel),
                 h(Text, { color: palette.muted }, " · "),
                 h(Text, { color: palette.goldBright, bold: true }, `⏱ ${elapsedLabel}`)

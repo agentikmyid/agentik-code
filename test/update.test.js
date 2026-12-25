@@ -10,6 +10,7 @@ import { renderTuiFrame } from "../src/tui/app.js";
 import { getSlashSuggestions, SLASH_COMMANDS } from "../src/tui/constants.js";
 import { stripAnsi } from "../src/tui/text.js";
 import {
+  buildUpdateProgressBar,
   checkForUpdates,
   compareSemver,
   formatBytes,
@@ -573,7 +574,11 @@ test("TUI shows header update badge and toast notification cleanly on compact 24
   assert.match(afterToastFrame, /↑ Update v2\.2\.15 tersedia · Keluar \(\/exit\) lalu jalankan: acode update \(atau npm i -g agentikcode@latest\)/);
 });
 
-test("parseUpdateLogLine and installLatestUpdateWithProgress render clean single-line update progress", async () => {
+test("parseUpdateLogLine and installLatestUpdateWithProgress render 3-line progress bar and 4-stage stepper", async () => {
+  assert.equal(buildUpdateProgressBar(0, 10), "░░░░░░░░░░");
+  assert.equal(buildUpdateProgressBar(50, 10), "█████░░░░░");
+  assert.equal(buildUpdateProgressBar(100, 10), "██████████");
+
   assert.equal(
     parseUpdateLogLine("npm http fetch GET 200 https://registry.npmjs.org/agentikcode 95ms (cache revalidated)"),
     "Memeriksa agentikcode"
@@ -600,7 +605,8 @@ test("parseUpdateLogLine and installLatestUpdateWithProgress render clean single
   };
 
   const res = await installLatestUpdateWithProgress({
-    targetVersion: "2.2.20",
+    currentVersion: "2.2.22",
+    targetVersion: "2.2.23",
     stream: fakeStream,
     useColor: false,
     intervalMs: 0,
@@ -614,7 +620,7 @@ test("parseUpdateLogLine and installLatestUpdateWithProgress render clean single
         child.stderr.emit(
           "data",
           "npm http fetch GET 200 https://registry.npmjs.org/agentikcode 40ms\n" +
-            "npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.20.tgz 110ms\n" +
+            "npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.23.tgz 110ms\n" +
             "npm warn deprecated foo@1.0.0\n"
         );
         child.stdout.emit("data", "added 1 package in 2s\n");
@@ -627,8 +633,11 @@ test("parseUpdateLogLine and installLatestUpdateWithProgress render clean single
   assert.equal(res.ok, true);
   assert.equal(res.summary, "added 1 package in 2s");
   assert.deepEqual(statuses, ["Memeriksa agentikcode", "Mengunduh agentikcode", "Menyelesaikan instalasi"]);
-  assert.ok(writes.some((w) => w.includes("Menginstall v2.2.20 · Mengunduh agentikcode")));
+  assert.ok(writes.some((w) => w.includes("↑ Update agentikcode v2.2.22 → v2.2.23")));
+  assert.ok(writes.some((w) => /\[█+░*\].*2\/4 Mengunduh paket/.test(w)));
+  assert.ok(writes.some((w) => w.includes("Mengunduh agentikcode (2 paket diproses)")));
+  assert.ok(writes.some((w) => w.includes("100% · 4/4 Selesai")));
   assert.ok(!writes.some((w) => w.includes("https://registry.npmjs.org")));
-  assert.equal(writes[writes.length - 1], "\r\x1b[2K");
+  assert.equal(writes[writes.length - 1], "\x1b[2A\r\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[2A\r");
 });
 

@@ -53,6 +53,23 @@ export function getThinkingPhaseInfo(timeline, opts = {}) {
     return { phase: statusText, stepIndex: 0, totalSteps: 1, stepBadge, rail: "●" };
   }
 
+  if (/meringkas|compact/i.test(statusText)) {
+    const compactPhases = [
+      "Mengumpulkan keputusan, file diubah & konteks penting...",
+      "Menyusun ringkasan terstruktur via LLM...",
+      "Memangkas riwayat lama agar konteks kembali lega...",
+    ];
+    const compactTick = Math.max(Math.floor(elapsedSec / 2), Math.floor(spinnerFrame / 12));
+    const cIdx = compactTick % compactPhases.length;
+    return {
+      phase: compactPhases[cIdx],
+      stepIndex: cIdx,
+      totalSteps: compactPhases.length,
+      stepBadge: "COMPACT",
+      rail: PHASE_RAILS[cIdx % PHASE_RAILS.length],
+    };
+  }
+
   const items = Array.isArray(timeline) ? timeline : [];
   let lastUserIdx = -1;
   let lastUserText = "";

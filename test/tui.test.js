@@ -2337,5 +2337,44 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
   }
 });
 
+test("TUI renders dedicated animated COMPACTING indicator and 60fps isolated InputBar footer", async () => {
+  const { BUSY_FOOTER_ANIM_INTERVAL_MS } = await import("../src/tui/ink/InputBar.js");
+  assert.equal(BUSY_FOOTER_ANIM_INTERVAL_MS, 16);
+
+  const now = Date.now();
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: ["src/app.js"],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 165000, completion: 4000, total: 169000 },
+    lastPromptTokens: 165000,
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline: [{ kind: "user", text: "lanjut refactor" }],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: now - 3000,
+    statusText: "Meringkas riwayat percakapan via LLM...",
+    spinnerFrame: 2,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    fileIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
+  assert.match(frame, /COMPACTING · Meringkas riwayat percakapan via LLM\.\.\. ▱▰▰▱▱ \(\d+s\)/);
+  assert.match(frame, /\[COMPACT [●○]{3}\]/);
+  assert.match(frame, /⠹ ▱▰▰▱▱ Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
+});
+
 
 

@@ -374,20 +374,35 @@ export async function runAgentTurn({
     usageTotals.total += usage.total_tokens || 0;
   };
 
-  const runCompaction = async (keepTail, { protectCurrentUserTurn = false, maxChars = 48_000 } = {}) => {
-    if (config.autoCompactUseLlm !== false && config.baseUrl && config.model && !signal?.aborted) {
-      const res = await compactConversationWithLlm(messages, keepTail, {
-        protectCurrentUserTurn,
-        baseUrl: config.baseUrl,
-        apiKey: config.apiKey,
-        model: config.compactModel || config.model,
-        signal,
-        maxChars,
-      });
-      addCompactionUsage(res.usage);
-      return res;
+  const runCompaction = async (keepTail, { protectCurrentUserTurn = false, maxChars = 48_000, mode = "normal" } = {}) => {
+    const compactModel = config.compactModel || config.model;
+    const useLlm = config.autoCompactUseLlm !== false && Boolean(config.baseUrl && config.model && !signal?.aborted);
+    emit({ type: "auto_compact_start", mode, method: useLlm ? "llm" : "heuristic", model: compactModel });
+    const compactLabel =
+      mode === "reactive"
+        ? "Batas konteks tercapai — meringkas konteks via LLM..."
+        : mode === "emergency"
+          ? "Auto-compact darurat — meringkas konteks..."
+          : "Auto-compact — meringkas riwayat percakapan...";
+    const compactSpinner = quiet ? null : createSpinner(compactLabel);
+    compactSpinner?.start();
+    try {
+      if (useLlm) {
+        const res = await compactConversationWithLlm(messages, keepTail, {
+          protectCurrentUserTurn,
+          baseUrl: config.baseUrl,
+          apiKey: config.apiKey,
+          model: compactModel,
+          signal,
+          maxChars,
+        });
+        addCompactionUsage(res.usage);
+        return res;
+      }
+      return compactConversation(messages, keepTail, { protectCurrentUserTurn });
+    } finally {
+      compactSpinner?.stop();
     }
-    return compactConversation(messages, keepTail, { protectCurrentUserTurn });
   };
 
   // Batch/hysteresis prune of old completed turns at most once before the step loop
@@ -436,7 +451,7 @@ export async function runAgentTurn({
       getEffectiveContextTokens(messages)
     )
   ) {
-    const compacted = await runCompaction(6, { protectCurrentUserTurn: true });
+    const compacted = await runCompaction(6, { protectCurrentUserTurn: true, mode: "normal" });
     if (compacted.compacted) {
       emit({ type: "auto_compact", ...compacted });
       if (!quiet) {
@@ -576,7 +591,7 @@ export async function runAgentTurn({
       config.autoCompact !== false &&
       getEffectiveContextTokens(messages) >= emergencyMidTurnTokens
     ) {
-      const compacted = await runCompaction(10, { protectCurrentUserTurn: false });
+      const compacted = await runCompaction(10, { protectCurrentUserTurn: false, mode: "emergency" });
       if (compacted.compacted) {
         emit({ type: "auto_compact", emergency: true, ...compacted });
         if (!quiet) {
@@ -668,7 +683,7 @@ export async function runAgentTurn({
           protectCurrentUserTurn: false,
         });
         const prunedImgs = pruneOldImages(messages, 1);
-        const compacted = await runCompaction(4, { protectCurrentUserTurn: false, maxChars: 20_000 });
+        const compacted = await runCompaction(4, { protectCurrentUserTurn: false, maxChars: 20_000, mode: "reactive" });
         const totalSavedChars = prunedTools.savedChars + prunedImgs.savedChars + (compacted.savedChars || 0);
         if (compacted.compacted || prunedTools.prunedCount > 0 || prunedImgs.prunedImages > 0) {
           emit({

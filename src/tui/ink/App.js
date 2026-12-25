@@ -547,9 +547,9 @@ export function AgentikTuiApp({
     };
   }
 
-  const STREAM_BUMP_INTERVAL_MS = 240;
-  const BUSY_SPINNER_INTERVAL_MS = 1000;
-  const REVEAL_SPINNER_INTERVAL_MS = 200;
+  const STREAM_BUMP_INTERVAL_MS = 33;
+  const BUSY_SPINNER_INTERVAL_MS = 80;
+  const REVEAL_SPINNER_INTERVAL_MS = 33;
   const [, setTick] = useState(0);
   const scheduleSpinnerTickRef = useRef(null);
 
@@ -1342,7 +1342,7 @@ export function AgentikTuiApp({
           }
           st.busy = true;
           st.busyStartedAt = Date.now();
-          st.statusText = "Meringkas riwayat percakapan...";
+          st.statusText = "Meringkas riwayat percakapan via LLM...";
           bump();
           void (async () => {
             try {
@@ -1972,6 +1972,16 @@ export function AgentikTuiApp({
               case "context_pruned":
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 break;
+              case "auto_compact_start": {
+                st.statusText =
+                  ev.mode === "reactive"
+                    ? "Batas konteks tercapai — meringkas konteks via LLM..."
+                    : ev.mode === "emergency"
+                      ? "Auto-compact darurat — meringkas konteks..."
+                      : "Auto-compact — meringkas riwayat via LLM...";
+                bump();
+                break;
+              }
               case "auto_compact": {
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 const tag = ev.reactive

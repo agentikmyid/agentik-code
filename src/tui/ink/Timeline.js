@@ -721,11 +721,14 @@ export function buildTimelineLines(state, contentWidth) {
           }
         }
       } else if (isThinkingActive) {
+        const isCompacting = /meringkas|compact/i.test(statusText);
         lines.push({
           prefix: `  ${anim.spinner} `,
-          prefixTone: "cyan",
-          text: `THINKING · ${statusText} (${elapsedSec}s)`,
-          tone: "indigo",
+          prefixTone: isCompacting ? "goldBright" : "cyan",
+          text: isCompacting
+            ? `COMPACTING · ${statusText} ${anim.wave} (${elapsedSec}s)`
+            : `THINKING · ${statusText} (${elapsedSec}s)`,
+          tone: isCompacting ? "gold" : "indigo",
           bold: true,
         });
         const activeStep = entry.step || currentStep;
@@ -1125,19 +1128,24 @@ export function buildTimelineLines(state, contentWidth) {
       lines.push({ text: "", tone: "text" });
     }
   } else if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
-    const indicatorText = `THINKING · ${statusText} (${elapsedSec}s)`;
+    const isCompacting = /meringkas|compact/i.test(statusText);
+    const indicatorText = isCompacting
+      ? `COMPACTING · ${statusText} ${anim.wave} (${elapsedSec}s)`
+      : `THINKING · ${statusText} (${elapsedSec}s)`;
+    const indicatorTone = isCompacting ? "gold" : "indigo";
+    const indicatorPrefixTone = isCompacting ? "goldBright" : "cyan";
     const wrapped = wrapPlainText(indicatorText, Math.max(20, width - 4));
     for (let wi = 0; wi < wrapped.length; wi++) {
       if (wi === 0) {
         lines.push({
           prefix: `  ${anim.spinner} `,
-          prefixTone: "cyan",
+          prefixTone: indicatorPrefixTone,
           text: wrapped[wi],
-          tone: "indigo",
+          tone: indicatorTone,
           bold: true,
         });
       } else {
-        lines.push({ text: `    ${wrapped[wi]}`, tone: "indigo", bold: true });
+        lines.push({ text: `    ${wrapped[wi]}`, tone: indicatorTone, bold: true });
       }
     }
     const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep });

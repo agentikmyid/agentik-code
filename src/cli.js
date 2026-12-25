@@ -38,7 +38,7 @@ import {
   resolveWorkspaceTarget,
 } from "./session.js";
 import { runTuiApp } from "./tui/app.js";
-import { renderBanner, style } from "./ui.js";
+import { createSpinner, renderBanner, style } from "./ui.js";
 import {
   checkForUpdates,
   formatUpdateDetails,
@@ -616,7 +616,10 @@ export async function runCli(
     if (!shouldInstall) {
       return 0;
     }
-    const res = await installLatestUpdateWithProgress({ targetVersion: info.latestVersion });
+    const res = await installLatestUpdateWithProgress({
+      currentVersion: info.currentVersion || VERSION,
+      targetVersion: info.latestVersion,
+    });
     if (res.ok) {
       const metaParts = [];
       if (res.summary) metaParts.push(res.summary);
@@ -1085,13 +1088,19 @@ export async function runCli(
             continue;
           }
           case "/compact": {
-            io.log(style.dim("Meringkas riwayat percakapan..."));
-            const res = await compactConversationWithLlm(messages, 6, {
-              focus: arg,
-              baseUrl: config.baseUrl,
-              apiKey: config.apiKey,
-              model: config.compactModel || config.model,
-            });
+            const compactSpinner = createSpinner("Meringkas riwayat percakapan via LLM...");
+            compactSpinner.start();
+            let res;
+            try {
+              res = await compactConversationWithLlm(messages, 6, {
+                focus: arg,
+                baseUrl: config.baseUrl,
+                apiKey: config.apiKey,
+                model: config.compactModel || config.model,
+              });
+            } finally {
+              compactSpinner.stop();
+            }
             if (res.usage) {
               usageTotals.prompt += res.usage.prompt_tokens || 0;
               usageTotals.completion += res.usage.completion_tokens || 0;
@@ -1227,7 +1236,10 @@ export async function runCli(
               io.log(style.yellow(formatUpdateNotice(info)));
               const details = formatUpdateDetails(info);
               if (details) io.log(style.dim(details));
-              const res = await installLatestUpdateWithProgress({ targetVersion: info.latestVersion });
+              const res = await installLatestUpdateWithProgress({
+      currentVersion: info.currentVersion || VERSION,
+      targetVersion: info.latestVersion,
+    });
               if (res.ok) {
                 const meta = res.summary ? ` ${style.dim(`(${res.summary})`)}` : "";
                 io.log(
