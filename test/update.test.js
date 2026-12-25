@@ -21,6 +21,7 @@ import {
   installLatestUpdateWithProgress,
   isNewerVersion,
   maybeAutoUpdateOnStartup,
+  parseUpdateDownloadItem,
   parseUpdateLogLine,
   UPDATE_COMMAND,
 } from "../src/update.js";
@@ -638,6 +639,71 @@ test("parseUpdateLogLine and installLatestUpdateWithProgress render 3-line progr
   assert.ok(writes.some((w) => w.includes("Mengunduh agentikcode (2 paket diproses)")));
   assert.ok(writes.some((w) => w.includes("100% · 4/4 Selesai")));
   assert.ok(!writes.some((w) => w.includes("https://registry.npmjs.org")));
+  assert.equal(writes[writes.length - 1], "\x1b[2A\r\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[2A\r");
+});
+
+test("installLatestUpdateWithProgress shows bounded 3-line rolling download list and auto-collapses after download phase", async () => {
+  assert.equal(
+    parseUpdateDownloadItem("npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.24.tgz 142ms"),
+    "agentikcode-2.2.24.tgz (142ms)"
+  );
+  assert.equal(
+    parseUpdateDownloadItem("npm http fetch GET 200 https://registry.npmjs.org/@scope%2fpkg/-/pkg-1.0.0.tgz 80ms"),
+    "@scope/pkg-1.0.0.tgz (80ms)"
+  );
+  assert.equal(
+    parseUpdateDownloadItem("npm http fetch GET 200 https://registry.npmjs.org/agentikcode 95ms"),
+    null
+  );
+
+  const writes = [];
+  const fakeStream = {
+    isTTY: true,
+    columns: 90,
+    write: (chunk) => writes.push(String(chunk)),
+  };
+
+  const res = await installLatestUpdateWithProgress({
+    currentVersion: "2.2.23",
+    targetVersion: "2.2.24",
+    stream: fakeStream,
+    useColor: false,
+    intervalMs: 0,
+    platform: "linux",
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stderr.emit(
+          "data",
+          "npm http fetch GET 200 https://registry.npmjs.org/agentikcode/-/agentikcode-2.2.24.tgz 142ms\n" +
+            "npm http fetch GET 200 https://registry.npmjs.org/ink/-/ink-8.0.0.tgz 95ms\n" +
+            "npm http fetch GET 200 https://registry.npmjs.org/react/-/react-19.1.0.tgz 81ms\n" +
+            "npm http fetch GET 200 https://registry.npmjs.org/@scope%2fui/-/ui-2.0.0.tgz 64ms\n"
+        );
+        child.stdout.emit("data", "added 4 packages in 2s\n");
+        child.emit("close", 0);
+      });
+      return child;
+    },
+  });
+
+  assert.equal(res.ok, true);
+  // After 4th download, rolling window keeps only the latest 3 items (drops agentikcode-2.2.24.tgz)
+  const fourthDownloadFrame = writes.find((w) => w.includes("↓ @scope/ui-2.0.0.tgz (64ms)"));
+  assert.ok(fourthDownloadFrame, "expected 4th download frame with rolling 3 items");
+  assert.ok(fourthDownloadFrame.includes("↓ ink-8.0.0.tgz (95ms)"));
+  assert.ok(fourthDownloadFrame.includes("↓ react-19.1.0.tgz (81ms)"));
+  assert.ok(!fourthDownloadFrame.includes("↓ agentikcode-2.2.24.tgz"));
+
+  // When entering stage 3 (Menyelesaikan instalasi), download lines auto-collapse and clear trailing 3 lines
+  const installFrame = writes.find((w) => w.includes("3/4 Memasang paket"));
+  assert.ok(installFrame, "expected stage 3 install frame");
+  assert.ok(!installFrame.includes("↓ "));
+  assert.ok(installFrame.includes("\n\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[3A"));
+
+  // Final teardown cleanly clears the collapsed 3-line block
   assert.equal(writes[writes.length - 1], "\x1b[2A\r\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[2A\r");
 });
 

@@ -273,6 +273,42 @@ export function parseUpdateLogLine(rawLine) {
   return null;
 }
 
+export function parseUpdateDownloadItem(rawLine) {
+  const line = String(rawLine || "").trim();
+  if (!line) return null;
+  const match = line.match(
+    /^npm\s+http\s+fetch\s+\w+\s+\d+\s+https?:\/\/[^/\s]+\/([^\s]+)(?:\s+(\d+(?:\.\d+)?m?s)\b)?/i
+  );
+  if (!match) return null;
+  const rawPath = match[1].replace(/[?#].*$/, "");
+  const isTarball = rawPath.includes("/-/") || rawPath.endsWith(".tgz");
+  if (!isTarball) return null;
+  const duration = match[2] || "";
+  const parts = rawPath.split("/-/");
+  const pkgRaw = parts[0].replace(/^\/+|\/+$/g, "");
+  const fileRaw = (parts[1] || rawPath.split("/").pop() || "").replace(/^\/+|\/+$/g, "");
+  let pkgName = pkgRaw;
+  let fileName = fileRaw;
+  try {
+    pkgName = decodeURIComponent(pkgRaw);
+  } catch {
+    // keep raw
+  }
+  try {
+    fileName = decodeURIComponent(fileRaw);
+  } catch {
+    // keep raw
+  }
+  let label = fileName || pkgName;
+  if (pkgName.startsWith("@") && fileName && !fileName.startsWith("@")) {
+    const scope = pkgName.split("/")[0];
+    label = `${scope}/${fileName}`;
+  }
+  if (!label) return null;
+  const shortLabel = label.length > 44 ? `${label.slice(0, 43)}…` : label;
+  return duration ? `${shortLabel} (${duration})` : shortLabel;
+}
+
 export function buildUpdateProgressBar(percent, width = 20) {
   const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
   const filled = Math.round((clamped / 100) * width);
@@ -313,7 +349,8 @@ export async function installLatestUpdateWithProgress(options = {}) {
   let percent = 10;
   let processedPackages = 0;
   let downloadedPackages = 0;
-  let rendered = false;
+  const recentDownloads = [];
+  let renderedLines = 0;
   let timer = null;
 
   const stageLabel = () => {
@@ -366,9 +403,21 @@ export async function installLatestUpdateWithProgress(options = {}) {
       ? `  \x1b[36m${frameChar}\x1b[0m \x1b[2m${line3Detail}\x1b[0m`
       : `  ${frameChar} ${line3Detail}`;
 
-    const prefixMove = rendered ? "\x1b[2A\r" : "\r";
-    stream.write(`${prefixMove}\x1b[2K${l1}\n\x1b[2K${l2}\n\x1b[2K${l3}`);
-    rendered = true;
+    const lines = [l1, l2, l3];
+    if (stage === 2 && recentDownloads.length > 0) {
+      for (const item of recentDownloads) {
+        const detail = clipText(`↓ ${item}`, Math.max(12, maxCols - 6));
+        lines.push(useColor ? `    \x1b[2m${detail}\x1b[0m` : `    ${detail}`);
+      }
+    }
+
+    const prevLines = renderedLines;
+    const prefixMove = prevLines > 1 ? `\x1b[${prevLines - 1}A\r` : "\r";
+    const body = lines.map((line) => `\x1b[2K${line}`).join("\n");
+    const extra = Math.max(0, prevLines - lines.length);
+    const clearTail = extra > 0 ? `${"\n\x1b[2K".repeat(extra)}\x1b[${extra}A` : "";
+    stream.write(`${prefixMove}${body}${clearTail}`);
+    renderedLines = lines.length;
   };
 
   if (isTTY) {
@@ -391,6 +440,13 @@ export async function installLatestUpdateWithProgress(options = {}) {
           stage = 3;
           percent = Math.max(percent, 92);
         }
+        const downloadItem = parseUpdateDownloadItem(trimmed);
+        let downloadUpdated = false;
+        if (downloadItem && recentDownloads[recentDownloads.length - 1] !== downloadItem) {
+          recentDownloads.push(downloadItem);
+          if (recentDownloads.length > 3) recentDownloads.shift();
+          downloadUpdated = true;
+        }
         const parsed = parseUpdateLogLine(trimmed);
         if (parsed) {
           lastActivityAt = Date.now();
@@ -411,6 +467,8 @@ export async function installLatestUpdateWithProgress(options = {}) {
             statusText = parsed;
             if (typeof onStatus === "function") onStatus(parsed);
             if (isTTY) renderBlock();
+          } else if (downloadUpdated && isTTY) {
+            renderBlock();
           }
         }
       },
@@ -428,8 +486,10 @@ export async function installLatestUpdateWithProgress(options = {}) {
       clearInterval(timer);
       timer = null;
     }
-    if (isTTY && rendered && typeof stream?.write === "function") {
-      stream.write("\x1b[2A\r\x1b[2K\n\x1b[2K\n\x1b[2K\x1b[2A\r");
+    if (isTTY && renderedLines > 0 && typeof stream?.write === "function") {
+      const up = renderedLines > 1 ? `\x1b[${renderedLines - 1}A\r` : "\r";
+      const clears = Array(renderedLines).fill("\x1b[2K").join("\n");
+      stream.write(`${up}${clears}${up}`);
     }
   }
 }
