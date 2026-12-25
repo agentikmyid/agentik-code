@@ -83,6 +83,10 @@ import {
 
 const h = React.createElement;
 
+export const STREAM_BUMP_INTERVAL_MS = 80;
+export const BUSY_SPINNER_INTERVAL_MS = 1000;
+export const REVEAL_SPINNER_INTERVAL_MS = 120;
+
 function hasActiveDiffReveal(timeline) {
   if (!Array.isArray(timeline) || timeline.length === 0) return false;
   const now = Date.now();
@@ -547,9 +551,6 @@ export function AgentikTuiApp({
     };
   }
 
-  const STREAM_BUMP_INTERVAL_MS = 33;
-  const BUSY_SPINNER_INTERVAL_MS = 80;
-  const REVEAL_SPINNER_INTERVAL_MS = 33;
   const [, setTick] = useState(0);
   const scheduleSpinnerTickRef = useRef(null);
 
