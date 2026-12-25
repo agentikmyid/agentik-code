@@ -4,6 +4,14 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.22] - 2026-12-25
+
+### Added
+- Added `/context [200k|85%|on|off|reset]` slash command (TUI & plain REPL), `--context-limit <n>` CLI flag, and `AGENTIK_CONTEXT_LIMIT` / `AGENTIK_COMPACT_THRESHOLD` env support to customize and persist context cap, threshold percentage, and auto-compact toggle.
+
+### Changed
+- Raised default auto-compact context cap (`DEFAULT_AUTO_COMPACT_TOKEN_CAP`) from `150K` to `200K` (auto-compact trigger at `160K` for ≥200K models) and synced the TUI Sidebar context gauge with custom limit, threshold, and ON/OFF settings.
+
 ## [2.2.21] - 2026-12-25
 
 ### Added

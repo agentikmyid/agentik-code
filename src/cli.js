@@ -21,12 +21,18 @@ import {
   clearAllSessions,
   compactConversationWithLlm,
   createUndoManager,
+  DEFAULT_AUTO_COMPACT_THRESHOLD,
+  DEFAULT_AUTO_COMPACT_TOKEN_CAP,
   deleteSession,
   expandFileMentions,
+  getAutoCompactTriggerTokens,
+  getEffectiveAutoCompactCap,
   getLatestSession,
+  getModelContextLimit,
   listSessions,
   loadImageAttachment,
   loadSession,
+  parseContextSettingArg,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
@@ -133,6 +139,7 @@ Opsi:
   --key <agtk_live_...>     API Key Agentik (default: env AGENTIK_API_KEY atau config tersimpan)
   --base-url <url>          Custom OpenAI-compatible Base URL (default: ${ENDPOINTS.openaiBaseUrl})
   --max-steps <n>           Batas langkah tool-calling per giliran (default: 50)
+  --context-limit <n>       Batas cap konteks auto-compact (default: 200k, cth: 250k, 1m)
   --no-stream               Matikan streaming SSE
   --no-thinking             Sembunyikan output reasoning/thinking model
   --verbose                 Mode detail (latency ms, token per step, argumen & output tool lengkap)
@@ -147,7 +154,8 @@ Slash Commands di Dalam Sesi:
   /cd <path>          Alias cepat pindah folder workspace (mendukung .., ~, path relatif/absolut)
   /sessions           Buka daftar sesi tersimpan untuk lanjutkan kerja
   /undo               Batalkan perubahan file terakhir oleh agent (aman tanpa perlu paham git)
-  /compact            Ringkas riwayat percakapan panjang agar hemat token
+  /compact [fokus]    Ringkas riwayat percakapan panjang via LLM agar hemat token
+  /context [opsi]     Lihat / atur batas konteks & auto-compact (cth: /context 200k, 85%, off, reset)
   /verbose            Toggle mode detail (latency, token per step, argumen & output tool)
   /auto               Toggle mode SAFE vs AUTO-APPROVE
   /thinking           Toggle tampilan reasoning/thinking model
@@ -1097,6 +1105,50 @@ export async function runCli(
                   )
                 : style.dim("Riwayat percakapan masih singkat, belum perlu di-compact.")
             );
+            continue;
+          }
+          case "/context": {
+            const parsed = parseContextSettingArg(arg);
+            const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}K`);
+            const printCtx = () => {
+              const modelLimit = getModelContextLimit(config.model);
+              const cap = getEffectiveAutoCompactCap(config.model, config.autoCompactTokenLimit);
+              const ratio =
+                Number(config.autoCompactThreshold) >= 0.5 && Number(config.autoCompactThreshold) <= 0.95
+                  ? Number(config.autoCompactThreshold)
+                  : DEFAULT_AUTO_COMPACT_THRESHOLD;
+              const triggerAt = getAutoCompactTriggerTokens(config.model, ratio, config.autoCompactTokenLimit);
+              const status = config.autoCompact !== false ? `AKTIF @${fmtTok(triggerAt)} (${Math.round(ratio * 100)}%)` : "NONAKTIF";
+              io.log(style.cyan(`Konteks (${config.model}): cap ${fmtTok(cap)} (limit model ${fmtTok(modelLimit)}) · auto-compact ${status}`));
+              io.log(style.dim("Ubah: /context 200k · /context 300k · /context 85% · /context off · /context reset"));
+            };
+            if (parsed.action === "invalid") {
+              io.log(style.yellow(parsed.error));
+            } else if (parsed.action === "status") {
+              printCtx();
+            } else if (parsed.action === "limit") {
+              config.autoCompactTokenLimit = parsed.value;
+              saveConfig({ autoCompactTokenLimit: parsed.value });
+              io.log(style.green(`Batas konteks diset ke ${fmtTok(parsed.value)} dan disimpan.`));
+              printCtx();
+            } else if (parsed.action === "threshold") {
+              config.autoCompactThreshold = parsed.value;
+              saveConfig({ autoCompactThreshold: parsed.value });
+              io.log(style.green(`Threshold auto-compact diset ke ${Math.round(parsed.value * 100)}% dan disimpan.`));
+              printCtx();
+            } else if (parsed.action === "toggle") {
+              config.autoCompact = parsed.enabled;
+              saveConfig({ autoCompact: parsed.enabled });
+              io.log(style.green(parsed.enabled ? "Auto-compact diaktifkan." : "Auto-compact dimatikan."));
+              printCtx();
+            } else if (parsed.action === "reset") {
+              config.autoCompactTokenLimit = 0;
+              config.autoCompactThreshold = DEFAULT_AUTO_COMPACT_THRESHOLD;
+              config.autoCompact = true;
+              saveConfig({ autoCompactTokenLimit: 0, autoCompactThreshold: DEFAULT_AUTO_COMPACT_THRESHOLD, autoCompact: true });
+              io.log(style.green(`Pengaturan konteks direset ke default (${fmtTok(DEFAULT_AUTO_COMPACT_TOKEN_CAP)}).`));
+              printCtx();
+            }
             continue;
           }
           case "/verbose":

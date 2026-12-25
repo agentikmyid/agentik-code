@@ -369,7 +369,7 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   assert.equal(traj[3].icon, "✓");
   assert.equal(traj[3].durationMs, 35);
 
-  // 1.3 Context bar uses lastPromptTokens against effective 150k auto-compact cap (50k / 150k = 33%, NOT 100% from cumulative 673k)
+  // 1.3 Context bar uses lastPromptTokens against effective 200k auto-compact cap (50k / 200k = 25%, NOT 100% from cumulative 673k)
   // 1.4 Token label uses explicit ↑in ↓out arrows
   // 2.6.2 Live mini-trajectory in right sidebar
   const baseState = {
@@ -402,9 +402,34 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   const wideResult = renderTuiFrame(baseState, 120, 34);
   const widePlain = stripAnsi(wideResult.frame);
   assert.match(widePlain, /673\.0k \(in 661\.0k out 12\.0k\)/);
-  assert.match(widePlain, /Ctx\s+[█░]+\s+33%/);
+  assert.match(widePlain, /Ctx\s+[█░]+\s+25%/);
   assert.doesNotMatch(widePlain, /Ctx\s+[█░]+\s+100%/);
-  assert.match(widePlain, /50\.0k\/150\.0k · auto @120\.0k/);
+  assert.match(widePlain, /50\.0k\/200\.0k · auto @160\.0k/);
+
+  // Custom context cap & threshold override reflects immediately in Sidebar
+  const customCtxPlain = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        config: { ...baseState.config, autoCompactTokenLimit: 250000, autoCompactThreshold: 0.85 },
+      },
+      120,
+      34
+    ).frame
+  );
+  assert.match(customCtxPlain, /50\.0k\/250\.0k · auto @212\.5k/);
+
+  const disabledCtxPlain = stripAnsi(
+    renderTuiFrame(
+      {
+        ...baseState,
+        config: { ...baseState.config, autoCompact: false },
+      },
+      120,
+      34
+    ).frame
+  );
+  assert.match(disabledCtxPlain, /50\.0k\/200\.0k · auto OFF/);
   assert.match(widePlain, /AGENTS\.md ✓/);
   assert.match(widePlain, /VERBOSE/);
   assert.match(widePlain, /Timeline\.js/);

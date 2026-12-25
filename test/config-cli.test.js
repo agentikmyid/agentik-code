@@ -239,3 +239,24 @@ test("runDoctor checks runtime, git, local/cloud endpoint, MCP config, and npm u
   assert.equal(failCode, 1);
   assert.match(failErrs.join("\n"), /HTTP 403/);
 });
+
+test("resolveRuntimeConfig resolves saved, env, and flag context-limit and autoCompact settings", () => {
+  const home = mkdtempSync(join(tmpdir(), "acode-ctx-cfg-"));
+  try {
+    saveConfig({ autoCompactTokenLimit: 250_000, autoCompactThreshold: 0.85, autoCompact: false }, home);
+    const fromSaved = resolveRuntimeConfig({}, {}, home);
+    assert.equal(fromSaved.autoCompactTokenLimit, 250_000);
+    assert.equal(fromSaved.autoCompactThreshold, 0.85);
+    assert.equal(fromSaved.autoCompact, false);
+
+    const fromEnv = resolveRuntimeConfig({}, { AGENTIK_CONTEXT_LIMIT: "300k", AGENTIK_COMPACT_THRESHOLD: "0.9" }, home);
+    assert.equal(fromEnv.autoCompactTokenLimit, 300_000);
+    assert.equal(fromEnv.autoCompactThreshold, 0.9);
+
+    const { flags } = parseCliArgs(["--context-limit", "500k"]);
+    const fromFlag = resolveRuntimeConfig(flags, {}, home);
+    assert.equal(fromFlag.autoCompactTokenLimit, 500_000);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -24,15 +24,22 @@ import {
   compactConversationWithLlm,
   createSessionId,
   createUndoManager,
+  DEFAULT_AUTO_COMPACT_THRESHOLD,
+  DEFAULT_AUTO_COMPACT_TOKEN_CAP,
+  DEFAULT_AUTO_PRUNE_MIN_TOKENS,
   deleteSession,
   expandFileMentions,
+  getAutoCompactTriggerTokens,
+  getEffectiveAutoCompactCap,
   getLatestSessionSummary,
+  getModelContextLimit,
   listSessions,
   listWorkspaceBrowserEntries,
   loadImageAttachment,
   loadPromptHistory,
   loadRecentWorkspaces,
   loadSession,
+  parseContextSettingArg,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
@@ -372,6 +379,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
         usage.completion || 0,
         usage.cached || 0,
         state.lastPromptTokens || 0,
+        state.config?.autoCompact !== false ? 1 : 0,
+        state.config?.autoCompactTokenLimit || 0,
+        state.config?.autoCompactThreshold || 0.8,
         Array.isArray(state.timeline) ? state.timeline.length : 0,
         lastTl?.kind || "",
         lastTl?.status || "",
@@ -1363,6 +1373,69 @@ export function AgentikTuiApp({
               bump();
             }
           })();
+          return;
+        }
+        case "/context": {
+          const parsed = parseContextSettingArg(arg);
+          const describeCtx = () => {
+            const modelLimit = getModelContextLimit(config.model);
+            const cap = getEffectiveAutoCompactCap(config.model, config.autoCompactTokenLimit);
+            const ratio =
+              Number(config.autoCompactThreshold) >= 0.5 && Number(config.autoCompactThreshold) <= 0.95
+                ? Number(config.autoCompactThreshold)
+                : DEFAULT_AUTO_COMPACT_THRESHOLD;
+            const triggerAt = getAutoCompactTriggerTokens(config.model, ratio, config.autoCompactTokenLimit);
+            const pct = Math.round(ratio * 100);
+            const capSrc = config.autoCompactTokenLimit > 0 ? "custom" : `default ${formatTokens(DEFAULT_AUTO_COMPACT_TOKEN_CAP)}`;
+            const status = config.autoCompact !== false ? `AKTIF @${formatTokens(triggerAt)} (${pct}%)` : "NONAKTIF";
+            return [
+              `Konteks Aktif (${config.model}):`,
+              `- Batas konteks cap: ${formatTokens(cap)} (${capSrc}; limit model ${formatTokens(modelLimit)})`,
+              `- Auto-compact: ${status}`,
+              `- Auto-prune batch: mulai ${formatTokens(DEFAULT_AUTO_PRUNE_MIN_TOKENS)}`,
+              `Ubah: /context 200k · /context 300k · /context 85% · /context off · /context reset`,
+            ].join("\n");
+          };
+          if (parsed.action === "invalid") {
+            pushSystem(parsed.error, "warn");
+            return;
+          }
+          if (parsed.action === "status") {
+            pushSystem(describeCtx(), "info");
+            return;
+          }
+          if (parsed.action === "limit") {
+            config.autoCompactTokenLimit = parsed.value;
+            saveConfig({ autoCompactTokenLimit: parsed.value });
+            const triggerAt = getAutoCompactTriggerTokens(config.model, config.autoCompactThreshold, parsed.value);
+            showToast(`Batas konteks: ${formatTokens(parsed.value)} (auto-compact @${formatTokens(triggerAt)})`, 3000);
+            pushSystem(describeCtx(), "success");
+            return;
+          }
+          if (parsed.action === "threshold") {
+            config.autoCompactThreshold = parsed.value;
+            saveConfig({ autoCompactThreshold: parsed.value });
+            const triggerAt = getAutoCompactTriggerTokens(config.model, parsed.value, config.autoCompactTokenLimit);
+            showToast(`Threshold auto-compact: ${Math.round(parsed.value * 100)}% (@${formatTokens(triggerAt)})`, 3000);
+            pushSystem(describeCtx(), "success");
+            return;
+          }
+          if (parsed.action === "toggle") {
+            config.autoCompact = parsed.enabled;
+            saveConfig({ autoCompact: parsed.enabled });
+            showToast(parsed.enabled ? "Auto-compact DIAKTIFKAN" : "Auto-compact DIMATIKAN", 2600);
+            pushSystem(describeCtx(), parsed.enabled ? "success" : "warn");
+            return;
+          }
+          if (parsed.action === "reset") {
+            config.autoCompactTokenLimit = 0;
+            config.autoCompactThreshold = DEFAULT_AUTO_COMPACT_THRESHOLD;
+            config.autoCompact = true;
+            saveConfig({ autoCompactTokenLimit: 0, autoCompactThreshold: DEFAULT_AUTO_COMPACT_THRESHOLD, autoCompact: true });
+            showToast(`Pengaturan konteks direset ke default (${formatTokens(DEFAULT_AUTO_COMPACT_TOKEN_CAP)}).`, 2800);
+            pushSystem(describeCtx(), "success");
+            return;
+          }
           return;
         }
         case "/verbose":

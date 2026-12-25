@@ -886,7 +886,8 @@ export function estimateMessagesTokens(messages) {
   return Math.ceil(chars / 4) + imageTokens;
 }
 
-export const DEFAULT_AUTO_COMPACT_TOKEN_CAP = 150_000;
+export const DEFAULT_AUTO_COMPACT_TOKEN_CAP = 200_000;
+export const DEFAULT_AUTO_COMPACT_THRESHOLD = 0.8;
 export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 10;
 export const DEFAULT_PRUNE_TOOL_MIN_CHARS = 3000;
 export const DEFAULT_AUTO_PRUNE_MIN_TOKENS = 80_000;
@@ -1014,18 +1015,79 @@ export function pruneOldImages(messages, keepRecentUserTurns = 2) {
   return { prunedMessages, prunedImages, savedChars };
 }
 
-export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0, currentTokensOverride = null) {
+export function getEffectiveAutoCompactCap(modelId, limitOverride = 0) {
+  const custom = Number(limitOverride);
+  if (Number.isFinite(custom) && custom > 0) {
+    return Math.round(custom);
+  }
+  return Math.min(getModelContextLimit(modelId), DEFAULT_AUTO_COMPACT_TOKEN_CAP);
+}
+
+export function getAutoCompactTriggerTokens(modelId, thresholdRatio = DEFAULT_AUTO_COMPACT_THRESHOLD, limitOverride = 0) {
+  const limit = getEffectiveAutoCompactCap(modelId, limitOverride);
+  const ratio =
+    Number(thresholdRatio) > 0 && Number(thresholdRatio) < 1
+      ? Number(thresholdRatio)
+      : DEFAULT_AUTO_COMPACT_THRESHOLD;
+  return Math.floor(limit * ratio);
+}
+
+export function parseContextSettingArg(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return { action: "status" };
+  if (s === "reset" || s === "default") return { action: "reset" };
+  if (s === "off" || s === "disable" || s === "disabled" || s === "false") {
+    return { action: "toggle", enabled: false };
+  }
+  if (s === "on" || s === "enable" || s === "enabled" || s === "true") {
+    return { action: "toggle", enabled: true };
+  }
+
+  const pctMatch = s.match(/^(\d+(?:\.\d+)?)%$/);
+  if (pctMatch) {
+    const pct = Number(pctMatch[1]);
+    if (!Number.isFinite(pct) || pct < 50 || pct > 95) {
+      return { action: "invalid", error: "Persentase threshold harus antara 50% sampai 95% (contoh: /context 80%)." };
+    }
+    return { action: "threshold", value: Math.round(pct) / 100 };
+  }
+
+  const tokMatch = s.match(/^(\d+(?:[.,]\d+)?)\s*([km])?$/);
+  if (tokMatch) {
+    const num = Number(tokMatch[1].replace(",", "."));
+    const unit = tokMatch[2] || "";
+    if (!Number.isFinite(num) || num <= 0) {
+      return { action: "invalid", error: "Angka batas konteks tidak valid." };
+    }
+    // Allow decimal ratio like 0.85 directly
+    if (!unit && num >= 0.5 && num <= 0.95) {
+      return { action: "threshold", value: Math.round(num * 100) / 100 };
+    }
+    const mult = unit === "m" ? 1_000_000 : unit === "k" ? 1_000 : 1;
+    const tokens = Math.round(num * mult);
+    if (tokens < 16_000 || tokens > 2_000_000) {
+      return {
+        action: "invalid",
+        error: "Batas konteks harus antara 16K sampai 2M token (contoh: /context 200k, /context 300k).",
+      };
+    }
+    return { action: "limit", value: tokens };
+  }
+
+  return {
+    action: "invalid",
+    error: "Format tidak dikenali. Contoh: /context 200k · /context 85% · /context off · /context reset",
+  };
+}
+
+export function shouldAutoCompact(messages, modelId, thresholdRatio = DEFAULT_AUTO_COMPACT_THRESHOLD, limitOverride = 0, currentTokensOverride = null) {
   if (!Array.isArray(messages) || messages.length <= 8) return false;
-  const limit =
-    limitOverride > 0
-      ? limitOverride
-      : Math.min(getModelContextLimit(modelId), DEFAULT_AUTO_COMPACT_TOKEN_CAP);
-  const ratio = Number(thresholdRatio) > 0 && Number(thresholdRatio) < 1 ? Number(thresholdRatio) : 0.8;
+  const triggerAt = getAutoCompactTriggerTokens(modelId, thresholdRatio, limitOverride);
   const currentTokens =
     Number.isFinite(currentTokensOverride) && currentTokensOverride > 0
       ? currentTokensOverride
       : getEffectiveContextTokens(messages);
-  return currentTokens >= Math.floor(limit * ratio);
+  return currentTokens >= triggerAt;
 }
 
 // ============================================================================

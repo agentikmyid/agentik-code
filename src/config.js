@@ -222,6 +222,29 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
       ? saved.mcpServers
       : {};
 
+  const parseTokenFlag = (raw) => {
+    if (raw === undefined || raw === null || raw === "") return 0;
+    const s = String(raw).trim().toLowerCase();
+    const m = s.match(/^(\d+(?:[.,]\d+)?)\s*([km])?$/);
+    if (!m) return 0;
+    const n = Number(m[1].replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const mult = m[2] === "m" ? 1_000_000 : m[2] === "k" ? 1_000 : 1;
+    const v = Math.round(n * mult);
+    return v >= 16_000 && v <= 2_000_000 ? v : 0;
+  };
+  const rawCtxLimit = flags["context-limit"] ?? env.AGENTIK_CONTEXT_LIMIT ?? saved.autoCompactTokenLimit;
+  const autoCompactTokenLimit = parseTokenFlag(rawCtxLimit);
+
+  const rawThreshold = env.AGENTIK_COMPACT_THRESHOLD ?? saved.autoCompactThreshold;
+  const parsedThreshold = Number(rawThreshold);
+  const autoCompactThreshold =
+    Number.isFinite(parsedThreshold) && parsedThreshold >= 0.5 && parsedThreshold <= 0.95
+      ? parsedThreshold
+      : 0.8;
+
+  const autoCompact = saved.autoCompact !== false;
+
   return {
     apiKey,
     baseUrl,
@@ -236,6 +259,9 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     theme,
     icons,
     autoUpdate,
+    autoCompact,
+    autoCompactTokenLimit,
+    autoCompactThreshold,
     mcpServers,
   };
 }

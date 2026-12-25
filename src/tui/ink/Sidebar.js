@@ -3,9 +3,8 @@ import { Box, Text } from "ink";
 import {
   buildTrajectoryItems,
   formatTokens,
-  getModelContextLimit,
 } from "../constants.js";
-import { DEFAULT_AUTO_COMPACT_TOKEN_CAP } from "../../session.js";
+import { getAutoCompactTriggerTokens, getEffectiveAutoCompactCap } from "../../session.js";
 import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
@@ -118,9 +117,13 @@ function SidebarBase({ state, palette, height = 24 }) {
   const icons = getInkIcons(state.config?.icons);
   const model = state.config?.model || 'gemini-4-hydrogen';
   const usage = state.usageTotals || { prompt: 0, completion: 0, total: 0 };
-  const rawCtxLimit = getModelContextLimit(model);
-  const effectiveCtxLimit = Math.min(rawCtxLimit, DEFAULT_AUTO_COMPACT_TOKEN_CAP);
-  const compactAt = Math.floor(effectiveCtxLimit * 0.8);
+  const effectiveCtxLimit = getEffectiveAutoCompactCap(model, state.config?.autoCompactTokenLimit);
+  const compactAt = getAutoCompactTriggerTokens(
+    model,
+    state.config?.autoCompactThreshold,
+    state.config?.autoCompactTokenLimit
+  );
+  const autoCompactEnabled = state.config?.autoCompact !== false;
   const activeCtx = Math.max(0, Number(state.lastPromptTokens) || 0);
   const ctxPct = effectiveCtxLimit > 0 ? Math.min(100, Math.round((activeCtx / effectiveCtxLimit) * 100)) : 0;
   const ctxColor = ctxPct >= 80 ? palette.rose : ctxPct >= 50 ? palette.amber : palette.emerald;
@@ -183,9 +186,10 @@ function SidebarBase({ state, palette, height = 24 }) {
       paint(buildCtxBar(ctxPct, 16), ctxColor, { mode }) +
       paint(' ' + ctxPct + '%', ctxColor, { bold: true, mode })
   );
+  const autoLabel = autoCompactEnabled ? ' · auto @' + formatTokens(compactAt) : ' · auto OFF';
   rows.push(
     paint(
-      clip(formatTokens(activeCtx) + '/' + formatTokens(effectiveCtxLimit) + ' · auto @' + formatTokens(compactAt), INNER_WIDTH),
+      clip(formatTokens(activeCtx) + '/' + formatTokens(effectiveCtxLimit) + autoLabel, INNER_WIDTH),
       palette.subtle || palette.muted,
       { mode }
     )

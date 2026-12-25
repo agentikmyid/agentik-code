@@ -21,6 +21,8 @@ import {
   deleteSession,
   estimateMessagesTokens,
   expandFileMentions,
+  getAutoCompactTriggerTokens,
+  getEffectiveAutoCompactCap,
   getEffectiveContextTokens,
   getLatestSession,
   listSessions,
@@ -29,6 +31,7 @@ import {
   loadPromptHistory,
   loadRecentWorkspaces,
   loadSession,
+  parseContextSettingArg,
   pruneOldImages,
   pruneOldToolOutputs,
   recordContextTokenAnchor,
@@ -630,11 +633,22 @@ test("pruneOldToolOutputs, pruneOldImages, and capped shouldAutoCompact save tok
   assert.match(msgs[1].content, /Lampiran 1 gambar lama dihapus/);
   assert.ok(Array.isArray(msgs[7].content));
 
-  // shouldAutoCompact caps 1M model limit to DEFAULT_AUTO_COMPACT_TOKEN_CAP (150k -> triggers at 120k)
-  assert.equal(DEFAULT_AUTO_COMPACT_TOKEN_CAP, 150_000);
+  // shouldAutoCompact caps 1M model limit to DEFAULT_AUTO_COMPACT_TOKEN_CAP (200k -> triggers at 160k)
+  assert.equal(DEFAULT_AUTO_COMPACT_TOKEN_CAP, 200_000);
+  assert.equal(getEffectiveAutoCompactCap("gemini-4-hydrogen"), 200_000);
+  assert.equal(getAutoCompactTriggerTokens("gemini-4-hydrogen"), 160_000);
+  assert.equal(getEffectiveAutoCompactCap("gemini-4-hydrogen", 300_000), 300_000);
+  assert.equal(getAutoCompactTriggerTokens("gemini-4-hydrogen", 0.85, 300_000), 255_000);
+  assert.deepEqual(parseContextSettingArg("250k"), { action: "limit", value: 250_000 });
+  assert.deepEqual(parseContextSettingArg("1m"), { action: "limit", value: 1_000_000 });
+  assert.deepEqual(parseContextSettingArg("85%"), { action: "threshold", value: 0.85 });
+  assert.deepEqual(parseContextSettingArg("off"), { action: "toggle", enabled: false });
+  assert.deepEqual(parseContextSettingArg("reset"), { action: "reset" });
+  assert.equal(parseContextSettingArg("abc").action, "invalid");
+
   const bigMsgs = [{ role: "system", content: "sys" }];
   for (let i = 0; i < 10; i++) {
-    bigMsgs.push({ role: "user", content: "u" + "x".repeat(50_000) });
+    bigMsgs.push({ role: "user", content: "u" + "x".repeat(68_000) });
     bigMsgs.push({ role: "assistant", content: "ok" });
   }
   assert.equal(shouldAutoCompact(bigMsgs, "gemini-4-hydrogen", 0.8), true);
