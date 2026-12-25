@@ -8,6 +8,18 @@ import { isLocalBaseUrl, VERIFIED_MODELS } from "./config.js";
 
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
+const CONTEXT_LENGTH_ERROR_RE =
+  /context_length_exceeded|maximum context length|too many tokens|prompt is too long|input token count exceeds|exceeds the maximum number of tokens|context window.*(exceed|limit|full|too long)|token limit.*exceed|request too large|payload too large/i;
+
+export function isContextLengthError(err) {
+  if (!err) return false;
+  if (err.isContextLengthExceeded) return true;
+  const status = Number(err.status || 0);
+  if (status === 413) return true;
+  const text = [err.message, err.rawBody, err.code].filter(Boolean).join(" ");
+  return CONTEXT_LENGTH_ERROR_RE.test(text);
+}
+
 export function formatApiError(status, errText = "") {
   const detail = String(errText || "").trim().slice(0, 200);
   switch (status) {
@@ -158,7 +170,11 @@ export async function createChatCompletion({
           await sleepWithSignal(delayMs, signal);
           continue;
         }
-        throw new Error(formatApiError(res.status, errText));
+        const apiErr = new Error(formatApiError(res.status, errText));
+        apiErr.status = res.status;
+        apiErr.rawBody = errText;
+        apiErr.isContextLengthExceeded = res.status === 413 || CONTEXT_LENGTH_ERROR_RE.test(errText);
+        throw apiErr;
       }
 
       const contentType = res.headers.get("content-type") || "";

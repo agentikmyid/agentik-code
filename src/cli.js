@@ -19,7 +19,7 @@ import {
 } from "./config.js";
 import {
   clearAllSessions,
-  compactConversation,
+  compactConversationWithLlm,
   createUndoManager,
   deleteSession,
   expandFileMentions,
@@ -1077,10 +1077,24 @@ export async function runCli(
             continue;
           }
           case "/compact": {
-            const res = compactConversation(messages);
+            io.log(style.dim("Meringkas riwayat percakapan..."));
+            const res = await compactConversationWithLlm(messages, 6, {
+              focus: arg,
+              baseUrl: config.baseUrl,
+              apiKey: config.apiKey,
+              model: config.compactModel || config.model,
+            });
+            if (res.usage) {
+              usageTotals.prompt += res.usage.prompt_tokens || 0;
+              usageTotals.completion += res.usage.completion_tokens || 0;
+              usageTotals.total += res.usage.total_tokens || 0;
+            }
+            const via = res.method === "llm" ? " via LLM" : " (heuristik)";
             io.log(
               res.compacted
-                ? style.green(`Riwayat diringkas (${res.removedCount} pesan lama di-compact, hemat ~${res.savedChars} karakter).`)
+                ? style.green(
+                    `Riwayat diringkas${via} (${res.removedCount} pesan lama di-compact, hemat ~${Math.round(res.savedChars / 4)} token).`
+                  )
                 : style.dim("Riwayat percakapan masih singkat, belum perlu di-compact.")
             );
             continue;

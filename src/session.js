@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { createChatCompletion } from "./client.js";
 import { VERIFIED_MODELS } from "./config.js";
 import { IGNORED_DIRS, loadGitignoreMatcher, resolveInsideWorkspace } from "./tools.js";
 
@@ -562,12 +563,42 @@ export function expandFileMentions(prompt, workspaceRoot, extraImagePaths = []) 
 }
 
 // ============================================================================
-// Context Compaction (/compact)
+// Context Compaction (/compact) & Actual Token Anchoring
 // ============================================================================
-export function compactConversation(messages, keepTail = 6, options = {}) {
-  if (!Array.isArray(messages) || messages.length <= 3) {
-    return { compacted: false, removedCount: 0, savedChars: 0 };
+const COMPACT_SUMMARY_HEADER = "[Ringkasan percakapan sebelumnya — di-compact untuk menghemat konteks]";
+const contextTokenAnchors = new WeakMap();
+
+export function recordContextTokenAnchor(messages, promptTokens) {
+  if (!Array.isArray(messages)) return;
+  const tokens = Number(promptTokens);
+  if (!Number.isFinite(tokens) || tokens <= 0) return;
+  contextTokenAnchors.set(messages, {
+    promptTokens: Math.round(tokens),
+    messageCount: messages.length,
+    estimatedAtAnchor: estimateMessagesTokens(messages),
+  });
+}
+
+export function clearContextTokenAnchor(messages) {
+  if (!Array.isArray(messages)) return;
+  contextTokenAnchors.delete(messages);
+}
+
+export function getEffectiveContextTokens(messages) {
+  const estNow = estimateMessagesTokens(messages);
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  const anchor = contextTokenAnchors.get(messages);
+  if (!anchor || anchor.promptTokens <= 0) return estNow;
+  // If messages were truncated/compacted/reset since anchor, fall back to fresh estimate.
+  if (messages.length < anchor.messageCount || estNow < anchor.estimatedAtAnchor) {
+    return estNow;
   }
+  const deltaEst = Math.max(0, estNow - anchor.estimatedAtAnchor);
+  return anchor.promptTokens + deltaEst;
+}
+
+function planConversationCompaction(messages, keepTail = 6, options = {}) {
+  if (!Array.isArray(messages) || messages.length <= 3) { return { canCompact: false }; }
 
   const protectCurrentUserTurn = Boolean(options?.protectCurrentUserTurn);
   const systemMsg = messages[0];
@@ -587,17 +618,13 @@ export function compactConversation(messages, keepTail = 6, options = {}) {
     tailStart = Math.min(tailStart, lastUserIdx);
   }
 
-  if (tailStart <= 2) {
-    return { compacted: false, removedCount: 0, savedChars: 0 };
-  }
+  if (tailStart <= 2) return { canCompact: false };
 
   // Ensure tail does not begin with an orphaned "tool" message
   while (tailStart > 1 && messages[tailStart]?.role === "tool") {
     tailStart--;
   }
-  if (tailStart <= 2) {
-    return { compacted: false, removedCount: 0, savedChars: 0 };
-  }
+  if (tailStart <= 2) return { canCompact: false };
 
   // If the latest user prompt falls before tailStart (e.g. long multi-tool turn),
   // preserve it explicitly between the summary and the recent tail.
@@ -607,48 +634,115 @@ export function compactConversation(messages, keepTail = 6, options = {}) {
     : messages.slice(1, tailStart);
   const tail = messages.slice(tailStart);
 
-  if (toCompress.length === 0) {
-    return { compacted: false, removedCount: 0, savedChars: 0 };
-  }
+  if (toCompress.length === 0) return { canCompact: false };
 
   const beforeChars = toCompress.reduce((acc, m) => acc + JSON.stringify(m).length, 0);
-  const userTopics = toCompress
-    .filter((m) => m.role === "user" && (typeof m.content === "string" || Array.isArray(m.content)))
-    .map((m) => {
-      const raw =
-        typeof m.content === "string"
-          ? m.content
-          : m.content
-              .filter((p) => p?.type === "text" && typeof p.text === "string")
-              .map((p) => p.text)
-              .join(" ");
-      return `- ${raw.split(/\r?\n/)[0].slice(0, 120)}`;
-    })
-    .slice(-8);
+  return { canCompact: true, systemMsg, preserveActiveUserMsg, toCompress, tail, beforeChars };
+}
 
-  const editedFiles = new Set();
+export function formatMessagesForCompaction(toCompress, maxChars = 48_000) {
+  if (!Array.isArray(toCompress) || toCompress.length === 0) return "";
+  const limit = Math.max(2000, Number(maxChars) || 48_000);
+  const lines = [];
+  let used = 0;
+
   for (const m of toCompress) {
-    if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        if (tc.function?.name === "edit_file" || tc.function?.name === "write_file") {
-          try {
-            const args = JSON.parse(tc.function.arguments || "{}");
-            if (args.path) editedFiles.add(args.path);
-          } catch {
-            // ignore
+    if (!m) continue;
+    let entry = "";
+    if (m.role === "user") {
+      const text = typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p) => (p?.type === "image_url" ? "[gambar]" : p?.text || "")).join(" ")
+          : "";
+      entry = `USER: ${text.trim().slice(0, 1200)}`;
+    } else if (m.role === "assistant") {
+      const parts = [];
+      if (typeof m.content === "string" && m.content.trim()) {
+        parts.push(m.content.trim().slice(0, 1200));
+      }
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        const calls = m.tool_calls.map((tc) => {
+          const name = tc?.function?.name || "tool";
+          const rawArgs = String(tc?.function?.arguments || "").slice(0, 200);
+          return `${name}(${rawArgs})`;
+        });
+        parts.push(`tool_calls: ${calls.join(", ")}`);
+      }
+      entry = `ASSISTANT: ${parts.join(" | ")}`;
+    } else if (m.role === "tool") {
+      const text = typeof m.content === "string" ? m.content.trim() : JSON.stringify(m.content || "");
+      entry = `TOOL(${m.name || m.tool_call_id || "out"}): ${text.slice(0, 600)}`;
+    }
+    if (!entry) continue;
+    if (used + entry.length + 2 > limit) {
+      const remain = Math.max(0, limit - used - 24);
+      if (remain > 80) lines.push(entry.slice(0, remain) + "…");
+      lines.push("[... sebagian riwayat lama dipotong untuk ringkasan ...]");
+      break;
+    }
+    lines.push(entry);
+    used += entry.length + 2;
+  }
+  return lines.join("\n\n");
+}
+
+export function compactConversation(messages, keepTail = 6, options = {}) {
+  const plan = planConversationCompaction(messages, keepTail, options);
+  if (!plan.canCompact) {
+    return { compacted: false, removedCount: 0, savedChars: 0, method: "none" };
+  }
+
+  const { systemMsg, preserveActiveUserMsg, toCompress, tail, beforeChars } = plan;
+  const customSummary = typeof options?.summaryText === "string" ? options.summaryText.trim() : "";
+  let summaryContent = "";
+  let method = "heuristic";
+
+  if (customSummary) {
+    method = "llm";
+    summaryContent = customSummary.startsWith(COMPACT_SUMMARY_HEADER)
+      ? customSummary
+      : `${COMPACT_SUMMARY_HEADER}\n\n${customSummary}`;
+  } else {
+    const userTopics = toCompress
+      .filter((m) => m.role === "user" && (typeof m.content === "string" || Array.isArray(m.content)))
+      .map((m) => {
+        const raw =
+          typeof m.content === "string"
+            ? m.content
+            : m.content
+                .filter((p) => p?.type === "text" && typeof p.text === "string")
+                .map((p) => p.text)
+                .join(" ");
+        return `- ${raw.split(/\r?\n/)[0].slice(0, 120)}`;
+      })
+      .slice(-8);
+
+    const editedFiles = new Set();
+    for (const m of toCompress) {
+      if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          if (tc.function?.name === "edit_file" || tc.function?.name === "write_file") {
+            try {
+              const args = JSON.parse(tc.function.arguments || "{}");
+              if (args.path) editedFiles.add(args.path);
+            } catch {
+              // ignore
+            }
           }
         }
       }
     }
+
+    const summaryLines = [
+      COMPACT_SUMMARY_HEADER,
+      userTopics.length ? `Topik user sebelumnya:\n${userTopics.join("\n")}` : "",
+      editedFiles.size ? `File yang pernah diubah: ${[...editedFiles].join(", ")}` : "",
+    ].filter(Boolean);
+    summaryContent = summaryLines.join("\n\n");
   }
 
-  const summaryLines = [
-    "[Ringkasan percakapan sebelumnya — di-compact untuk menghemat konteks]",
-    userTopics.length ? `Topik user sebelumnya:\n${userTopics.join("\n")}` : "",
-    editedFiles.size ? `File yang pernah diubah: ${[...editedFiles].join(", ")}` : "",
-  ].filter(Boolean);
-
-  const summaryMsg = { role: "assistant", content: summaryLines.join("\n\n") };
+  const summaryMsg = { role: "assistant", content: summaryContent };
   const afterChars = JSON.stringify(summaryMsg).length;
 
   messages.length = 0;
@@ -657,12 +751,109 @@ export function compactConversation(messages, keepTail = 6, options = {}) {
   } else {
     messages.push(systemMsg, summaryMsg, ...tail);
   }
+  clearContextTokenAnchor(messages);
 
   return {
     compacted: true,
     removedCount: toCompress.length,
     savedChars: Math.max(beforeChars - afterChars, 0),
+    method,
   };
+}
+
+export async function compactConversationWithLlm(messages, keepTail = 6, options = {}) {
+  const plan = planConversationCompaction(messages, keepTail, options);
+  if (!plan.canCompact) {
+    return { compacted: false, removedCount: 0, savedChars: 0, method: "none" };
+  }
+
+  const {
+    protectCurrentUserTurn = false,
+    focus = "",
+    baseUrl = "",
+    apiKey = "",
+    model = "",
+    signal = undefined,
+    timeoutMs = 20_000,
+    maxChars = 48_000,
+    summarizer = null,
+    createChatCompletionImpl = createChatCompletion,
+  } = options;
+
+  const transcript = formatMessagesForCompaction(plan.toCompress, maxChars);
+  const focusClean = String(focus || "").trim();
+  let llmSummary = "";
+  let usage = null;
+  let fallbackReason = "";
+
+  if (typeof summarizer === "function") {
+    try {
+      const out = await summarizer({ transcript, focus: focusClean, toCompress: plan.toCompress, signal });
+      llmSummary = typeof out === "string" ? out.trim() : String(out?.text || "").trim();
+      usage = out?.usage || null;
+    } catch (err) {
+      fallbackReason = err?.message || "summarizer_error";
+    }
+  } else if (baseUrl && model) {
+    const controller = new AbortController();
+    const onCallerAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else if (signal) signal.addEventListener("abort", onCallerAbort, { once: true });
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    timer?.unref?.();
+
+    try {
+      const systemPrompt = [
+        "Kamu adalah sistem peringkas konteks untuk AI coding agent.",
+        "Ringkas riwayat percakapan berikut secara padat, faktual, dan akurat agar sesi coding dapat dilanjutkan tanpa kehilangan konteks penting.",
+        "Gunakan format terstruktur singkat:",
+        "- Tujuan: (tugas utama user)",
+        "- Keputusan & Aturan: (keputusan desain, constraint penting)",
+        "- File Diubah: (path file persis yang dibuat/diedit, atau 'belum ada')",
+        "- Temuan & Status Test: (bug/akar masalah, hasil test/command terakhir)",
+        "- Langkah Selanjutnya: (sisa pekerjaan jika ada)",
+        "Jangan bertele-tele, pertahankan nama file/simbol/angka penting secara tepat.",
+      ].join("\n");
+      const userPrompt = focusClean
+        ? `Fokus khusus yang wajib dipertahankan: ${focusClean}\n\nRiwayat percakapan:\n${transcript}`
+        : `Riwayat percakapan:\n${transcript}`;
+
+      const completion = await createChatCompletionImpl({
+        baseUrl,
+        apiKey,
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        tools: undefined,
+        stream: false,
+        maxRetries: 0,
+        idleTimeoutMs: timeoutMs,
+        signal: controller.signal,
+      });
+      llmSummary = String(completion?.message?.content || "").trim();
+      usage = completion?.usage || null;
+    } catch (err) {
+      fallbackReason = err?.message || "llm_compact_failed";
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onCallerAbort);
+    }
+  } else {
+    fallbackReason = "missing_llm_config";
+  }
+
+  if (llmSummary.length >= 20) {
+    const res = compactConversation(messages, keepTail, {
+      protectCurrentUserTurn,
+      summaryText: llmSummary,
+    });
+    return { ...res, method: "llm", usage };
+  }
+
+  const res = compactConversation(messages, keepTail, { protectCurrentUserTurn });
+  return { ...res, method: "heuristic", usage, fallbackReason: fallbackReason || "empty_summary" };
 }
 
 export function getModelContextLimit(modelId) {
@@ -698,7 +889,8 @@ export function estimateMessagesTokens(messages) {
 export const DEFAULT_AUTO_COMPACT_TOKEN_CAP = 150_000;
 export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 10;
 export const DEFAULT_PRUNE_TOOL_MIN_CHARS = 3000;
-export const DEFAULT_AUTO_PRUNE_MIN_TOKENS = 40_000;
+export const DEFAULT_AUTO_PRUNE_MIN_TOKENS = 80_000;
+export const DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS = 12_000;
 const PRUNED_TOOL_PREFIX = "[Output tool lama diringkas";
 
 export function pruneOldToolOutputs(messages, options = {}) {
@@ -711,6 +903,8 @@ export function pruneOldToolOutputs(messages, options = {}) {
       : DEFAULT_KEEP_RECENT_TOOL_TURNS;
   const minChars =
     Number.isFinite(options.minChars) && options.minChars >= 0 ? options.minChars : DEFAULT_PRUNE_TOOL_MIN_CHARS;
+  const minSavedChars =
+    Number.isFinite(options.minSavedChars) && options.minSavedChars > 0 ? options.minSavedChars : 0;
   const protectCurrentUserTurn = options.protectCurrentUserTurn !== false;
 
   const toolTurnIndices = [];
@@ -738,8 +932,10 @@ export function pruneOldToolOutputs(messages, options = {}) {
     return { prunedCount: 0, savedChars: 0 };
   }
 
-  let prunedCount = 0;
-  let savedChars = 0;
+  // Two-pass batch check (hysteresis): only mutate prefix if total savings meet minSavedChars,
+  // avoiding frequent small prunes that break Prompt Prefix Cache on every turn.
+  const candidates = [];
+  let potentialSaved = 0;
   for (let i = 1; i < cutoff; i++) {
     const m = messages[i];
     if (!m || m.role !== "tool" || typeof m.content !== "string") continue;
@@ -754,13 +950,22 @@ export function pruneOldToolOutputs(messages, options = {}) {
     const summary = `${PRUNED_TOOL_PREFIX}: ${sizeLabel}, ${lines.length} baris${previewPart}, dipangkas untuk hemat konteks]`;
 
     if (summary.length < origLen) {
-      m.content = summary;
-      prunedCount++;
-      savedChars += origLen - summary.length;
+      const saved = origLen - summary.length;
+      candidates.push({ index: i, summary, saved });
+      potentialSaved += saved;
     }
   }
 
-  return { prunedCount, savedChars };
+  if (candidates.length === 0 || potentialSaved < minSavedChars) {
+    return { prunedCount: 0, savedChars: 0, deferred: candidates.length > 0 };
+  }
+
+  for (const c of candidates) {
+    messages[c.index].content = c.summary;
+  }
+  clearContextTokenAnchor(messages);
+
+  return { prunedCount: candidates.length, savedChars: potentialSaved, deferred: false };
 }
 
 export function pruneOldImages(messages, keepRecentUserTurns = 2) {
@@ -803,17 +1008,24 @@ export function pruneOldImages(messages, keepRecentUserTurns = 2) {
     savedChars += Math.max(beforeLen - nextContent.length, 0);
   }
 
+  if (prunedImages > 0) {
+    clearContextTokenAnchor(messages);
+  }
   return { prunedMessages, prunedImages, savedChars };
 }
 
-export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0) {
+export function shouldAutoCompact(messages, modelId, thresholdRatio = 0.8, limitOverride = 0, currentTokensOverride = null) {
   if (!Array.isArray(messages) || messages.length <= 8) return false;
   const limit =
     limitOverride > 0
       ? limitOverride
       : Math.min(getModelContextLimit(modelId), DEFAULT_AUTO_COMPACT_TOKEN_CAP);
   const ratio = Number(thresholdRatio) > 0 && Number(thresholdRatio) < 1 ? Number(thresholdRatio) : 0.8;
-  return estimateMessagesTokens(messages) >= Math.floor(limit * ratio);
+  const currentTokens =
+    Number.isFinite(currentTokensOverride) && currentTokensOverride > 0
+      ? currentTokensOverride
+      : getEffectiveContextTokens(messages);
+  return currentTokens >= Math.floor(limit * ratio);
 }
 
 // ============================================================================

@@ -2,7 +2,7 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { createChatCompletion } from "./client.js";
+import { createChatCompletion, isContextLengthError } from "./client.js";
 import {
   getMatchingPostEditCommands,
   getProjectHooksHash,
@@ -12,10 +12,13 @@ import {
 } from "./hooks.js";
 import {
   compactConversation,
+  compactConversationWithLlm,
   DEFAULT_AUTO_PRUNE_MIN_TOKENS,
-  estimateMessagesTokens,
+  DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS,
+  getEffectiveContextTokens,
   pruneOldImages,
   pruneOldToolOutputs,
+  recordContextTokenAnchor,
   shouldAutoCompact,
 } from "./session.js";
 import {
@@ -364,15 +367,44 @@ export async function runAgentTurn({
   const quiet = Boolean(onEvent);
   undoManager?.beginTurn?.();
 
-  // Prune old completed turns at most once before the step loop (keeps active turn append-only for cache hits)
+  const addCompactionUsage = (usage) => {
+    if (!usage || !usageTotals) return;
+    usageTotals.prompt += usage.prompt_tokens || 0;
+    usageTotals.completion += usage.completion_tokens || 0;
+    usageTotals.total += usage.total_tokens || 0;
+  };
+
+  const runCompaction = async (keepTail, { protectCurrentUserTurn = false, maxChars = 48_000 } = {}) => {
+    if (config.autoCompactUseLlm !== false && config.baseUrl && config.model && !signal?.aborted) {
+      const res = await compactConversationWithLlm(messages, keepTail, {
+        protectCurrentUserTurn,
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: config.compactModel || config.model,
+        signal,
+        maxChars,
+      });
+      addCompactionUsage(res.usage);
+      return res;
+    }
+    return compactConversation(messages, keepTail, { protectCurrentUserTurn });
+  };
+
+  // Batch/hysteresis prune of old completed turns at most once before the step loop
+  // (uses actual API prompt tokens + delta, and only mutates when batch savings >= minSavedChars to preserve Prompt Prefix Cache)
   const autoPruneMinTokens =
     Number.isFinite(config.autoPruneMinTokens) && config.autoPruneMinTokens >= 0
       ? config.autoPruneMinTokens
       : DEFAULT_AUTO_PRUNE_MIN_TOKENS;
-  if (config.autoPrune !== false && estimateMessagesTokens(messages) >= autoPruneMinTokens) {
+  const pruneMinSavedChars =
+    Number.isFinite(config.pruneMinSavedChars) && config.pruneMinSavedChars >= 0
+      ? config.pruneMinSavedChars
+      : DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS;
+  if (config.autoPrune !== false && getEffectiveContextTokens(messages) >= autoPruneMinTokens) {
     const prunedTools = pruneOldToolOutputs(messages, {
       keepRecentToolTurns: config.keepRecentToolTurns,
       minChars: config.pruneToolMinChars,
+      minSavedChars: pruneMinSavedChars,
       protectCurrentUserTurn: true,
     });
     const prunedImgs = pruneOldImages(messages, config.keepRecentImageTurns);
@@ -396,15 +428,22 @@ export async function runAgentTurn({
   // Auto-compact old completed turns at most once before the step loop (keeps active turn append-only & intact)
   if (
     config.autoCompact !== false &&
-    shouldAutoCompact(messages, config.model, config.autoCompactThreshold, config.autoCompactTokenLimit)
+    shouldAutoCompact(
+      messages,
+      config.model,
+      config.autoCompactThreshold,
+      config.autoCompactTokenLimit,
+      getEffectiveContextTokens(messages)
+    )
   ) {
-    const compacted = compactConversation(messages, 6, { protectCurrentUserTurn: true });
+    const compacted = await runCompaction(6, { protectCurrentUserTurn: true });
     if (compacted.compacted) {
       emit({ type: "auto_compact", ...compacted });
       if (!quiet) {
+        const via = compacted.method === "llm" ? " (ringkasan LLM)" : "";
         io.log(
           style.dim(
-            `\n  ⚡ Auto-compact: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
+            `\n  ⚡ Auto-compact${via}: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
           )
         );
       }
@@ -420,6 +459,7 @@ export async function runAgentTurn({
   const seenTotalPathChunks = new Map();
   let duplicateReadCount = 0;
   let prematureRetries = 0;
+  let reactiveCompactRetries = 0;
   const maxPrematureRetries = Number.isFinite(config.maxPrematureRetries)
     ? Math.max(0, Math.floor(config.maxPrematureRetries))
     : 2;
@@ -534,15 +574,16 @@ export async function runAgentTurn({
     if (
       step > 1 &&
       config.autoCompact !== false &&
-      estimateMessagesTokens(messages) >= emergencyMidTurnTokens
+      getEffectiveContextTokens(messages) >= emergencyMidTurnTokens
     ) {
-      const compacted = compactConversation(messages, 10);
+      const compacted = await runCompaction(10, { protectCurrentUserTurn: false });
       if (compacted.compacted) {
-        emit({ type: "auto_compact", ...compacted });
+        emit({ type: "auto_compact", emergency: true, ...compacted });
         if (!quiet) {
+          const via = compacted.method === "llm" ? " (LLM)" : "";
           io.log(
             style.dim(
-              `\n  ⚡ Auto-compact darurat: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
+              `\n  ⚡ Auto-compact darurat${via}: meringkas ${compacted.removedCount} pesan lama (hemat ~${Math.round(compacted.savedChars / 4)} token).`
             )
           );
         }
@@ -614,6 +655,43 @@ export async function runAgentTurn({
         }
         return { finished: false, aborted: true, steps: step, finalText: "" };
       }
+      if (
+        config.autoCompact !== false &&
+        isContextLengthError(err) &&
+        reactiveCompactRetries < 1 &&
+        !signal?.aborted
+      ) {
+        reactiveCompactRetries++;
+        const prunedTools = pruneOldToolOutputs(messages, {
+          keepRecentToolTurns: 2,
+          minChars: 500,
+          protectCurrentUserTurn: false,
+        });
+        const prunedImgs = pruneOldImages(messages, 1);
+        const compacted = await runCompaction(4, { protectCurrentUserTurn: false, maxChars: 20_000 });
+        const totalSavedChars = prunedTools.savedChars + prunedImgs.savedChars + (compacted.savedChars || 0);
+        if (compacted.compacted || prunedTools.prunedCount > 0 || prunedImgs.prunedImages > 0) {
+          emit({
+            type: "auto_compact",
+            reactive: true,
+            compacted: true,
+            removedCount: compacted.removedCount || 0,
+            prunedTools: prunedTools.prunedCount,
+            prunedImages: prunedImgs.prunedImages,
+            savedChars: totalSavedChars,
+            method: compacted.compacted ? compacted.method : "prune",
+          });
+          if (!quiet) {
+            io.log(
+              style.dim(
+                `\n  ⚡ Batas konteks tercapai — auto-compact reaktif (hemat ~${Math.round(totalSavedChars / 4)} token), mencoba ulang...`
+              )
+            );
+          }
+          step--;
+          continue;
+        }
+      }
       throw err;
     } finally {
       spinner?.stop();
@@ -631,6 +709,9 @@ export async function runAgentTurn({
       usageTotals.completion += usage.completion_tokens || 0;
       usageTotals.total += usage.total_tokens || 0;
       usageTotals.cached = (usageTotals.cached || 0) + cachedTok;
+      if (usage.prompt_tokens > 0) {
+        recordContextTokenAnchor(messages, usage.prompt_tokens);
+      }
     }
 
     if (!quiet && config.verbose) {

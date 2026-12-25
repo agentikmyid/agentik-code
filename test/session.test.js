@@ -4,19 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseCliArgs } from "../src/cli.js";
+import { isContextLengthError } from "../src/client.js";
 import { resolveRuntimeConfig } from "../src/config.js";
 import {
   appendPromptHistory,
   clearAllSessions,
+  clearContextTokenAnchor,
   compactConversation,
+  compactConversationWithLlm,
   createUndoManager,
   DEFAULT_AUTO_COMPACT_TOKEN_CAP,
   DEFAULT_AUTO_PRUNE_MIN_TOKENS,
   DEFAULT_KEEP_RECENT_TOOL_TURNS,
+  DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS,
   DEFAULT_PRUNE_TOOL_MIN_CHARS,
   deleteSession,
   estimateMessagesTokens,
   expandFileMentions,
+  getEffectiveContextTokens,
   getLatestSession,
   listSessions,
   listWorkspaceBrowserEntries,
@@ -26,6 +31,7 @@ import {
   loadSession,
   pruneOldImages,
   pruneOldToolOutputs,
+  recordContextTokenAnchor,
   recordRecentWorkspace,
   resolveResumedWorkspaceRoot,
   resolveWorkspaceTarget,
@@ -637,7 +643,8 @@ test("pruneOldToolOutputs, pruneOldImages, and capped shouldAutoCompact save tok
 test("pruneOldToolOutputs protects active current user turn, uses safer defaults, and omits re-read bait", () => {
   assert.equal(DEFAULT_KEEP_RECENT_TOOL_TURNS, 10);
   assert.equal(DEFAULT_PRUNE_TOOL_MIN_CHARS, 3000);
-  assert.equal(DEFAULT_AUTO_PRUNE_MIN_TOKENS, 40_000);
+  assert.equal(DEFAULT_AUTO_PRUNE_MIN_TOKENS, 80_000);
+  assert.equal(DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS, 12_000);
 
   const bigA = "File: a.js\n" + "const a = 1;\n".repeat(300);
   const bigB = "File: b.js\n" + "const b = 2;\n".repeat(300);
@@ -751,6 +758,102 @@ test("undoManager returns false for invalid/dir paths and preserves binary files
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
+});
+
+test("compactConversationWithLlm summarizes via LLM with focus and falls back to heuristic on failure", async () => {
+  const makeMsgs = () => [
+    { role: "system", content: "sys" },
+    { role: "user", content: "audit bug login di src/auth.js" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t1", function: { name: "edit_file", arguments: '{"path":"src/auth.js"}' } }] },
+    { role: "tool", tool_call_id: "t1", content: "File berhasil di-edit: src/auth.js" },
+    { role: "assistant", content: "Sudah diperbaiki token expiry check." },
+    { role: "user", content: "lanjut cek test" },
+    { role: "assistant", content: "Semua test hijau." },
+    { role: "user", content: "rapikan error message" },
+    { role: "assistant", content: "Siap saya rapikan." },
+  ];
+
+  // 1. LLM summary succeeds and includes focus
+  const msgsOk = makeMsgs();
+  let seenFocus = "";
+  const resLlm = await compactConversationWithLlm(msgsOk, 4, {
+    focus: "bug token expiry",
+    summarizer: async ({ transcript, focus }) => {
+      seenFocus = focus;
+      assert.match(transcript, /src\/auth\.js/);
+      return {
+        text: "- Tujuan: Perbaiki bug login\n- File Diubah: src/auth.js\n- Temuan: Token expiry check diperbaiki",
+        usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+      };
+    },
+  });
+  assert.equal(resLlm.compacted, true);
+  assert.equal(resLlm.method, "llm");
+  assert.equal(seenFocus, "bug token expiry");
+  assert.equal(resLlm.usage.total_tokens, 160);
+  assert.match(msgsOk[1].content, /Token expiry check diperbaiki/);
+
+  // 2. LLM summarizer error falls back cleanly to heuristic
+  const msgsFallback = makeMsgs();
+  const resFallback = await compactConversationWithLlm(msgsFallback, 4, {
+    summarizer: async () => {
+      throw new Error("network timeout");
+    },
+  });
+  assert.equal(resFallback.compacted, true);
+  assert.equal(resFallback.method, "heuristic");
+  assert.equal(resFallback.fallbackReason, "network timeout");
+  assert.match(msgsFallback[1].content, /File yang pernah diubah: src\/auth\.js/);
+});
+
+test("batch hysteresis pruning defers tiny trims and actual token anchor drives getEffectiveContextTokens", () => {
+  const out1 = "File: a.js\n" + "const a = 1;\n".repeat(250); // ~3.2 KB
+  const out2 = "File: b.js\n" + "const b = 2;\n".repeat(800); // ~10.4 KB
+  const out3 = "File: c.js\n" + "const c = 3;\n".repeat(100);
+  const msgs = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "turn 1" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t1", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t1", content: out1 },
+    { role: "assistant", content: "ok 1" },
+    { role: "user", content: "turn 2" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t2", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t2", content: out3 },
+    { role: "assistant", content: "ok 2" },
+    { role: "user", content: "turn 3" },
+  ];
+
+  // Hysteresis: saving ~3 KB < minSavedChars (12 KB) => deferred, prefix untouched!
+  const deferred = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 1, minChars: 500, minSavedChars: 12_000 });
+  assert.equal(deferred.prunedCount, 0);
+  assert.equal(deferred.deferred, true);
+  assert.equal(msgs[3].content, out1);
+
+  // Actual API prompt token anchor overrides chars/4 estimate + tracks newly appended delta
+  recordContextTokenAnchor(msgs, 95_000);
+  assert.equal(getEffectiveContextTokens(msgs), 95_000);
+  assert.equal(shouldAutoCompact(msgs, "gemini-4-hydrogen", 0.8, 100_000), true);
+  msgs.push({ role: "assistant", content: "z".repeat(400) });
+  assert.ok(getEffectiveContextTokens(msgs) >= 95_100);
+
+  // Add another large old tool turn so batch savings >= 12 KB => mutates in one batch & clears anchor
+  msgs.splice(5, 0,
+    { role: "assistant", content: null, tool_calls: [{ id: "t1b", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t1b", content: out2 }
+  );
+  const batched = pruneOldToolOutputs(msgs, { keepRecentToolTurns: 1, minChars: 500, minSavedChars: 12_000 });
+  assert.equal(batched.prunedCount, 2);
+  assert.equal(batched.deferred, false);
+  assert.ok(batched.savedChars >= 12_000);
+  // Token anchor was invalidated after pruning, dropping back to fresh estimate
+  assert.ok(getEffectiveContextTokens(msgs) < 50_000);
+  clearContextTokenAnchor(msgs);
+
+  // Context-length error detector covers OpenAI, Anthropic, Gemini, HTTP 413
+  assert.equal(isContextLengthError(new Error("context_length_exceeded: max 128000")), true);
+  assert.equal(isContextLengthError(new Error("prompt is too long: 210000 tokens > 200000 maximum")), true);
+  assert.equal(isContextLengthError({ status: 413, message: "Payload Too Large" }), true);
+  assert.equal(isContextLengthError(new Error("HTTP 500 internal error")), false);
 });
 
 

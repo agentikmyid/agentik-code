@@ -4,6 +4,16 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.21] - 2026-12-25
+
+### Added
+- Added structured LLM summarization for `/compact [focus]` and auto-compact (`compactConversationWithLlm`, `formatMessagesForCompaction`) with automatic fallback to heuristic compaction on timeout or error.
+- Added actual API token anchoring (`recordContextTokenAnchor`, `getEffectiveContextTokens`) so auto-prune and auto-compact trigger on real `usage.prompt_tokens` + new-message delta instead of `chars / 4` estimates alone.
+- Added reactive auto-compact + 1× automatic retry when the provider returns `context_length_exceeded` / HTTP 413 (`isContextLengthError`).
+
+### Changed
+- Upgraded auto-pruning (`pruneOldToolOutputs`) to cache-friendly batch/hysteresis mode (`DEFAULT_AUTO_PRUNE_MIN_TOKENS = 80_000`, `DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS = 12_000`) to preserve Prompt Prefix Cache hits across turns.
+
 ## [2.2.20] - 2026-12-25
 
 ### Changed

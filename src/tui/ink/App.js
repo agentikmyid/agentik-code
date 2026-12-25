@@ -21,7 +21,7 @@ import {
   appendPromptHistory,
   clearAllSessions,
   collectWorkspaceFiles,
-  compactConversation,
+  compactConversationWithLlm,
   createSessionId,
   createUndoManager,
   deleteSession,
@@ -1326,16 +1326,43 @@ export function AgentikTuiApp({
           );
           return;
         case "/compact": {
-          const res = compactConversation(messagesRef.current);
-          if (res.compacted) {
-            st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+          if (st.busy) {
+            showToast("Tunggu giliran aktif selesai sebelum /compact.", 2400);
+            return;
           }
-          pushSystem(
-            res.compacted
-              ? `Riwayat diringkas (${res.removedCount} pesan lama di-compact, hemat ~${res.savedChars} karakter).`
-              : "Riwayat percakapan masih singkat, belum perlu di-compact.",
-            res.compacted ? "success" : "info"
-          );
+          st.busy = true;
+          st.busyStartedAt = Date.now();
+          st.statusText = "Meringkas riwayat percakapan...";
+          bump();
+          void (async () => {
+            try {
+              const res = await compactConversationWithLlm(messagesRef.current, 6, {
+                focus: arg,
+                baseUrl: config.baseUrl,
+                apiKey: config.apiKey,
+                model: config.compactModel || config.model,
+              });
+              if (res.usage) {
+                st.usageTotals.prompt += res.usage.prompt_tokens || 0;
+                st.usageTotals.completion += res.usage.completion_tokens || 0;
+                st.usageTotals.total += res.usage.total_tokens || 0;
+              }
+              if (res.compacted) {
+                st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+                const via = res.method === "llm" ? " via LLM" : " (heuristik)";
+                pushSystem(
+                  `Riwayat diringkas${via} (${res.removedCount} pesan lama di-compact, hemat ~${Math.round(res.savedChars / 4)} token).`,
+                  "success"
+                );
+              } else {
+                pushSystem("Riwayat percakapan masih singkat, belum perlu di-compact.", "info");
+              }
+            } finally {
+              st.busy = false;
+              st.statusText = "";
+              bump();
+            }
+          })();
           return;
         }
         case "/verbose":
@@ -1872,13 +1899,21 @@ export function AgentikTuiApp({
               case "context_pruned":
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 break;
-              case "auto_compact":
+              case "auto_compact": {
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
+                const tag = ev.reactive
+                  ? "Auto-compact reaktif"
+                  : ev.emergency
+                    ? "Auto-compact darurat"
+                    : ev.method === "llm"
+                      ? "Auto-compact (LLM)"
+                      : "Auto-compact";
                 showToast(
-                  `⚡ Auto-compact: ${ev.removedCount} pesan lama diringkas (hemat ~${Math.round((ev.savedChars || 0) / 4)} token).`,
-                  3200
+                  `⚡ ${tag}: ${ev.removedCount} pesan lama diringkas (hemat ~${Math.round((ev.savedChars || 0) / 4)} token).`,
+                  3400
                 );
                 break;
+              }
               case "hook_result": {
                 const failed = (ev.results || []).filter((r) => !r.ok);
                 if (failed.length > 0) {

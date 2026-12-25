@@ -257,6 +257,7 @@ test("runAgentTurn discards undo snapshot on failed edit, runs read-only tools i
         maxSteps: 6,
         stream: false,
         autoCompactTokenLimit: 500,
+        autoCompactUseLlm: false,
         persistHookTrust: false,
       },
       usageTotals: { prompt: 0, completion: 0, total: 0 },

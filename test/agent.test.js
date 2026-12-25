@@ -1438,5 +1438,111 @@ test("runAgentTurn bounds premature-stop retries strictly and never loops infini
   }
 });
 
+test("runAgentTurn supports LLM auto-compact and reactive auto-compact retry on context_length_exceeded", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-reactive-compact-"));
+  let agentAttempts = 0;
+  let compactCalls = 0;
+
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const parsed = JSON.parse(body || "{}");
+      // Requests without tools are LLM compaction requests
+      if (!parsed.tools) {
+        compactCalls++;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "- Tujuan: Refactor modul auth\n- File Diubah: src/auth.js\n- Status: Siap lanjut",
+                },
+              },
+            ],
+            usage: { prompt_tokens: 80, completion_tokens: 30, total_tokens: 110 },
+          })
+        );
+        return;
+      }
+
+      agentAttempts++;
+      if (agentAttempts === 1) {
+        // Simulate provider context_length_exceeded on first attempt
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              message: "This model's maximum context length is 128000 tokens (context_length_exceeded).",
+              code: "context_length_exceeded",
+            },
+          })
+        );
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "Berhasil setelah auto-compact reaktif." } }],
+          usage: { prompt_tokens: 92000, completion_tokens: 20, total_tokens: 92020 },
+        })
+      );
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "topik 1 " + "a".repeat(400) },
+      { role: "assistant", content: "balasan 1 " + "b".repeat(400) },
+      { role: "user", content: "topik 2 " + "c".repeat(400) },
+      { role: "assistant", content: "balasan 2 " + "d".repeat(400) },
+      { role: "user", content: "topik 3 " + "e".repeat(400) },
+      { role: "assistant", content: "balasan 3 " + "f".repeat(400) },
+      { role: "user", content: "topik 4 " + "g".repeat(400) },
+      { role: "assistant", content: "balasan 4 " + "h".repeat(400) },
+      { role: "user", content: "lanjutkan refactor" },
+    ];
+    const usageTotals = { prompt: 0, completion: 0, total: 0 };
+
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 4,
+        stream: false,
+      },
+      usageTotals,
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.equal(res.finalText, "Berhasil setelah auto-compact reaktif.");
+    assert.equal(agentAttempts, 2);
+    assert.equal(compactCalls, 1);
+    const reactiveEv = events.find((e) => e.type === "auto_compact" && e.reactive === true);
+    assert.ok(reactiveEv);
+    assert.equal(reactiveEv.method, "llm");
+    assert.match(messages[1].content, /Refactor modul auth/);
+    // Compaction token usage was accumulated
+    assert.equal(usageTotals.prompt, 92080);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 
