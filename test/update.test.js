@@ -10,6 +10,7 @@ import { renderTuiFrame } from "../src/tui/app.js";
 import { getSlashSuggestions, SLASH_COMMANDS } from "../src/tui/constants.js";
 import { stripAnsi } from "../src/tui/text.js";
 import {
+  buildNpmInstallSpawnSpec,
   buildUpdateProgressBar,
   checkForUpdates,
   compareSemver,
@@ -417,16 +418,27 @@ test("installLatestUpdateAsync streams onLog lines cleanly", async () => {
 });
 
 test("update relaunch releases stdin before setRawMode(false), ignores npm stdin, and awaits async spawn", async () => {
-  // installLatestUpdate should not inherit stdin so npm.cmd never touches CONIN$
+  // installLatestUpdate should not inherit stdin and must avoid shell: true with args (prevents Node DEP0190)
+  const winSpec = buildNpmInstallSpawnSpec("win32", true);
+  assert.equal(winSpec.shell, false);
+  assert.ok(winSpec.args.includes("/c"));
+  assert.ok(winSpec.args.some((a) => a.includes("npm.cmd install -g agentikcode@latest")));
+  const linuxSpec = buildNpmInstallSpawnSpec("linux", false);
+  assert.equal(linuxSpec.cmd, "npm");
+  assert.equal(linuxSpec.shell, false);
+
   let capturedStdio = null;
+  let capturedShell = null;
   installLatestUpdate({
     platform: "win32",
     spawnImpl: (_cmd, _args, opts) => {
       capturedStdio = opts.stdio;
+      capturedShell = opts.shell;
       return { status: 0 };
     },
   });
   assert.deepEqual(capturedStdio, ["ignore", "inherit", "inherit"]);
+  assert.equal(capturedShell, false);
 
   // releaseStdinForChild must pause BEFORE setRawMode(false) to avoid Windows ReadConsoleW hang
   const order = [];

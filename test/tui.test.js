@@ -496,6 +496,26 @@ test("Ink TUI interactive keyboard navigation opens Model Picker, types text, an
     await waitTick();
     assert.match(stripAnsi(instance.lastFrame()), /BANTUAN & SHORTCUT AGENTIK CODE/);
 
+    // Regression: scrolling to bottom then pressing Up once must immediately scroll up (no dead-zone overshoot)
+    for (let i = 0; i < 12; i++) {
+      instance.stdin.write("\x1b[6~"); // PageDown past bottom
+      await waitTick();
+    }
+    const bottomFrame = stripAnsi(instance.lastFrame());
+    const bottomMatch = bottomFrame.match(/Baris (\d+)-(\d+)\/(\d+)/);
+    assert.ok(bottomMatch, "Expected Baris X-Y/Z indicator at bottom of Help modal");
+    const bottomStart = Number(bottomMatch[1]);
+    assert.equal(Number(bottomMatch[2]), Number(bottomMatch[3]), "Should reach the very last row");
+    assert.ok(bottomStart > 1, "Help modal should have scrolled down");
+    instance.stdin.write("\x1b[A"); // Single Up arrow
+    await waitTick();
+    const afterUpMatch = stripAnsi(instance.lastFrame()).match(/Baris (\d+)-(\d+)\/(\d+)/);
+    assert.ok(afterUpMatch, "Expected Baris indicator after pressing Up");
+    assert.equal(Number(afterUpMatch[1]), bottomStart - 1, "Single Up press from bottom must move up immediately");
+    instance.stdin.write("\x1b[H"); // Home back to top
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /Baris 1-/);
+
     // Compact 24-row terminal with update banner + toast must still keep Help modal header visible
     const compactHelp = stripAnsi(
       renderTuiFrame(

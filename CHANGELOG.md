@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.30] - 2026-12-26
+
+### Fixed
+- Fixed `/help` modal scrolling getting stuck at the bottom by unifying scroll bounds with `getHelpScrollMetrics` / `onHelpView`, clamping current scroll offset, and scoping Timeline `PgUp`/`PgDn`/`Shift+↑↓`/`Ctrl+↑↓` shortcuts to when no modal is open.
+- Fixed Windows update progress bar rendering duplicate/stale blocks caused by Node.js `DEP0190` warning (`shell: true` with args) by spawning `npm.cmd` via `buildNpmInstallSpawnSpec` (`cmd.exe /d /s /c` with `shell: false`).
+
 ## [2.2.29] - 2026-12-26
 
 ### Fixed

@@ -414,7 +414,15 @@ export function buildTrajectoryView(state, { maxRows = 14, maxWidth = 86 } = {})
   };
 }
 
-export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92, onTrajectoryView = null }) {
+export function getHelpScrollMetrics(modalHeight, totalRows) {
+  // Inner usable height: border (2) + header (3: title + tabs + filter) + footer (1) = 6 reserved rows
+  const innerRows = Math.max(6, (Number(modalHeight) || 16) - 2);
+  const bodyRows = Math.max(2, innerRows - 4);
+  const maxScroll = Math.max(0, (Number(totalRows) || 0) - bodyRows);
+  return { innerRows, bodyRows, maxScroll };
+}
+
+export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92, onTrajectoryView = null, onHelpView = null }) {
   if (!state.modal) return null;
 
   if (state.modal === "models") {
@@ -714,11 +722,11 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
     const activeTab = HELP_TABS.some((t) => t.id === state.helpTab) ? state.helpTab : "all";
     const filterText = String(state.helpFilter || "");
     const allRows = buildHelpRows({ tab: activeTab, filter: filterText });
-    // Inner usable height: border (2) + header (3: title + tabs + filter) + footer (1) = 6 reserved rows
-    const innerRows = Math.max(6, modalHeight - 2);
-    const bodyRows = Math.max(2, innerRows - 4);
-    const maxScroll = Math.max(0, allRows.length - bodyRows);
+    const { bodyRows, maxScroll } = getHelpScrollMetrics(modalHeight, allRows.length);
     const scrollTop = Math.max(0, Math.min(Number(state.helpScroll) || 0, maxScroll));
+    if (typeof onHelpView === "function") {
+      onHelpView({ modalHeight, bodyRows, maxScroll, scrollTop, totalRows: allRows.length });
+    }
     const visible = allRows.slice(scrollTop, scrollTop + bodyRows);
     const innerWidth = Math.max(36, modalWidth - 6);
     const keyColWidth = 22;

@@ -115,6 +115,25 @@ export function formatUpdateDetails(info) {
   return lines.join("\n");
 }
 
+export function buildNpmInstallSpawnSpec(platform = process.platform, verbose = false) {
+  const npmArgs = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
+  if (verbose) {
+    npmArgs.push("--loglevel=http");
+  }
+  if (platform === "win32") {
+    return {
+      cmd: process.env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", `npm.cmd ${npmArgs.join(" ")}`],
+      shell: false,
+    };
+  }
+  return {
+    cmd: "npm",
+    args: npmArgs,
+    shell: false,
+  };
+}
+
 /**
  * Runs global npm update for agentikcode@latest with live HTTP download logs.
  * Returns { ok, status, command, error }.
@@ -126,14 +145,10 @@ export function installLatestUpdate(options = {}) {
     platform = process.platform,
     verbose = true,
   } = options;
-  const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
-  const args = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
-  if (verbose) {
-    args.push("--loglevel=http");
-  }
-  const result = spawnImpl(npmCmd, args, {
+  const { cmd, args, shell } = buildNpmInstallSpawnSpec(platform, verbose);
+  const result = spawnImpl(cmd, args, {
     stdio,
-    shell: platform === "win32",
+    shell,
   });
   const status = typeof result?.status === "number" ? result.status : 1;
   return {
@@ -155,11 +170,7 @@ export function installLatestUpdateAsync(options = {}) {
     verbose = false,
     onLog = null,
   } = options;
-  const npmCmd = platform === "win32" ? "npm.cmd" : "npm";
-  const args = ["install", "-g", `${PACKAGE_NAME}@latest`, "--no-audit", "--no-fund"];
-  if (verbose) {
-    args.push("--loglevel=http");
-  }
+  const { cmd, args, shell } = buildNpmInstallSpawnSpec(platform, verbose);
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -187,9 +198,9 @@ export function installLatestUpdateAsync(options = {}) {
     };
     let child;
     try {
-      child = spawnImpl(npmCmd, args, {
+      child = spawnImpl(cmd, args, {
         stdio: ["ignore", "pipe", "pipe"],
-        shell: platform === "win32",
+        shell,
         windowsHide: true,
       });
     } catch (err) {

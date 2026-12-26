@@ -60,7 +60,7 @@ import {
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
 import { formatBusyFooterAnsiLine, InputBar } from "./InputBar.js";
-import { buildHelpRows, buildTrajectoryView, HELP_TABS, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
+import { buildHelpRows, buildTrajectoryView, getHelpScrollMetrics, HELP_TABS, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
   buildBottomRowFillEscape,
@@ -281,7 +281,7 @@ export function resolveRenderRows(rawRows, platform = process.platform) {
   return platform === "win32" && safeRows > 12 ? safeRows - 1 : safeRows;
 }
 
-export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTrajectoryView }) {
+export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTrajectoryView, onHelpView }) {
   const previewTheme =
     state.modal === "themes"
       ? THEME_PRESETS[((state.modalIdx % THEME_PRESETS.length) + THEME_PRESETS.length) % THEME_PRESETS.length]?.id
@@ -415,7 +415,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
         Box,
         { flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflow: "hidden" },
         state.modal
-          ? h(ModalOverlay, { state, palette, modalHeight, modalWidth, onTrajectoryView })
+          ? h(ModalOverlay, { state, palette, modalHeight, modalWidth, onTrajectoryView, onHelpView })
           : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
       ),
       showSidebar
@@ -468,6 +468,7 @@ export function AgentikTuiApp({
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
   const trajectoryViewRef = useRef(null);
+  const helpViewRef = useRef(null);
   const layoutRef = useRef({
     entryLineOffsets: new Map(),
     totalContentLines: 0,
@@ -2204,9 +2205,9 @@ export function AgentikTuiApp({
       }
       if (st.modal === "help") {
         const totalRows = buildHelpRows({ tab: st.helpTab, filter: st.helpFilter }).length;
-        const visibleRows = Math.max(2, (layoutRef.current.viewportHeight || 16) - 6);
-        const maxHelpScroll = Math.max(0, totalRows - visibleRows);
-        const cur = Number(st.helpScroll) || 0;
+        const helpModalH = helpViewRef.current?.modalHeight ?? Math.max(8, sizeRef.current.rows - 7);
+        const { maxScroll: maxHelpScroll } = getHelpScrollMetrics(helpModalH, totalRows);
+        const cur = Math.max(0, Math.min(Number(st.helpScroll) || 0, maxHelpScroll));
         st.helpScroll = Math.max(0, Math.min(cur - pendingWheelDelta, maxHelpScroll));
         pendingWheelDelta = 0;
         lastWheelAt = Date.now();
@@ -2453,27 +2454,29 @@ export function AgentikTuiApp({
       return;
     }
 
-    if (key.pageUp || (key.shift && key.upArrow)) {
-      st.scrollOffset = Math.min(st.scrollOffset + 8, maxScroll);
-      bump();
-      return;
-    }
-    if (key.pageDown || (key.shift && key.downArrow)) {
-      st.scrollOffset = Math.max(st.scrollOffset - 8, 0);
-      if (st.scrollOffset === 0) st.hasUnreadBelow = false;
-      bump();
-      return;
-    }
-    if (key.ctrl && key.upArrow) {
-      st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
-      bump();
-      return;
-    }
-    if (key.ctrl && key.downArrow) {
-      st.scrollOffset = 0;
-      st.hasUnreadBelow = false;
-      bump();
-      return;
+    if (!st.modal) {
+      if (key.pageUp || (key.shift && key.upArrow)) {
+        st.scrollOffset = Math.min(st.scrollOffset + 8, maxScroll);
+        bump();
+        return;
+      }
+      if (key.pageDown || (key.shift && key.downArrow)) {
+        st.scrollOffset = Math.max(st.scrollOffset - 8, 0);
+        if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+        bump();
+        return;
+      }
+      if (key.ctrl && key.upArrow) {
+        st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
+        bump();
+        return;
+      }
+      if (key.ctrl && key.downArrow) {
+        st.scrollOffset = 0;
+        st.hasUnreadBelow = false;
+        bump();
+        return;
+      }
     }
 
     if (key.ctrl && input === "f" && !st.modal && !st.pendingConfirm) {
@@ -2763,9 +2766,9 @@ export function AgentikTuiApp({
 
     if (st.modal === "help") {
       const totalRows = buildHelpRows({ tab: st.helpTab, filter: st.helpFilter }).length;
-      const visibleRows = Math.max(2, (layoutRef.current.viewportHeight || 16) - 6);
-      const maxHelpScroll = Math.max(0, totalRows - visibleRows);
-      const cur = Number(st.helpScroll) || 0;
+      const helpModalH = helpViewRef.current?.modalHeight ?? Math.max(8, sizeRef.current.rows - 7);
+      const { maxScroll: maxHelpScroll } = getHelpScrollMetrics(helpModalH, totalRows);
+      const cur = Math.max(0, Math.min(Number(st.helpScroll) || 0, maxHelpScroll));
       const tabIds = HELP_TABS.map((t) => t.id);
       const curTabIdx = Math.max(0, tabIds.indexOf(st.helpTab || "all"));
       if (key.escape) {
@@ -3099,11 +3102,16 @@ export function AgentikTuiApp({
     trajectoryViewRef.current = view;
   }, []);
 
+  const handleHelpView = useCallback((view) => {
+    helpViewRef.current = view;
+  }, []);
+
   return h(AgentikTuiView, {
     state: stateRef.current,
     cols,
     rows,
     onLayout: handleLayout,
     onTrajectoryView: handleTrajectoryView,
+    onHelpView: handleHelpView,
   });
 }
