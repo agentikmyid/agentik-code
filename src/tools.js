@@ -47,10 +47,16 @@ const DANGEROUS_COMMAND_PATTERNS = [
   /\bTRUNCATE\s+TABLE\b/i,
 ];
 
-export function isDangerousCommand(command) { 
+export function isDangerousCommand(command) {
   const text = String(command || "").trim();
   if (!text) return false;
   return DANGEROUS_COMMAND_PATTERNS.some((re) => re.test(text));
+}
+
+export function hasShellChaining(command) {
+  const text = String(command || "").trim();
+  if (!text) return false;
+  return /(?:&&|\|\||[;|`<>\r\n]|\$\()/.test(text);
 }
 
 export function getCommandPrefix(command) {
@@ -374,6 +380,9 @@ export function listDirTool(workspaceRoot, args = {}) {
   const base = resolveInsideWorkspace(workspaceRoot, args.path || ".");
   const maxDepth = Math.min(Math.max(Number(args.max_depth) || 2, 1), 4);
   if (!existsSync(base)) throw new Error(`Direktori tidak ditemukan: ${args.path}`);
+  if (!statSync(base).isDirectory()) {
+    throw new Error(`Path adalah file, bukan direktori: ${args.path} (gunakan read_file untuk membacanya).`);
+  }
 
   const isGitignored = loadGitignoreMatcher(workspaceRoot);
   const entries = [];
@@ -403,6 +412,7 @@ export function listDirTool(workspaceRoot, args = {}) {
 export function searchFilesTool(workspaceRoot, args = {}) {
   if (!args.query) throw new Error("Parameter query wajib diisi.");
   const base = resolveInsideWorkspace(workspaceRoot, args.path || ".");
+  if (!existsSync(base)) throw new Error(`Path tidak ditemukan: ${args.path}`);
   const maxResults = Math.min(Math.max(Number(args.max_results) || 40, 1), 100);
   const fileGlob = typeof args.file_glob === "string" ? args.file_glob.trim() : "";
   const isGitignored = loadGitignoreMatcher(workspaceRoot);
@@ -414,6 +424,33 @@ export function searchFilesTool(workspaceRoot, args = {}) {
   }
 
   const hits = [];
+  function searchSingleFile(full, rel) {
+    if (hits.length >= maxResults) return;
+    if (fileGlob && !matchGlob(rel, fileGlob)) return;
+    try {
+      const st = statSync(full);
+      if (st.size > 512 * 1024) return;
+      const content = readFileSync(full, "utf8");
+      if (content.includes("\0")) return;
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (regex.test(lines[i])) {
+          hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 160)}`);
+          if (hits.length >= maxResults) return;
+        }
+      }
+    } catch {
+      // skip unreadable files
+    }
+  }
+
+  const baseStat = statSync(base);
+  if (baseStat.isFile()) {
+    const rel = relative(workspaceRoot, base).replace(/\\/g, "/");
+    searchSingleFile(base, rel);
+    return hits.length ? hits.join("\n") : `Tidak ditemukan hasil untuk "${args.query}".`;
+  }
+
   function walk(dir) {
     if (hits.length >= maxResults) return;
     for (const item of readdirSync(dir, { withFileTypes: true })) {
@@ -425,22 +462,7 @@ export function searchFilesTool(workspaceRoot, args = {}) {
       if (isDir) {
         walk(full);
       } else {
-        if (fileGlob && !matchGlob(rel, fileGlob)) continue;
-        try {
-          const st = statSync(full);
-          if (st.size > 512 * 1024) continue;
-          const content = readFileSync(full, "utf8");
-          if (content.includes("\0")) continue;
-          const lines = content.split(/\r?\n/);
-          for (let i = 0; i < lines.length; i++) {
-            if (regex.test(lines[i])) {
-              hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 160)}`);
-              if (hits.length >= maxResults) return;
-            }
-          }
-        } catch {
-          // skip unreadable files
-        }
+        searchSingleFile(full, rel);
       }
     }
   }
@@ -704,9 +726,14 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    let timeoutForceTimer = null;
 
     const cleanup = () => {
       clearTimeout(timer);
+      if (timeoutForceTimer) {
+        clearTimeout(timeoutForceTimer);
+        timeoutForceTimer = null;
+      }
       if (signal) signal.removeEventListener("abort", onAbort);
     };
 
@@ -750,6 +777,26 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child);
+      timeoutForceTimer = setTimeout(() => {
+        if (settled) return;
+        if (process.platform !== "win32" && child.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // ignore
+            }
+          }
+        }
+        settled = true;
+        cleanup();
+        const combined = truncateCommandOutput([stdout, stderr].filter(Boolean).join("\n"), 12000);
+        const tail = combined ? `\n${combined}` : "";
+        resolvePromise(`Exit code: 124\nCommand timed out after ${timeout} ms.${tail}`);
+      }, 1500);
+      timeoutForceTimer.unref?.();
     }, timeout);
 
     child.on("error", (err) => {

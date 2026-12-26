@@ -21,6 +21,114 @@ function formatSessionWorkspace(workspaceRoot) {
 
 const MAX_TRAJECTORY_DETAIL_LINES = 10;
 
+const HELP_SHORTCUTS = [
+  { key: "Ctrl+P", desc: "Buka Model Picker (ganti model aktif)" },
+  { key: "Ctrl+O", desc: "Buka Workspace Picker (pindah folder proyek)" },
+  { key: "Ctrl+B", desc: "Tampilkan / sembunyikan Sidebar kanan" },
+  { key: "Ctrl+T", desc: "Buka Trajectory Inspector (lompat langkah)" },
+  { key: "Ctrl+F", desc: "Cari teks di timeline percakapan" },
+  { key: "Ctrl+Y", desc: "Salin jawaban / kode terakhir ke clipboard" },
+  { key: "Ctrl+E", desc: "Ringkas / buka blok thinking & output tool" },
+  { key: "Shift+Enter / Ctrl+J", desc: "Sisipkan baris baru pada input" },
+  { key: "PgUp / PgDn / Shift+↑↓", desc: "Scroll timeline (Home / End ke atas / bawah)" },
+  { key: "Shift+Drag", desc: "Pilih teks native terminal saat /mouse ON" },
+  { key: "Ctrl+C", desc: "Batalkan proses AI berjalan / bersihkan input" },
+];
+
+export const HELP_TABS = [
+  { id: "all", label: "Semua" },
+  { id: "shortcuts", label: "Shortcut" },
+  { id: "core", label: "Utama" },
+  { id: "workspace", label: "Git & File" },
+  { id: "ui", label: "Tampilan & Sistem" },
+];
+
+const HELP_CORE_CMDS = new Set([
+  "/model",
+  "/sessions",
+  "/new",
+  "/plan",
+  "/undo",
+  "/rewind",
+  "/compact",
+  "/auto",
+  "/help",
+]);
+
+const HELP_WORKSPACE_CMDS = new Set([
+  "/diff",
+  "/commit",
+  "/workspace",
+  "/cd",
+  "/attach",
+  "/init",
+]);
+
+function getCommandHelpCategory(cmd) {
+  if (HELP_CORE_CMDS.has(cmd)) return "core";
+  if (HELP_WORKSPACE_CMDS.has(cmd)) return "workspace";
+  return "ui";
+}
+
+export function buildHelpRows({ tab = "all", filter = "" } = {}) {
+  const query = String(filter || "").trim().toLowerCase();
+  const activeTab = HELP_TABS.some((t) => t.id === tab) ? tab : "all";
+  const rows = [];
+
+  const matchText = (key, desc) => {
+    if (!query) return true;
+    return `${key} ${desc}`.toLowerCase().includes(query);
+  };
+
+  const includeShortcuts = Boolean(query) || activeTab === "all" || activeTab === "shortcuts";
+  const matchedShortcuts = includeShortcuts
+    ? HELP_SHORTCUTS.filter((s) => matchText(s.key, s.desc))
+    : [];
+
+  if (matchedShortcuts.length > 0) {
+    rows.push({ kind: "section", label: `Shortcut Keyboard (${matchedShortcuts.length}):` });
+    for (const s of matchedShortcuts) {
+      rows.push({ kind: "shortcut", key: s.key, desc: s.desc });
+    }
+  }
+
+  const includeCommands = Boolean(query) || activeTab !== "shortcuts";
+  const matchedCommands = includeCommands
+    ? SLASH_COMMANDS.filter((c) => {
+        if (!query && activeTab !== "all" && getCommandHelpCategory(c.cmd) !== activeTab) {
+          return false;
+        }
+        const catLabel = HELP_TABS.find((t) => t.id === getCommandHelpCategory(c.cmd))?.label || "";
+        const fullDesc = c.args ? `${c.desc} ${c.args} ${catLabel}` : `${c.desc} ${catLabel}`;
+        return matchText(c.cmd, fullDesc);
+      })
+    : [];
+
+  if (matchedCommands.length > 0) {
+    if (rows.length > 0) rows.push({ kind: "spacer" });
+    const tabLabel =
+      !query && activeTab !== "all"
+        ? HELP_TABS.find((t) => t.id === activeTab)?.label || "Slash Commands"
+        : "Slash Commands";
+    rows.push({ kind: "section", label: `${tabLabel} (${matchedCommands.length}):` });
+    for (const c of matchedCommands) {
+      rows.push({
+        kind: "command",
+        key: c.cmd,
+        desc: c.args ? `${c.desc}  ${c.args}` : c.desc,
+      });
+    }
+  }
+
+  if (rows.length === 0) {
+    rows.push({
+      kind: "empty",
+      label: `Tidak ada shortcut atau perintah yang cocok dengan "${query}".`,
+    });
+  }
+  return rows;
+}
+
 function normalizeExpandedSet(state, selIdx, itemCount) {
   const set = new Set();
   const raw = state?.trajectoryExpanded;
@@ -603,8 +711,27 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
   }
 
   if (state.modal === "help") {
-    const leftCmds = SLASH_COMMANDS.slice(0, 6);
-    const rightCmds = SLASH_COMMANDS.slice(6, 12);
+    const activeTab = HELP_TABS.some((t) => t.id === state.helpTab) ? state.helpTab : "all";
+    const filterText = String(state.helpFilter || "");
+    const allRows = buildHelpRows({ tab: activeTab, filter: filterText });
+    // Inner usable height: border (2) + header (3: title + tabs + filter) + footer (1) = 6 reserved rows
+    const innerRows = Math.max(6, modalHeight - 2);
+    const bodyRows = Math.max(2, innerRows - 4);
+    const maxScroll = Math.max(0, allRows.length - bodyRows);
+    const scrollTop = Math.max(0, Math.min(Number(state.helpScroll) || 0, maxScroll));
+    const visible = allRows.slice(scrollTop, scrollTop + bodyRows);
+    const innerWidth = Math.max(36, modalWidth - 6);
+    const keyColWidth = 22;
+    const cmdColWidth = 14;
+    const shortcutDescMax = Math.max(12, innerWidth - keyColWidth - 3);
+    const cmdDescMax = Math.max(12, innerWidth - cmdColWidth - 3);
+    const endRow = Math.min(allRows.length, scrollTop + visible.length);
+    const itemCount = allRows.filter((r) => r.kind === "shortcut" || r.kind === "command").length;
+    const scrollHint =
+      maxScroll > 0
+        ? `Baris ${scrollTop + 1}-${endRow}/${allRows.length} · ${scrollTop > 0 ? "↑ " : ""}${scrollTop < maxScroll ? "↓ " : ""}Tab/←→ Kategori · Ketik Filter · ↑↓ Scroll · Esc Tutup`
+        : "Tab/←→ Ganti Kategori · Ketik untuk Filter · Esc/Enter Tutup";
+
     return h(
       Box,
       {
@@ -616,23 +743,80 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
         paddingX: 2,
         paddingY: 0,
         flexGrow: 1,
+        overflow: "hidden",
       },
-      h(Text, { color: palette.goldBright, bold: true }, "■ BANTUAN & SHORTCUT AGENTIK CODE"),
-      h(Text, { color: palette.subtle || palette.muted }, "Tekan Esc, Enter, atau q untuk menutup"),
       h(
         Box,
-        { flexDirection: "column", marginTop: 1 },
-        h(Text, { color: palette.cyan, bold: true }, "Shortcut Keyboard:"),
-        h(Text, { color: palette.text }, "  Ctrl+P Model · Ctrl+O Workspace · Ctrl+B Sidebar · Ctrl+T Trajectory"),
-        h(Text, { color: palette.text }, "  Ctrl+Y Salin · Ctrl+E Collapse · Mouse/PgUp/PgDn/Shift+↑↓ Scroll · Home/End"),
-        h(Text, { color: palette.text }, "  Shift+Enter / Ctrl+J Baris Baru · Shift+Drag Pilih Teks · Ctrl+C Batal"),
-        h(Text, { color: palette.cyan, bold: true, marginTop: 1 }, "Slash Commands:"),
-        ...leftCmds.map((l, idx) => {
-          const r = rightCmds[idx];
-          const leftText = `${l.cmd.padEnd(12)} ${clip(l.desc, 28)}`.padEnd(42);
-          const rightText = r ? `${r.cmd.padEnd(12)} ${clip(r.desc, 28)}` : "";
-          return h(Text, { key: l.cmd, color: palette.text }, `  ${leftText} ${rightText}`);
+        { flexDirection: "column", flexShrink: 0 },
+        h(Text, { color: palette.goldBright, bold: true, wrap: "truncate-end" }, "■ BANTUAN & SHORTCUT AGENTIK CODE"),
+        h(
+          Box,
+          { flexDirection: "row", gap: 1, overflow: "hidden" },
+          ...HELP_TABS.map((t) => {
+            const isActive = !filterText.trim() && t.id === activeTab;
+            return h(
+              Text,
+              {
+                key: t.id,
+                color: isActive ? palette.goldBright : palette.subtle || palette.muted,
+                bold: isActive,
+                inverse: isActive,
+              },
+              isActive ? ` ${t.label} ` : ` ${t.label} `
+            );
+          })
+        ),
+        h(
+          Box,
+          { flexDirection: "row", overflow: "hidden" },
+          h(Text, { color: palette.cyan, bold: true }, "Filter: "),
+          filterText
+            ? h(
+                Text,
+                { color: palette.text, wrap: "truncate-end" },
+                `${filterText}█  (${itemCount} hasil · Backspace hapus · Esc bersihkan)`
+              )
+            : h(
+                Text,
+                { color: palette.subtle || palette.muted, wrap: "truncate-end" },
+                "ketik kata kunci (cth: git, model, mouse, undo)..."
+              )
+        )
+      ),
+      h(
+        Box,
+        { flexDirection: "column", flexGrow: 1, flexShrink: 1, overflow: "hidden" },
+        ...visible.map((row, idx) => {
+          const rowKey = `${scrollTop + idx}-${row.kind}-${row.key || row.label || idx}`;
+          if (row.kind === "spacer") {
+            return h(Text, { key: rowKey }, " ");
+          }
+          if (row.kind === "section") {
+            return h(Text, { key: rowKey, color: palette.cyan, bold: true, wrap: "truncate-end" }, row.label);
+          }
+          if (row.kind === "empty") {
+            return h(Text, { key: rowKey, color: palette.subtle || palette.muted, wrap: "truncate-end" }, `  ${row.label}`);
+          }
+          if (row.kind === "shortcut") {
+            return h(
+              Box,
+              { key: rowKey, flexDirection: "row" },
+              h(Text, { color: palette.goldBright, bold: true }, `  ${row.key.padEnd(keyColWidth)}`),
+              h(Text, { color: palette.text, wrap: "truncate-end" }, clip(row.desc, shortcutDescMax))
+            );
+          }
+          return h(
+            Box,
+            { key: rowKey, flexDirection: "row" },
+            h(Text, { color: palette.emerald || palette.cyan, bold: true }, `  ${row.key.padEnd(cmdColWidth)}`),
+            h(Text, { color: palette.text, wrap: "truncate-end" }, clip(row.desc, cmdDescMax))
+          );
         })
+      ),
+      h(
+        Box,
+        { flexShrink: 0 },
+        h(Text, { color: palette.subtle || palette.muted, wrap: "truncate-end" }, scrollHint)
       )
     );
   }

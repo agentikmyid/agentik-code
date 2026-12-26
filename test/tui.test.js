@@ -462,6 +462,8 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
 });
 
 test("Ink TUI interactive keyboard navigation opens Model Picker, types text, and toggles Help modal", async () => {
+  const prevNoUpdate = process.env.AGENTIK_NO_UPDATE_NOTIFIER;
+  process.env.AGENTIK_NO_UPDATE_NOTIFIER = "1";
   const config = { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false };
   const usageTotals = { prompt: 0, completion: 0, total: 0 };
   const instance = renderInk(
@@ -493,8 +495,71 @@ test("Ink TUI interactive keyboard navigation opens Model Picker, types text, an
     instance.stdin.write("\r");
     await waitTick();
     assert.match(stripAnsi(instance.lastFrame()), /BANTUAN & SHORTCUT AGENTIK CODE/);
+
+    // Compact 24-row terminal with update banner + toast must still keep Help modal header visible
+    const compactHelp = stripAnsi(
+      renderTuiFrame(
+        {
+          config,
+          usageTotals,
+          workspaceRoot: process.cwd(),
+          input: "",
+          cursor: 0,
+          timeline: [],
+          modal: "help",
+          updateInfo: { hasUpdate: true, currentVersion: "2.2.25", latestVersion: "2.2.26", updateCommand: "acode update" },
+          toast: { text: "Update tersedia: v2.2.26", tone: "info" },
+        },
+        100,
+        24
+      ).frame
+    );
+    assert.match(compactHelp, /BANTUAN & SHORTCUT AGENTIK CODE/);
+    assert.match(compactHelp, /Shortcut Keyboard \(/);
+    assert.match(compactHelp, /Baris 1-/);
+
+    // Scrolling Help modal reaches the bottom slash commands (/exit) cleanly
+    const scrolledHelp = stripAnsi(
+      renderTuiFrame(
+        {
+          config,
+          usageTotals,
+          workspaceRoot: process.cwd(),
+          input: "",
+          cursor: 0,
+          timeline: [],
+          modal: "help",
+          helpScroll: 999,
+        },
+        100,
+        24
+      ).frame
+    );
+    assert.match(scrolledHelp, /BANTUAN & SHORTCUT AGENTIK CODE/);
+    assert.match(scrolledHelp, /\/exit\s+Keluar dari Agentik Code/);
+
+    // Tab switching and live filter inside Help modal
+    instance.stdin.write("\t"); // Semua -> Shortcut
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /Shortcut Keyboard \(/);
+    instance.stdin.write("git"); // Live filter across all commands
+    await waitTick();
+    const filteredFrame = stripAnsi(instance.lastFrame());
+    assert.match(filteredFrame, /Filter: git/);
+    assert.match(filteredFrame, /\/diff/);
+    assert.match(filteredFrame, /\/commit/);
+    // First Esc clears filter, second Esc closes Help modal
+    instance.stdin.write("\x1b");
+    await waitTick();
+    assert.match(stripAnsi(instance.lastFrame()), /BANTUAN & SHORTCUT AGENTIK CODE/);
+    assert.doesNotMatch(stripAnsi(instance.lastFrame()), /Filter: git/);
+    instance.stdin.write("\x1b");
+    await waitTick();
+    assert.doesNotMatch(stripAnsi(instance.lastFrame()), /BANTUAN & SHORTCUT AGENTIK CODE/);
   } finally {
     instance.unmount();
+    if (prevNoUpdate === undefined) delete process.env.AGENTIK_NO_UPDATE_NOTIFIER;
+    else process.env.AGENTIK_NO_UPDATE_NOTIFIER = prevNoUpdate;
   }
 });
 

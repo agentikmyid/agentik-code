@@ -4,6 +4,18 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.27] - 2026-12-26
+
+### Added
+- Upgraded `/help` modal to a clean single-column layout with category tabs (`Semua`, `Shortcut`, `Utama`, `Git & File`, `Tampilan & Sistem`), live search filter (type directly to filter shortcuts/commands/categories), and full keyboard + mouse-wheel scrolling across all 31 slash commands.
+- Added SHA-256 trust verification (`~/.agentik-code/trusted-mcp.json`) and `/mcp trust` command for workspace `.mcp.json` / `.agentik/mcp.json` configs to block untrusted project MCP auto-execution.
+
+### Security & Fixed
+- Blocked shell chaining (`&&`, `||`, `;`, `|`, redirections, command substitution, newlines) from bypassing SAFE `always_prefix` command pre-approval.
+- Safely quoted `{file}` interpolation in `post_edit` hooks on both Windows and POSIX.
+- Fixed `search_files` crashing with `ENOTDIR` when targeting a single file, added friendly error handling for `list_dir` on file paths, added `SIGKILL` force-resolve fallback on `run_command` timeout, raised Windows `git` helper timeout to `5000ms`, and sanitized `session.id` in `saveSession`.
+- Hardened GitHub Actions workflows with `permissions: contents: read` in CI and `--provenance` on `npm publish` in Release.
+
 ## [2.2.24] - 2026-12-25
 
 ### Added

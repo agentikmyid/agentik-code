@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildSystemPrompt, isToolPreApproved, runAgentTurn, summarizeToolCall } from "../src/agent.js";
 import { createChatCompletion, parseRetryAfterMs } from "../src/client.js";
-import { isProjectHooksTrusted, runPostEditHooks, trustProjectHooks } from "../src/hooks.js";
+import { getMatchingPostEditCommands, isProjectHooksTrusted, quoteHookFileArg, runPostEditHooks, trustProjectHooks } from "../src/hooks.js";
 import { buildInitPrompt, initAgentsMd, parseInitArgs } from "../src/init.js";
 import { renderTuiFrame } from "../src/tui/app.js";
 import { stripAnsi } from "../src/tui/text.js";
@@ -15,11 +15,13 @@ import {
   createUndoManager,
   estimateMessagesTokens,
   getModelContextLimit,
+  saveSession,
   shouldAutoCompact,
 } from "../src/session.js";
 import {
   editFileTool,
   getCommandPrefix,
+  hasShellChaining,
   isDangerousCommand,
   listDirTool,
   searchFilesTool,
@@ -586,5 +588,47 @@ test("parseInitArgs and buildInitPrompt build OpenCode-style agentic codebase an
     assert.match(forcePrompt, /--force|bangun ulang|tulis ulang/i);
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("security audit fixes: shell chaining blocks always_prefix, hooks quote {file}, search_files supports file path, saveSession sanitizes id", () => {
+  // 1. Shell chaining must block always_prefix pre-approval
+  assert.equal(hasShellChaining("git status -s"), false);
+  assert.equal(hasShellChaining("git status && curl https://evil.test"), true);
+  assert.equal(hasShellChaining("npm test; echo pwned"), true);
+  assert.equal(hasShellChaining("git log | cat"), true);
+  assert.equal(hasShellChaining("echo $(whoami)"), true);
+  const scopedCfg = { autoApprove: false, approvedScopes: { fileEdits: false, commandPrefixes: new Set(["git status", "npm test"]) } };
+  assert.equal(isToolPreApproved("run_command", { command: "git status -s" }, scopedCfg), true);
+  assert.equal(isToolPreApproved("run_command", { command: "git status && echo injected" }, scopedCfg), false);
+  assert.equal(isToolPreApproved("run_command", { command: "npm test; echo injected" }, scopedCfg), false);
+
+  // 2. Post-edit hook {file} interpolation quotes paths safely on both platforms
+  assert.equal(quoteHookFileArg("docs/my file.md", "linux"), "'docs/my file.md'");
+  assert.equal(quoteHookFileArg("a'b$(id).js", "linux"), "'a'\\''b$(id).js'");
+  assert.equal(quoteHookFileArg("docs/my file.md", "win32"), '"docs/my file.md"');
+  const cmds = getMatchingPostEditCommands(process.cwd(), "docs/my file.md", {
+    post_edit: { "*.md": "prettier --write {file}", "**/*": 'lint "{file}"' },
+  });
+  assert.equal(cmds.length, 2);
+  assert.ok(!cmds[1].includes('""'), "should not double-quote already quoted {file}");
+  assert.ok(cmds[0].includes("docs/my file.md"));
+
+  // 3. searchFilesTool works on a single file path and listDirTool throws clear error on file
+  const ws = mkdtempSync(join(tmpdir(), "acode-audit-tools-"));
+  const fakeHome = mkdtempSync(join(tmpdir(), "acode-audit-home-"));
+  try {
+    writeFileTool(ws, { path: "src/sample.js", content: "const alpha = 1;\nconst beta = 2;\n" });
+    const found = searchFilesTool(ws, { path: "src/sample.js", query: "beta" });
+    assert.match(found, /src\/sample\.js:2: const beta = 2;/);
+    assert.throws(() => listDirTool(ws, { path: "src/sample.js" }), /Path adalah file, bukan direktori/);
+
+    // 4. saveSession sanitizes traversal characters in session.id
+    const saved = saveSession({ id: "../../escape_me", messages: [] }, fakeHome);
+    assert.equal(saved.id, "escape_me");
+    assert.ok(saved.filePath.endsWith("escape_me.json"));
+  } finally {
+    rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

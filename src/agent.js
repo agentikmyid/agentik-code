@@ -24,6 +24,7 @@ import {
 import {
   executeTool,
   getCommandPrefix,
+  hasShellChaining,
   isDangerousCommand,
   listDirTool,
   MUTATING_TOOLS,
@@ -37,7 +38,7 @@ export function readGitBranch(workspaceRoot) {
     return execSync("git rev-parse --abbrev-ref HEAD", {
       cwd: workspaceRoot,
       encoding: "utf8",
-      timeout: 2000,
+      timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   } catch {
@@ -50,7 +51,7 @@ export function readGitChangedFiles(workspaceRoot, maxItems = 10) {
     const raw = execSync("git status --short", {
       cwd: workspaceRoot,
       encoding: "utf8",
-      timeout: 2000,
+      timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     });
     if (!raw.trim()) return [];
@@ -74,7 +75,7 @@ function readGitContext(workspaceRoot) {
     const statusRaw = execSync("git status --short", {
       cwd: workspaceRoot,
       encoding: "utf8",
-      timeout: 2000,
+      timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     const statusLines = statusRaw ? statusRaw.split(/\r?\n/).slice(0, 15) : [];
@@ -320,6 +321,7 @@ export function isToolPreApproved(toolName, parsedArgs, config, mcpManager = nul
     return true;
   }
   if (toolName === "run_command" && scopes.commandPrefixes instanceof Set) {
+    if (hasShellChaining(parsedArgs?.command)) return false;
     const prefix = getCommandPrefix(parsedArgs?.command);
     if (prefix && scopes.commandPrefixes.has(prefix)) return true;
   }
@@ -341,7 +343,7 @@ function applyApprovalDecision(decision, toolName, parsedArgs, config) {
     if (!(config.approvedScopes.commandPrefixes instanceof Set)) {
       config.approvedScopes.commandPrefixes = new Set(config.approvedScopes.commandPrefixes || []);
     }
-    const prefix = getCommandPrefix(parsedArgs?.command);
+    const prefix = !hasShellChaining(parsedArgs?.command) ? getCommandPrefix(parsedArgs?.command) : "";
     if (prefix) config.approvedScopes.commandPrefixes.add(prefix);
     return true;
   }

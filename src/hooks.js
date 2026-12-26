@@ -89,14 +89,24 @@ function resolveHookEntries(hookConfig) {
   return [];
 }
 
+export function quoteHookFileArg(filePath, platform = process.platform) {
+  const cleaned = String(filePath || "").replace(/[\r\n\0]/g, "");
+  if (platform === "win32") {
+    const escaped = cleaned.replace(/"/g, '""').replace(/%/g, "%%");
+    return `"${escaped}"`;
+  }
+  return `'${cleaned.replace(/'/g, "'\\''")}'`;
+}
+
 export function getMatchingPostEditCommands(workspaceRoot, relPath, hooksOverride = null) {
   const hooks = hooksOverride || loadProjectHooks(workspaceRoot);
   if (!hooks || !hooks.post_edit || !relPath) return [];
   const entries = resolveHookEntries(hooks.post_edit);
   const normalizedPath = String(relPath).replace(/\\/g, "/");
+  const quotedPath = quoteHookFileArg(normalizedPath);
   return entries
     .filter((entry) => matchGlob(normalizedPath, entry.glob))
-    .map((entry) => entry.command.replace(/\{file\}/g, normalizedPath));
+    .map((entry) => entry.command.replace(/(["']?)\{file\}\1/g, () => quotedPath));
 }
 
 /**

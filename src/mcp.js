@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { VERSION } from "./config.js";
 
 const DEFAULT_MCP_TIMEOUT_MS = 20000;
@@ -35,19 +36,88 @@ function extractServersMap(obj) {
   return map;
 }
 
+function getTrustedMcpPath(home = homedir()) {
+  return join(home, ".agentik-code", "trusted-mcp.json");
+}
+
+function readTrustedMcpStore(home = homedir()) {
+  const filePath = getTrustedMcpPath(home);
+  if (!existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeWorkspaceKey(workspaceRoot) {
+  const resolved = resolve(workspaceRoot || process.cwd());
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function getWorkspaceMcpCandidatePaths(workspaceRoot) {
+  if (!workspaceRoot) return [];
+  return [join(workspaceRoot, ".mcp.json"), join(workspaceRoot, ".agentik", "mcp.json")];
+}
+
+export function getProjectMcpHash(workspaceRoot) {
+  const paths = getWorkspaceMcpCandidatePaths(workspaceRoot);
+  const parts = [];
+  for (const p of paths) {
+    if (!existsSync(p)) continue;
+    try {
+      const raw = readFileSync(p, "utf8");
+      const parsed = JSON.parse(raw);
+      const servers = extractServersMap(parsed);
+      if (Object.keys(servers).length === 0) continue;
+      parts.push(`${p}\0${raw}`);
+    } catch {
+      // ignore invalid json
+    }
+  }
+  if (parts.length === 0) return "";
+  return createHash("sha256").update(parts.join("\n---\n")).digest("hex");
+}
+
+export function isProjectMcpTrusted(workspaceRoot, home = homedir()) {
+  const hash = getProjectMcpHash(workspaceRoot);
+  if (!hash) return true;
+  const store = readTrustedMcpStore(home);
+  return store[normalizeWorkspaceKey(workspaceRoot)] === hash;
+}
+
+export function trustProjectMcp(workspaceRoot, home = homedir()) {
+  const hash = getProjectMcpHash(workspaceRoot);
+  if (!hash) return false;
+  const filePath = getTrustedMcpPath(home);
+  mkdirSync(join(home, ".agentik-code"), { recursive: true });
+  const store = readTrustedMcpStore(home);
+  store[normalizeWorkspaceKey(workspaceRoot)] = hash;
+  writeFileSync(filePath, JSON.stringify(store, null, 2) + "\n", {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  return true;
+}
+
 export function loadMcpServerConfigs(workspaceRoot, opts = {}) {
   const home = opts.home || homedir();
+  const requireProjectTrust = Boolean(opts.requireProjectTrust);
+  const projectTrusted = !requireProjectTrust || isProjectMcpTrusted(workspaceRoot, home);
   const sources = [];
+  const untrustedSources = [];
+  const blockedServers = [];
   const merged = {};
 
   const candidates = [
-    { path: join(home, ".agentik-code", "config.json"), label: "global config" },
-    { path: join(home, ".agentik-code", "mcp.json"), label: "global mcp.json" },
+    { path: join(home, ".agentik-code", "config.json"), label: "global config", isProject: false },
+    { path: join(home, ".agentik-code", "mcp.json"), label: "global mcp.json", isProject: false },
   ];
   if (workspaceRoot) {
     candidates.push(
-      { path: join(workspaceRoot, ".mcp.json"), label: ".mcp.json" },
-      { path: join(workspaceRoot, ".agentik", "mcp.json"), label: ".agentik/mcp.json" }
+      { path: join(workspaceRoot, ".mcp.json"), label: ".mcp.json", isProject: true },
+      { path: join(workspaceRoot, ".agentik", "mcp.json"), label: ".agentik/mcp.json", isProject: true }
     );
   }
 
@@ -57,6 +127,13 @@ export function loadMcpServerConfigs(workspaceRoot, opts = {}) {
     const servers = extractServersMap(parsed);
     const keys = Object.keys(servers);
     if (keys.length === 0) continue;
+    if (item.isProject && !projectTrusted) {
+      untrustedSources.push(item.path);
+      for (const name of keys) {
+        if (!blockedServers.includes(name)) blockedServers.push(name);
+      }
+      continue;
+    }
     sources.push(item.path);
     for (const [name, cfg] of Object.entries(servers)) {
       if (!cfg || typeof cfg !== "object") continue;
@@ -87,7 +164,7 @@ export function loadMcpServerConfigs(workspaceRoot, opts = {}) {
     };
   }
 
-  return { servers: normalized, sources };
+  return { servers: normalized, sources, untrustedSources, blockedServers };
 }
 
 export function formatMcpResult(result) {
@@ -401,11 +478,13 @@ export function createMcpServerClient(serverConfig) {
   return { name: serverConfig.name, connect, callTool, close };
 }
 
-export function createMcpManager({ workspaceRoot, home, extraServers } = {}) {
+export function createMcpManager({ workspaceRoot, home, extraServers, requireProjectTrust = true } = {}) {
   const clients = new Map();
   const toolRegistry = new Map();
   const statusList = [];
   let configSources = [];
+  let untrustedSources = [];
+  let blockedServers = [];
 
   async function closeAll() {
     for (const client of clients.values()) {
@@ -418,8 +497,10 @@ export function createMcpManager({ workspaceRoot, home, extraServers } = {}) {
 
   async function connectAll() {
     await closeAll();
-    const loaded = loadMcpServerConfigs(workspaceRoot, { home, extraServers });
+    const loaded = loadMcpServerConfigs(workspaceRoot, { home, extraServers, requireProjectTrust });
     configSources = loaded.sources;
+    untrustedSources = loaded.untrustedSources || [];
+    blockedServers = loaded.blockedServers || [];
     const entries = Object.values(loaded.servers);
     for (const serverCfg of entries) {
       const client = createMcpServerClient(serverCfg);
@@ -494,6 +575,8 @@ export function createMcpManager({ workspaceRoot, home, extraServers } = {}) {
   function getStatus() {
     return {
       sources: [...configSources],
+      untrustedSources: [...untrustedSources],
+      blockedServers: [...blockedServers],
       servers: statusList.map((s) => ({ ...s })),
       tools: Array.from(toolRegistry.values()).map((t) => ({
         name: t.fullName,
@@ -518,19 +601,30 @@ export function createMcpManager({ workspaceRoot, home, extraServers } = {}) {
 export function formatMcpStatusSummary(status) {
   const servers = Array.isArray(status?.servers) ? status.servers : [];
   const tools = Array.isArray(status?.tools) ? status.tools : [];
-  if (servers.length === 0) {
+  const untrusted = Array.isArray(status?.untrustedSources) ? status.untrustedSources : [];
+  const blocked = Array.isArray(status?.blockedServers) ? status.blockedServers : [];
+  const lines = [];
+  if (servers.length === 0 && untrusted.length === 0) {
     return "Belum ada MCP server terkonfigurasi. Tambahkan `mcpServers` di `.mcp.json` atau `~/.agentik-code/mcp.json` lalu jalankan `/mcp reload`.";
   }
-  const lines = [`MCP Servers (${servers.length}) · ${tools.length} tool aktif:`];
-  for (const s of servers) {
-    if (s.ok) {
-      lines.push(`- ${s.name}: terhubung (${s.toolCount} tool)`);
-    } else {
-      lines.push(`- ${s.name}: gagal (${s.error})`);
+  if (servers.length > 0) {
+    lines.push(`MCP Servers (${servers.length}) · ${tools.length} tool aktif:`);
+    for (const s of servers) {
+      if (s.ok) {
+        lines.push(`- ${s.name}: terhubung (${s.toolCount} tool)`);
+      } else {
+        lines.push(`- ${s.name}: gagal (${s.error})`);
+      }
+    }
+    if (tools.length > 0) {
+      lines.push(`Tools: ${tools.map((t) => t.name).join(", ")}`);
     }
   }
-  if (tools.length > 0) {
-    lines.push(`Tools: ${tools.map((t) => t.name).join(", ")}`);
+  if (untrusted.length > 0) {
+    const names = blocked.length ? ` (${blocked.join(", ")})` : "";
+    lines.push(
+      `⚠ MCP proyek belum dipercaya${names}: diblokir demi keamanan. Jalankan \`/mcp trust\` untuk menyetujui & menghubungkan.`
+    );
   }
   return lines.join("\n");
 }

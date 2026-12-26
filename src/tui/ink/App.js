@@ -16,7 +16,7 @@ import {
   VERSION,
 } from "../../config.js";
 import { buildInitPrompt, parseInitArgs } from "../../init.js";
-import { createMcpManager, formatMcpStatusSummary } from "../../mcp.js";
+import { createMcpManager, formatMcpStatusSummary, trustProjectMcp } from "../../mcp.js";
 import {
   appendPromptHistory,
   clearAllSessions,
@@ -60,7 +60,7 @@ import {
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
 import { InputBar } from "./InputBar.js";
-import { buildTrajectoryView, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
+import { buildHelpRows, buildTrajectoryView, HELP_TABS, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
   buildBottomRowFillEscape,
@@ -518,6 +518,9 @@ export function AgentikTuiApp({
       trajectoryPeek: false,
       trajectoryExpanded: [],
       trajectoryScroll: null,
+    helpScroll: 0,
+    helpTab: "all",
+    helpFilter: "",
       busy: false,
       busyStartedAt: 0,
       animatingUntil: 0,
@@ -984,6 +987,9 @@ export function AgentikTuiApp({
           return;
         case "/help":
           st.modal = "help";
+          st.helpScroll = 0;
+          st.helpTab = "all";
+          st.helpFilter = "";
           bump();
           return;
         case "/models": {
@@ -1482,14 +1488,24 @@ export function AgentikTuiApp({
         }
         case "/mcp": {
           const sub = arg.trim().toLowerCase();
-          if (sub === "reload" || sub === "reconnect") {
+          if (sub === "trust" || sub === "approve") {
+            const ok = trustProjectMcp(workspaceRootRef.current);
+            if (!ok) {
+              pushSystem("Tidak ada konfigurasi MCP proyek (.mcp.json / .agentik/mcp.json) di workspace ini.", "info");
+              return;
+            }
+            pushSystem("Konfigurasi MCP proyek disetujui. Menghubungkan ulang MCP servers...", "info");
+          }
+          if (sub === "trust" || sub === "approve" || sub === "reload" || sub === "reconnect") {
             const prev = mcpManagerRef.current;
             const nextMgr = createMcpManager({
               workspaceRoot: workspaceRootRef.current,
               extraServers: config.mcpServers,
             });
             mcpManagerRef.current = nextMgr;
-            pushSystem("Menghubungkan ulang MCP servers...", "info");
+            if (sub !== "trust" && sub !== "approve") {
+              pushSystem("Menghubungkan ulang MCP servers...", "info");
+            }
             Promise.resolve(prev?.closeAll?.())
               .catch(() => {})
               .then(() => {
@@ -2146,6 +2162,17 @@ export function AgentikTuiApp({
         lastWheelAt = Date.now();
         return;
       }
+      if (st.modal === "help") {
+        const totalRows = buildHelpRows({ tab: st.helpTab, filter: st.helpFilter }).length;
+        const visibleRows = Math.max(2, (layoutRef.current.viewportHeight || 16) - 6);
+        const maxHelpScroll = Math.max(0, totalRows - visibleRows);
+        const cur = Number(st.helpScroll) || 0;
+        st.helpScroll = Math.max(0, Math.min(cur - pendingWheelDelta, maxHelpScroll));
+        pendingWheelDelta = 0;
+        lastWheelAt = Date.now();
+        bump();
+        return;
+      }
       if (st.modal) {
         pendingWheelDelta = 0;
         return;
@@ -2159,7 +2186,7 @@ export function AgentikTuiApp({
     };
     const onWheel = (direction) => {
       const st = stateRef.current;
-      if (st.modal && st.modal !== "trajectory") return;
+      if (st.modal && st.modal !== "trajectory" && st.modal !== "help") return;
       const delta = direction === "up" ? 3 : direction === "down" ? -3 : 0;
       if (delta === 0) return;
       pendingWheelDelta += delta;
@@ -2695,8 +2722,65 @@ export function AgentikTuiApp({
     }
 
     if (st.modal === "help") {
-      if (key.escape || key.return || input === "q") {
+      const totalRows = buildHelpRows({ tab: st.helpTab, filter: st.helpFilter }).length;
+      const visibleRows = Math.max(2, (layoutRef.current.viewportHeight || 16) - 6);
+      const maxHelpScroll = Math.max(0, totalRows - visibleRows);
+      const cur = Number(st.helpScroll) || 0;
+      const tabIds = HELP_TABS.map((t) => t.id);
+      const curTabIdx = Math.max(0, tabIds.indexOf(st.helpTab || "all"));
+      if (key.escape) {
+        if (st.helpFilter) {
+          st.helpFilter = "";
+          st.helpScroll = 0;
+        } else {
+          st.modal = null;
+          st.helpScroll = 0;
+          st.helpTab = "all";
+        }
+        bump();
+      } else if (key.return) {
         st.modal = null;
+        st.helpScroll = 0;
+        st.helpFilter = "";
+        st.helpTab = "all";
+        bump();
+      } else if ((key.tab && key.shift) || key.leftArrow) {
+        st.helpTab = tabIds[(curTabIdx - 1 + tabIds.length) % tabIds.length];
+        st.helpFilter = "";
+        st.helpScroll = 0;
+        bump();
+      } else if (key.tab || key.rightArrow) {
+        st.helpTab = tabIds[(curTabIdx + 1) % tabIds.length];
+        st.helpFilter = "";
+        st.helpScroll = 0;
+        bump();
+      } else if (key.upArrow) {
+        st.helpScroll = Math.max(0, cur - 1);
+        bump();
+      } else if (key.downArrow) {
+        st.helpScroll = Math.min(maxHelpScroll, cur + 1);
+        bump();
+      } else if (key.pageUp) {
+        st.helpScroll = Math.max(0, cur - 8);
+        bump();
+      } else if (key.pageDown) {
+        st.helpScroll = Math.min(maxHelpScroll, cur + 8);
+        bump();
+      } else if (key.home) {
+        st.helpScroll = 0;
+        bump();
+      } else if (key.end) {
+        st.helpScroll = maxHelpScroll;
+        bump();
+      } else if (key.backspace || key.delete) {
+        if (st.helpFilter) {
+          st.helpFilter = st.helpFilter.slice(0, -1);
+          st.helpScroll = 0;
+          bump();
+        }
+      } else if (input && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(input)) {
+        st.helpFilter = `${st.helpFilter || ""}${input}`.slice(0, 40);
+        st.helpScroll = 0;
         bump();
       }
       return;

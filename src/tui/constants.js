@@ -305,7 +305,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/verbose", desc: "Toggle mode detail (latency, args & output tool)", args: "" },
   { cmd: "/collapse", desc: "Ringkas/buka blok thinking & output tool", args: "" },
   { cmd: "/trajectory", desc: "Buka Trajectory Inspector & lompat langkah (Ctrl+T)", args: "" },
-  { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload)", args: "[reload]" },
+  { cmd: "/mcp", desc: "Lihat status server & tool MCP (atau /mcp reload|trust)", args: "[reload|trust]" },
   { cmd: "/init", desc: "Analisis repo dengan AI & buat/perbarui AGENTS.md", args: "[--force|catatan]" },
   { cmd: "/cd", desc: "Pindah cepat ke folder lain (cth: /cd ..)", args: "<path>" },
   { cmd: "/clear", desc: "Bersihkan layar chat (konteks percakapan tetap aktif)", args: "" },

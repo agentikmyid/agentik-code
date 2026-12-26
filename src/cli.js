@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
 import { fetchAvailableModels } from "./client.js";
 import { buildInitPrompt, parseInitArgs } from "./init.js";
-import { createMcpManager, formatMcpStatusSummary, loadMcpServerConfigs } from "./mcp.js";
+import { createMcpManager, formatMcpStatusSummary, loadMcpServerConfigs, trustProjectMcp } from "./mcp.js";
 import {
   DEFAULT_MODEL,
   ENDPOINTS,
@@ -1196,6 +1196,19 @@ export async function runCli(
           }
           case "/mcp": {
             const sub = arg.trim().toLowerCase();
+            if (sub === "trust" || sub === "approve") {
+              const ok = trustProjectMcp(workspaceRoot);
+              if (!ok) {
+                io.log(style.dim("Tidak ada konfigurasi MCP proyek (.mcp.json / .agentik/mcp.json) di workspace ini."));
+                continue;
+              }
+              io.log(style.dim("Konfigurasi MCP proyek disetujui. Menghubungkan ulang MCP servers..."));
+              await mcpManager.closeAll().catch(() => {});
+              mcpManager = createMcpManager({ workspaceRoot, extraServers: config.mcpServers });
+              const status = await mcpManager.connectAll();
+              io.log(formatMcpStatusSummary(status));
+              continue;
+            }
             if (sub === "reload" || sub === "reconnect") {
               io.log(style.dim("Menghubungkan ulang MCP servers..."));
               await mcpManager.closeAll().catch(() => {});

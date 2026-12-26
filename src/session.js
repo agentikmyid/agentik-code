@@ -92,7 +92,8 @@ export function sanitizeMessagesForPersistence(messages) {
 export function saveSession(session, home = homedir()) {
   const dir = getSessionsDir(home);
   mkdirSync(dir, { recursive: true });
-  const id = session.id || createSessionId();
+  const safeRawId = String(session.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const id = safeRawId || createSessionId();
   const payload = {
     id,
     workspaceRoot: session.workspaceRoot || "",

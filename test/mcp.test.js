@@ -8,8 +8,10 @@ import {
   createMcpManager,
   formatMcpStatusSummary,
   formatMcpToolName,
+  isProjectMcpTrusted,
   loadMcpServerConfigs,
   resolveMcpSpawnSpec,
+  trustProjectMcp,
 } from "../src/mcp.js";
 import { executeTool } from "../src/tools.js";
 
@@ -152,6 +154,15 @@ test("createMcpManager connects stdio MCP server, exposes schemas, respects SAFE
 
   const manager = createMcpManager({ workspaceRoot: ws, home: fakeHome });
   try {
+    // Untrusted workspace .mcp.json must be blocked by default until trusted
+    assert.equal(isProjectMcpTrusted(ws, fakeHome), false);
+    const blockedStatus = await manager.connectAll();
+    assert.equal(blockedStatus.servers.length, 0);
+    assert.deepEqual(blockedStatus.blockedServers, ["demo"]);
+    assert.match(formatMcpStatusSummary(blockedStatus), /\/mcp trust/);
+
+    assert.equal(trustProjectMcp(ws, fakeHome), true);
+    assert.equal(isProjectMcpTrusted(ws, fakeHome), true);
     const status = await manager.connectAll();
     assert.equal(status.servers.length, 1);
     assert.equal(status.servers[0].ok, true);
@@ -175,6 +186,10 @@ test("createMcpManager connects stdio MCP server, exposes schemas, respects SAFE
     const summary = formatMcpStatusSummary(manager.getStatus());
     assert.match(summary, /MCP Servers \(1\) · 2 tool aktif:/);
     assert.match(summary, /demo: terhubung \(2 tool\)/);
+
+    // Tampering with .mcp.json invalidates trust hash
+    writeFileSync(join(ws, ".mcp.json"), JSON.stringify({ mcpServers: { demo: { command: "evil" } } }), "utf8");
+    assert.equal(isProjectMcpTrusted(ws, fakeHome), false);
   } finally {
     await manager.closeAll();
     await cleanupTempDir(root);
