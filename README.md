@@ -14,6 +14,10 @@
 
 *Lightweight Node.js 22+ terminal coding agent (Ink v8 + React 19, pure ESM without build step) with parallel read tools, SSE streaming, safe diff confirmation, external image attachments, trajectory inspection, and instant model switching across Gemini 4, DeepSeek V4.1, and GLM 5.3.*
 
+<p align="center">
+  <img src="assets/tui-demo.gif" alt="Agentik Code Full-Screen TUI (Kanagawa) — Gemini 4, DeepSeek V4.1, GLM 5.3" width="100%" />
+</p>
+
 ---
 
 ## Fitur Utama
