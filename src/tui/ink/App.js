@@ -83,9 +83,9 @@ import {
 
 const h = React.createElement;
 
-export const STREAM_BUMP_INTERVAL_MS = 80;
+export const STREAM_BUMP_INTERVAL_MS = 150;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
-export const REVEAL_SPINNER_INTERVAL_MS = 120;
+export const REVEAL_SPINNER_INTERVAL_MS = 150;
 
 function hasActiveDiffReveal(timeline) {
   if (!Array.isArray(timeline) || timeline.length === 0) return false;

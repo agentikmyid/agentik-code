@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Box, Spacer, Text } from "ink";
 import {
   formatElapsed,
@@ -6,11 +6,11 @@ import {
   getSlashSuggestions,
   getThinkingAnimation,
   MAX_SLASH_SUGGESTIONS,
-  SPINNER_FRAMES,
-  THINKING_WAVE_FRAMES,
 } from "../constants.js";
 
-export const BUSY_FOOTER_ANIM_INTERVAL_MS = 250; // 4 FPS low-CPU isolated footer animation
+// Unified with App.js BUSY_SPINNER_INTERVAL_MS (1 FPS) — Ink re-rasterizes the full screen on any child setState,
+// so InputBar must NOT run its own setInterval timer.
+export const BUSY_FOOTER_ANIM_INTERVAL_MS = 1000;
 
 const h = React.createElement;
 
@@ -62,28 +62,10 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
   const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, MAX_SLASH_SUGGESTIONS) : []);
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
 
-  // Isolated 4fps animation tick inside InputBar (low CPU: avoids 60fps Ink Yoga re-layouts)
-  const [animTick, setAnimTick] = useState(0);
-  useEffect(() => {
-    if (!state.busy) {
-      setAnimTick(0);
-      return;
-    }
-    const timer = setInterval(() => {
-      setAnimTick((t) => (t + 1) % 60_000);
-    }, BUSY_FOOTER_ANIM_INTERVAL_MS);
-    timer.unref?.();
-    return () => clearInterval(timer);
-  }, [state.busy]);
-
   const baseFrame = Math.max(0, Math.floor(Number(state.spinnerFrame) || 0));
   const anim = getThinkingAnimation(baseFrame);
-  const spinner = animTick > 0
-    ? SPINNER_FRAMES[(baseFrame + animTick) % SPINNER_FRAMES.length]
-    : anim.spinner;
-  const wave = animTick > 0
-    ? THINKING_WAVE_FRAMES[(baseFrame + animTick) % THINKING_WAVE_FRAMES.length]
-    : anim.wave;
+  const spinner = anim.spinner;
+  const wave = anim.wave;
   const statusText = String(state.statusText || "").trim();
   const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec = state.busy && state.busyStartedAt

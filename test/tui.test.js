@@ -2342,10 +2342,10 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   const { BUSY_SPINNER_INTERVAL_MS, REVEAL_SPINNER_INTERVAL_MS, STREAM_BUMP_INTERVAL_MS } = await import(
     "../src/tui/ink/App.js"
   );
-  assert.ok(BUSY_FOOTER_ANIM_INTERVAL_MS >= 200, "Footer spinner must stay <= 5 FPS to avoid high Ink Yoga CPU");
-  assert.ok(BUSY_SPINNER_INTERVAL_MS >= 500, "Full-app busy ticker must stay <= 2 FPS");
-  assert.ok(STREAM_BUMP_INTERVAL_MS >= 60, "Stream bump throttle must avoid excessive 30fps markdown reflow");
-  assert.ok(REVEAL_SPINNER_INTERVAL_MS >= 80, "Diff reveal interval must stay low-CPU");
+  assert.ok(BUSY_FOOTER_ANIM_INTERVAL_MS >= 1000, "Footer animation must stay unified at <= 1 FPS (no separate InputBar setInterval)");
+  assert.ok(BUSY_SPINNER_INTERVAL_MS >= 1000, "Full-app busy ticker must stay <= 1 FPS");
+  assert.ok(STREAM_BUMP_INTERVAL_MS >= 120, "Stream bump throttle must avoid excessive Ink full-screen rasterizations");
+  assert.ok(REVEAL_SPINNER_INTERVAL_MS >= 120, "Diff reveal interval must stay low-CPU");
 
   const now = Date.now();
   const base = {
