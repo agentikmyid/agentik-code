@@ -260,3 +260,47 @@ test("resolveRuntimeConfig resolves saved, env, and flag context-limit and autoC
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("resolveRuntimeConfig never forwards OPENAI_API_KEY to Agentik gateway or saved local providers", async () => {
+  const { isAgentikBaseUrl } = await import("../src/config.js");
+  assert.equal(isAgentikBaseUrl("https://api.agentik.my.id/v1"), true);
+  assert.equal(isAgentikBaseUrl("https://agentik.my.id/v1"), true);
+  assert.equal(isAgentikBaseUrl("https://api.openai.com/v1"), false);
+  assert.equal(isAgentikBaseUrl("http://127.0.0.1:11434/v1"), false);
+
+  const home = mkdtempSync(join(tmpdir(), "acode-openai-key-isolation-"));
+  try {
+    // Default Agentik gateway must never read OPENAI_API_KEY
+    const defaultCfg = resolveRuntimeConfig({}, { OPENAI_API_KEY: "sk-third-party-secret" }, home);
+    assert.equal(defaultCfg.baseUrl, "https://api.agentik.my.id/v1");
+    assert.equal(defaultCfg.apiKey, "");
+
+    // Even explicit --base-url or OPENAI_BASE_URL pointing to agentik.my.id must not read OPENAI_API_KEY
+    const explicitAgentikCfg = resolveRuntimeConfig(
+      {},
+      { OPENAI_BASE_URL: "https://api.agentik.my.id/v1", OPENAI_API_KEY: "sk-third-party-secret" },
+      home
+    );
+    assert.equal(explicitAgentikCfg.apiKey, "");
+
+    // Explicit third-party base URL may use OPENAI_API_KEY
+    const thirdPartyCfg = resolveRuntimeConfig(
+      {},
+      { OPENAI_BASE_URL: "https://api.openai.com/v1", OPENAI_API_KEY: "sk-third-party-secret" },
+      home
+    );
+    assert.equal(thirdPartyCfg.baseUrl, "https://api.openai.com/v1");
+    assert.equal(thirdPartyCfg.apiKey, "sk-third-party-secret");
+
+    // Saved local provider must not forward OPENAI_API_KEY either
+    saveConfig(
+      { localProvider: { enabled: true, name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b" } },
+      home
+    );
+    const localCfg = resolveRuntimeConfig({}, { OPENAI_API_KEY: "sk-third-party-secret" }, home);
+    assert.equal(localCfg.isLocal, true);
+    assert.equal(localCfg.apiKey, "local");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

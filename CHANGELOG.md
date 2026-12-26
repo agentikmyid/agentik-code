@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.36] - 2026-12-27
+
+### Security
+- Prevented `OPENAI_API_KEY` from ever being forwarded to the default Agentik gateway (`api.agentik.my.id` / `*.agentik.my.id`) or saved local providers by adding `isAgentikBaseUrl` guard in `resolveRuntimeConfig` (`src/config.js`) and restricting `env.OPENAI_API_KEY` solely to explicit non-Agentik `--base-url` / `OPENAI_BASE_URL` endpoints.
+- Removed `process.env.OPENAI_API_KEY` fallback when switching back to Agentik Cloud via `/local off` in `src/cli.js` and `src/tui/ink/App.js`.
+
 ## [2.2.35] - 2026-12-27
 
 ### Performance & Polish

@@ -175,6 +175,17 @@ export function saveConfig(patch, home = homedir()) {
   return { filePath, config: merged };
 }
 
+export function isAgentikBaseUrl(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  if (!value) return true;
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return host === "agentik.my.id" || host.endsWith(".agentik.my.id");
+  } catch {
+    return /agentik\.my\.id/i.test(value);
+  }
+}
+
 export function resolveRuntimeConfig(flags = {}, env = process.env, home = homedir()) {
   const saved = loadSavedConfig(home);
   const savedLocal =
@@ -186,10 +197,17 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
 
   const baseUrl = (explicitBaseUrl || (useSavedLocal ? savedLocal.baseUrl : saved.baseUrl) || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
   const isLocal = useSavedLocal || isLocalBaseUrl(baseUrl);
+  // Never forward a third-party OPENAI_API_KEY to the default Agentik gateway or saved local providers.
+  // Only read env.OPENAI_API_KEY when the user explicitly configured a non-Agentik base URL.
+  const allowOpenAiEnvKey = Boolean(explicitBaseUrl) && !isAgentikBaseUrl(baseUrl);
 
   const apiKey = useSavedLocal
-    ? flags.key || env.OPENAI_API_KEY || (savedLocal.apiKey !== undefined ? savedLocal.apiKey : "local")
-    : flags.key || env.AGENTIK_API_KEY || env.OPENAI_API_KEY || saved.apiKey || (isLocal ? "local" : "");
+    ? flags.key || (savedLocal.apiKey !== undefined ? savedLocal.apiKey : "local")
+    : flags.key ||
+      env.AGENTIK_API_KEY ||
+      (allowOpenAiEnvKey ? env.OPENAI_API_KEY : "") ||
+      saved.apiKey ||
+      (isLocal ? "local" : "");
 
   const rawModel = flags.model || env.AGENTIK_MODEL || (useSavedLocal ? savedLocal.model : "") || saved.model || DEFAULT_MODEL;
   const model = isLocal && !VERIFIED_MODELS.some((m) => m.id === rawModel || m.alias === rawModel) ? String(rawModel).trim() : resolveModelAlias(rawModel);

@@ -1223,7 +1223,7 @@ export function AgentikTuiApp({
               // ignore
             }
             config.baseUrl = (saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
-            config.apiKey = saved.apiKey || process.env.AGENTIK_API_KEY || process.env.OPENAI_API_KEY || "";
+            config.apiKey = saved.apiKey || process.env.AGENTIK_API_KEY || "";
             config.model = resolveModelAlias(saved.model || DEFAULT_MODEL);
             config.isLocal = false;
             config.localProvider = nextLocal;
