@@ -270,7 +270,7 @@ test("TUI supports /copy extraction, assistant header, unread banner, full diff 
   assert.match(narrowWelcome, /Sidebar auto-hide \(<104 kol\)/);
   assert.match(narrowWelcome, /Shift\+Enter \/ Ctrl\+J baris baru/);
 
-  // 1.3 Minimal inline user/assistant markers (❯ / ●) + 2.2 Unread banner when scrolled up
+  // 1.3 Minimal inline user/assistant markers (❯ / ✧) + 2.2 Unread banner when scrolled up
   const scrolledPlain = stripAnsi(
     renderTuiFrame(
       {
@@ -284,7 +284,7 @@ test("TUI supports /copy extraction, assistant header, unread banner, full diff 
     ).frame
   );
   assert.match(scrolledPlain, /❯ buat fungsi/);
-  assert.match(scrolledPlain, /● Ini contohnya:/);
+  assert.match(scrolledPlain, /✧ Ini contohnya:/);
   assert.doesNotMatch(scrolledPlain, /▸ YOU|■ ASSISTANT/);
   assert.match(scrolledPlain, /↓ Ada pesan baru · tekan End \/ Ctrl\+↓/);
 
@@ -1242,7 +1242,7 @@ test("InputBar busy footer displays only active model name and formatted elapsed
 
   const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
   const footerLine = frame.split("\n").find((l) => l.includes("Ctrl+C batal")) || "";
-  assert.match(footerLine, /⠙ gemini-4-neon-thinking · ⏱ 1m 05s/);
+  assert.match(footerLine, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  gemini-4-neon-thinking · ⏱ 1m 05s/);
   assert.doesNotMatch(footerLine, /menulis jawaban/i);
   assert.match(footerLine, /Ctrl\+C batal/);
 });
@@ -2423,7 +2423,7 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
 });
 
 test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation intervals", async () => {
-  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
+  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, getFooterSparkleWave, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
   const {
     BUSY_SPINNER_INTERVAL_MS,
     DIRECT_ANSI_SPINNER_INTERVAL_MS,
@@ -2437,7 +2437,7 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   assert.ok(STREAM_BUMP_INTERVAL_MS >= 120, "Stream bump throttle must avoid excessive Ink full-screen rasterizations");
   assert.ok(REASONING_BUMP_INTERVAL_MS >= 500, "Reasoning delta throttle must avoid high-FPS Yoga reflows while thinking");
   assert.ok(DIRECT_ANSI_SPINNER_INTERVAL_MS >= 60 && DIRECT_ANSI_SPINNER_INTERVAL_MS <= 120, "Direct ANSI footer overlay should run smoothly at ~8-16 FPS");
-  assert.ok(TIMELINE_PHASE_SYNC_MS >= 1500, "Timeline phase/timer React sync must stay low-CPU (<= 0.67 FPS)");
+  assert.ok(TIMELINE_PHASE_SYNC_MS >= 1000 && TIMELINE_PHASE_SYNC_MS <= 1000, "Timeline phase/timer React sync must stay at 1s (<= 1 FPS, synced with footer seconds)");
   assert.ok(REVEAL_SPINNER_INTERVAL_MS >= 120, "Diff reveal interval must stay low-CPU");
 
   // Direct ANSI 1-cell Timeline spinner overlay updates only the spinner glyph without erasing the row (protects Sidebar/scrollbar)
@@ -2476,7 +2476,11 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   assert.ok(ansiFooter.startsWith("\x1b[?2026h\x1b7\x1b[24;1H"), "Direct ANSI overlay must use sync output, save cursor, and target bottom row");
   assert.ok(ansiFooter.endsWith("\x1b8\x1b[?2026l"), "Direct ANSI overlay must restore cursor and end sync output");
   const plainFooter = stripAnsi(ansiFooter).replace(/\x1b[78]/g, "");
-  assert.match(plainFooter, /gemini-4-hydrogen/);
+  const sw0 = getFooterSparkleWave(0);
+  const sw3 = getFooterSparkleWave(3);
+  assert.equal(sw0.wavePlain.length, 5);
+  assert.notEqual(sw0.wavePlain, sw3.wavePlain, "Mini wave bars should animate across frames");
+  assert.match(plainFooter, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  gemini-4-hydrogen/);
   assert.match(plainFooter, /Antrian: 1 · Ctrl\+C batal/);
 
   const now = Date.now();
@@ -2511,7 +2515,7 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
   assert.match(frame, /COMPACTING · Meringkas riwayat percakapan via LLM\.\.\. ▱▰▰▱▱ \(\d+s\)/);
   assert.match(frame, /\[COMPACT [●○]{3}\]/);
-  assert.match(frame, /⠹ ▱▰▰▱▱ Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
+  assert.match(frame, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
 });
 
 

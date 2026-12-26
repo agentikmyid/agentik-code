@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.32] - 2026-12-26
+
+### Polish & Fixed
+- Updated the AI assistant response marker in `Timeline` from `●` to Cyan `✧` for sharper visual contrast against the user `❯` prompt.
+- Upgraded the busy footer animation (`InputBar` + 12 FPS Direct ANSI overlay) to a Hybrid Sparkle (`✧ ✦ ✶ ✦`) + 5-bar true-color gradient sine wave (`▁▂▃▄▅▆▇`) while preserving ~0% CPU usage.
+- Fixed delayed `(Xs)` elapsed timer updates during thinking in `Timeline` by tracking `lastTimelineElapsedSecRef` to sync React re-renders right on each `busyStartedAt` second boundary (`TIMELINE_PHASE_SYNC_MS = 1000`).
+
 ## [2.2.31] - 2026-12-26
 
 ### Performance & Polish

@@ -87,7 +87,7 @@ export const STREAM_BUMP_INTERVAL_MS = 150;
 export const REASONING_BUMP_INTERVAL_MS = 650;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
 export const DIRECT_ANSI_SPINNER_INTERVAL_MS = 85;
-export const TIMELINE_PHASE_SYNC_MS = 2000;
+export const TIMELINE_PHASE_SYNC_MS = 1000;
 export const REVEAL_SPINNER_INTERVAL_MS = 150;
 
 function hasActiveDiffReveal(timeline) {
@@ -466,6 +466,7 @@ export function AgentikTuiApp({
   const streamBumpTimerRef = useRef(null);
   const spinnerTimerRef = useRef(null);
   const lastBumpAtRef = useRef(0);
+  const lastTimelineElapsedSecRef = useRef(-1);
   const lastIdleSigintRef = useRef(0);
   const cleanedUpRef = useRef(false);
   const trajectoryViewRef = useRef(null);
@@ -571,7 +572,11 @@ export function AgentikTuiApp({
       streamBumpTimerRef.current = null;
     }
     if (!cleanedUpRef.current) {
-      lastBumpAtRef.current = Date.now();
+      const nowTs = Date.now();
+      lastBumpAtRef.current = nowTs;
+      const stNow = stateRef.current;
+      lastTimelineElapsedSecRef.current =
+        stNow?.busy && stNow?.busyStartedAt ? Math.max(0, Math.floor((nowTs - stNow.busyStartedAt) / 1000)) : -1;
       setTick((t) => (t + 1) % 1_000_000);
       scheduleSpinnerTickRef.current?.();
     }
@@ -698,7 +703,12 @@ export function AgentikTuiApp({
         if (!cur.busy && !stillRevealing) return;
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
         if (!stillRevealing && stdout?.isTTY && cur.busy && !cur.pendingConfirm) {
-          if (Date.now() - lastBumpAtRef.current >= TIMELINE_PHASE_SYNC_MS) {
+          const nowTs = Date.now();
+          const curElapsedSec = cur.busyStartedAt
+            ? Math.max(0, Math.floor((nowTs - cur.busyStartedAt) / 1000))
+            : -1;
+          const secondFlipped = curElapsedSec >= 0 && curElapsedSec !== lastTimelineElapsedSecRef.current;
+          if (secondFlipped || nowTs - lastBumpAtRef.current >= TIMELINE_PHASE_SYNC_MS) {
             bump();
             return;
           }

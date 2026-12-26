@@ -64,15 +64,49 @@ export function renderShimmerText(text, frame, baseHex, highlightHex) {
   return out;
 }
 
+export const FOOTER_SPARKLE_FRAMES = ["✧", "✦", "✶", "✦"];
+export const FOOTER_WAVE_BARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"];
+
+/**
+ * Compute Hybrid Sparkle + 5-bar sine mini-wave for the busy footer.
+ */
+export function getFooterSparkleWave(frame = 0) {
+  const idx = Math.max(0, Math.floor(Number(frame) || 0));
+  const sparkle = FOOTER_SPARKLE_FRAMES[Math.floor(idx / 2) % FOOTER_SPARKLE_FRAMES.length];
+  const levels = [];
+  let wavePlain = "";
+  for (let i = 0; i < 5; i++) {
+    const level = 0.5 * (1 + Math.sin(idx * 0.45 - i * 0.85));
+    levels.push(level);
+    wavePlain += FOOTER_WAVE_BARS[Math.round(level * (FOOTER_WAVE_BARS.length - 1))];
+  }
+  return { sparkle, wavePlain, levels };
+}
+
+function renderFooterWaveAnsi(levels, wavePlain, palette, isCompacting = false) {
+  const lowRgb = isCompacting
+    ? hexToRgb(palette?.amber) || [245, 197, 107]
+    : hexToRgb(palette?.indigo) || [99, 102, 241];
+  const midRgb = hexToRgb(palette?.cyan) || [56, 189, 248];
+  const highRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
+  let out = "";
+  for (let i = 0; i < wavePlain.length; i++) {
+    const lv = levels[i] ?? 0.5;
+    const rgb = lv < 0.5 ? lerpRgb(lowRgb, midRgb, lv * 2) : lerpRgb(midRgb, highRgb, (lv - 0.5) * 2);
+    out += `${ansiRgbFg(rgb)}${wavePlain[i]}`;
+  }
+  return out;
+}
+
 /**
  * Build a zero-Yoga, zero-React 1-line direct ANSI overlay for the busy footer row.
- * Uses synchronized output + smooth 12fps Braille spinner + gentle RGB shimmer without triggering Ink rasterization.
+ * Uses synchronized output + Hybrid Sparkle & 5-bar gradient wave + gentle RGB shimmer at ~12 FPS (~0% CPU).
  */
 export function formatBusyFooterAnsiLine(state, palette, cols, row) {
   const width = Math.max(20, Math.floor(Number(cols) || 80));
   const targetRow = Math.max(1, Math.floor(Number(row) || 24));
   const baseFrame = Math.max(0, Math.floor(Number(state?.spinnerFrame) || 0));
-  const anim = getThinkingAnimation(baseFrame);
+  const { sparkle, wavePlain, levels } = getFooterSparkleWave(baseFrame);
   const statusText = String(state?.statusText || "").trim();
   const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec =
@@ -90,32 +124,36 @@ export function formatBusyFooterAnsiLine(state, palette, cols, row) {
 
   const rightPlain = queuedCount > 0 ? `Antrian: ${queuedCount} · Ctrl+C batal` : "Ctrl+C batal";
   const maxLeftLen = Math.max(12, width - 3 - rightPlain.length);
-  const compactPrefix = isCompacting ? `${anim.wave} ${statusText} · ` : "";
-  const leftPlainFull = `${anim.spinner} ${compactPrefix}${activeModel} · ⏱ ${elapsedLabel}`;
+  const compactPrefix = isCompacting ? `${statusText} · ` : "";
+  const leftPlainFull = `${sparkle} ${wavePlain}  ${compactPrefix}${activeModel} · ⏱ ${elapsedLabel}`;
   const truncated = leftPlainFull.length > maxLeftLen;
   const bg = ansiBg(palette?.bg);
   const bold = "\x1b[1m";
   const normalWeight = "\x1b[22m";
 
-  // Gentle breathing color for spinner (warm amber <-> champagne gold)
-  const spinnerBreath = 0.5 * (1 - Math.cos((baseFrame * Math.PI) / 6));
-  const amberRgb = hexToRgb(palette?.amber) || [245, 197, 107];
+  // Gentle breathing color for sparkle (cyan <-> champagne gold, or amber <-> gold when compacting)
+  const sparkleBreath = 0.5 * (1 - Math.cos((baseFrame * Math.PI) / 6));
+  const sparkleBaseRgb = isCompacting
+    ? hexToRgb(palette?.amber) || [245, 197, 107]
+    : hexToRgb(palette?.cyan) || [56, 189, 248];
   const goldRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
-  const spinnerColor = ansiRgbFg(lerpRgb(amberRgb, goldRgb, spinnerBreath));
+  const sparkleColor = ansiRgbFg(lerpRgb(sparkleBaseRgb, goldRgb, sparkleBreath));
 
   let leftStyled;
   let leftLen;
   if (truncated) {
     const clipped = `${leftPlainFull.slice(0, Math.max(1, maxLeftLen - 1))}…`;
-    leftStyled = `${bold}${spinnerColor}${clipped}${normalWeight}`;
+    leftStyled = `${bold}${sparkleColor}${clipped}${normalWeight}`;
     leftLen = clipped.length;
   } else {
+    const waveStyled = renderFooterWaveAnsi(levels, wavePlain, palette, isCompacting);
     const shimmerModel = renderShimmerText(activeModel, baseFrame, palette?.cyan || "#38BDF8", palette?.goldBright || "#FDE68A");
     const shimmerCompact = isCompacting
-      ? `${ansiFg(palette?.cyan)}${anim.wave} ${bold}${renderShimmerText(statusText, baseFrame, palette?.amber || "#F5C56B", palette?.goldBright || "#FDE68A")}${ansiFg(palette?.muted)} · ${normalWeight}`
+      ? `${bold}${renderShimmerText(statusText, baseFrame, palette?.amber || "#F5C56B", palette?.goldBright || "#FDE68A")}${ansiFg(palette?.muted)} · ${normalWeight}`
       : "";
     leftStyled =
-      `${bold}${spinnerColor}${anim.spinner} ${normalWeight}` +
+      `${bold}${sparkleColor}${sparkle} ${normalWeight}` +
+      `${waveStyled}  ` +
       shimmerCompact +
       `${bold}${shimmerModel}${normalWeight}` +
       `${ansiFg(palette?.muted)} · ` +
@@ -207,9 +245,7 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
 
   const baseFrame = Math.max(0, Math.floor(Number(state.spinnerFrame) || 0));
-  const anim = getThinkingAnimation(baseFrame);
-  const spinner = anim.spinner;
-  const wave = anim.wave;
+  const { sparkle, wavePlain } = getFooterSparkleWave(baseFrame);
   const statusText = String(state.statusText || "").trim();
   const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec = state.busy && state.busyStartedAt
@@ -364,8 +400,8 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
               h(
                 Text,
                 { wrap: "truncate-end" },
-                h(Text, { color: isCompacting ? palette.goldBright : palette.amber, bold: true }, `${spinner} `),
-                isCompacting ? h(Text, { color: palette.cyan }, `${wave} `) : null,
+                h(Text, { color: isCompacting ? palette.goldBright : palette.cyan, bold: true }, `${sparkle} `),
+                h(Text, { color: isCompacting ? palette.amber : palette.cyan }, `${wavePlain}  `),
                 isCompacting
                   ? h(Text, { color: palette.goldBright, bold: true }, `${statusText} · `)
                   : null,

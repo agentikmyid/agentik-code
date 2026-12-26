@@ -784,7 +784,7 @@ export function buildTimelineLines(state, contentWidth) {
           const codeClickTarget = codeBlockTargets.get(m);
           if (m === 0) {
             lines.push({
-              prefix: "● ",
+              prefix: "✧ ",
               prefixTone: "cyan",
               text: ml,
               rawAnsi: true,
