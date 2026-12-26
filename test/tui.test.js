@@ -2423,20 +2423,34 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
 });
 
 test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation intervals", async () => {
-  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
+  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
   const {
     BUSY_SPINNER_INTERVAL_MS,
     DIRECT_ANSI_SPINNER_INTERVAL_MS,
     REASONING_BUMP_INTERVAL_MS,
     REVEAL_SPINNER_INTERVAL_MS,
     STREAM_BUMP_INTERVAL_MS,
+    TIMELINE_PHASE_SYNC_MS,
   } = await import("../src/tui/ink/App.js");
   assert.ok(BUSY_FOOTER_ANIM_INTERVAL_MS >= 1000, "Footer animation must stay unified at <= 1 FPS (no separate InputBar setInterval)");
   assert.ok(BUSY_SPINNER_INTERVAL_MS >= 1000, "Full-app busy ticker must stay <= 1 FPS");
   assert.ok(STREAM_BUMP_INTERVAL_MS >= 120, "Stream bump throttle must avoid excessive Ink full-screen rasterizations");
   assert.ok(REASONING_BUMP_INTERVAL_MS >= 500, "Reasoning delta throttle must avoid high-FPS Yoga reflows while thinking");
   assert.ok(DIRECT_ANSI_SPINNER_INTERVAL_MS >= 60 && DIRECT_ANSI_SPINNER_INTERVAL_MS <= 120, "Direct ANSI footer overlay should run smoothly at ~8-16 FPS");
+  assert.ok(TIMELINE_PHASE_SYNC_MS >= 1500, "Timeline phase/timer React sync must stay low-CPU (<= 0.67 FPS)");
   assert.ok(REVEAL_SPINNER_INTERVAL_MS >= 120, "Diff reveal interval must stay low-CPU");
+
+  // Direct ANSI 1-cell Timeline spinner overlay updates only the spinner glyph without erasing the row (protects Sidebar/scrollbar)
+  const tlSpinnerAnsi = formatTimelineSpinnersAnsi(
+    [{ row: 6, col: 4, tone: "cyan" }],
+    2,
+    { bg: "#08090A", amber: "#F5C56B", goldBright: "#FDE68A", cyan: "#38BDF8" }
+  );
+  assert.ok(tlSpinnerAnsi.startsWith("\x1b[?2026h\x1b7\x1b[6;4H"), "Timeline spinner ANSI must target exact 1-based row/col with sync output");
+  assert.ok(tlSpinnerAnsi.endsWith("\x1b8\x1b[?2026l"), "Timeline spinner ANSI must restore cursor and end sync output");
+  assert.ok(!tlSpinnerAnsi.includes("\x1b[2K"), "Timeline spinner ANSI must never erase full line");
+  assert.equal(stripAnsi(tlSpinnerAnsi).replace(/\x1b[78]/g, ""), "⠹");
+  assert.equal(formatTimelineSpinnersAnsi([], 2, {}), "");
 
   // Shimmer text sweeps smoothly without altering plain text
   const shimmerA = renderShimmerText("gemini-4-hydrogen", 2, "#38BDF8", "#FDE68A");

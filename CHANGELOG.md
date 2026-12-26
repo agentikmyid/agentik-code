@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.31] - 2026-12-26
+
+### Performance & Polish
+- Added a zero-Yoga 1-cell Direct ANSI spinner overlay for active Timeline indicators (`formatTimelineSpinnersAnsi` + `liveSpinner` coordinates via `onLayout`) running smoothly at ~12 FPS (`85ms`) alongside the busy footer without erasing rows or disturbing the Sidebar/scrollbar.
+- Added lightweight periodic Timeline phase/timer React sync (`TIMELINE_PHASE_SYNC_MS = 2000`) so elapsed `(Xs)` counters and thinking phase rotations stay live while keeping CPU usage near zero.
+
 ## [2.2.30] - 2026-12-26
 
 ### Fixed

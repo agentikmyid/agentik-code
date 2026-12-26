@@ -629,6 +629,7 @@ export function buildTimelineLines(state, contentWidth) {
           text: `[${parts.join(" · ")}]`,
           tone: "muted",
           dimColor: true,
+          ...(!isThinkingActive ? { liveSpinner: { colOffset: 2, tone: "cyan" } } : {}),
         });
       }
 
@@ -645,6 +646,7 @@ export function buildTimelineLines(state, contentWidth) {
               tone: "indigo",
               bold: true,
               clickTarget: thinkClickTarget,
+              liveSpinner: { colOffset: 2, tone: "cyan" },
             });
             const latestThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
             if (latestThought) {
@@ -687,6 +689,7 @@ export function buildTimelineLines(state, contentWidth) {
               tone: "indigo",
               bold: true,
               clickTarget: thinkClickTarget,
+              liveSpinner: { colOffset: 2, tone: "cyan" },
             });
           } else {
             lines.push({
@@ -730,6 +733,7 @@ export function buildTimelineLines(state, contentWidth) {
             : `THINKING · ${statusText} (${elapsedSec}s)`,
           tone: isCompacting ? "gold" : "indigo",
           bold: true,
+          liveSpinner: { colOffset: 2, tone: isCompacting ? "goldBright" : "cyan" },
         });
         const activeStep = entry.step || currentStep;
         const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep: activeStep });
@@ -906,6 +910,7 @@ export function buildTimelineLines(state, contentWidth) {
               bold: true,
               ...(segments ? { segments } : {}),
               ...(toolClickTarget ? { clickTarget: toolClickTarget } : {}),
+              ...(entry.status === "running" ? { liveSpinner: { colOffset: 0, tone: "amber" } } : {}),
             });
           } else {
             lines.push({
@@ -1083,6 +1088,7 @@ export function buildTimelineLines(state, contentWidth) {
             text: wrappedHeader[hi],
             tone: "amber",
             bold: true,
+            liveSpinner: { colOffset: 2, tone: "cyan" },
           });
         } else {
           lines.push({ text: `    ${wrappedHeader[hi]}`, tone: "amber", bold: true });
@@ -1143,6 +1149,7 @@ export function buildTimelineLines(state, contentWidth) {
           text: wrapped[wi],
           tone: indicatorTone,
           bold: true,
+          liveSpinner: { colOffset: 2, tone: indicatorPrefixTone },
         });
       } else {
         lines.push({ text: `    ${wrapped[wi]}`, tone: indicatorTone, bold: true });
@@ -1580,6 +1587,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
         maxScroll: 0,
         startIdx: 0,
         visibleClickTargets: [],
+        liveSpinners: [],
         getPlainLines: () => [],
       });
     }
@@ -1601,6 +1609,18 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
   const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
 
+  const liveSpinners = [];
+  for (let i = 0; i < visible.length; i++) {
+    const ls = visible[i]?.liveSpinner;
+    if (ls) {
+      liveSpinners.push({
+        row: 4 + i,
+        col: 2 + (ls.colOffset || 0),
+        tone: ls.tone || "cyan",
+      });
+    }
+  }
+
   if (typeof onLayout === "function") {
     onLayout({
       entryLineOffsets,
@@ -1610,6 +1630,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
       maxScroll,
       startIdx,
       visibleClickTargets: visible.map((l) => l?.clickTarget || null),
+      liveSpinners,
       getPlainLines: () => lines.map(getTimelineLinePlainText),
     });
   }

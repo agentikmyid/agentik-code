@@ -59,7 +59,7 @@ import {
 } from "../constants.js";
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
-import { formatBusyFooterAnsiLine, InputBar } from "./InputBar.js";
+import { formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, InputBar } from "./InputBar.js";
 import { buildHelpRows, buildTrajectoryView, getHelpScrollMetrics, HELP_TABS, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
@@ -87,6 +87,7 @@ export const STREAM_BUMP_INTERVAL_MS = 150;
 export const REASONING_BUMP_INTERVAL_MS = 650;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
 export const DIRECT_ANSI_SPINNER_INTERVAL_MS = 85;
+export const TIMELINE_PHASE_SYNC_MS = 2000;
 export const REVEAL_SPINNER_INTERVAL_MS = 150;
 
 function hasActiveDiffReveal(timeline) {
@@ -477,6 +478,7 @@ export function AgentikTuiApp({
     maxScroll: 0,
     startIdx: 0,
     visibleClickTargets: [],
+    liveSpinners: [],
     getPlainLines: () => [],
   });
   const draggingScrollbarRef = useRef(false);
@@ -696,10 +698,17 @@ export function AgentikTuiApp({
         if (!cur.busy && !stillRevealing) return;
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
         if (!stillRevealing && stdout?.isTTY && cur.busy && !cur.pendingConfirm) {
+          if (Date.now() - lastBumpAtRef.current >= TIMELINE_PHASE_SYNC_MS) {
+            bump();
+            return;
+          }
           try {
             const pal = getInkPalette(cur.config?.theme);
-            const line = formatBusyFooterAnsiLine(cur, pal, sizeRef.current.cols, sizeRef.current.rows);
-            stdout.write(line);
+            const footerAnsi = formatBusyFooterAnsiLine(cur, pal, sizeRef.current.cols, sizeRef.current.rows);
+            const timelineAnsi = !cur.modal
+              ? formatTimelineSpinnersAnsi(layoutRef.current?.liveSpinners, cur.spinnerFrame, pal)
+              : "";
+            stdout.write(timelineAnsi ? `${footerAnsi}${timelineAnsi}` : footerAnsi);
           } catch {
             // ignore transient stream errors
           }

@@ -131,6 +131,33 @@ export function formatBusyFooterAnsiLine(state, palette, cols, row) {
   return `\x1b[?2026h\x1b7\x1b[${targetRow};1H${bg}\x1b[2K ${leftStyled}${" ".repeat(gap)}${rightStyled} \x1b[0m\x1b8\x1b[?2026l`;
 }
 
+/**
+ * Build a zero-Yoga, zero-React direct ANSI overlay that smoothly animates only the 1-cell spinner glyphs
+ * inside visible Timeline rows (never erases full lines, so scrollbar and Sidebar stay untouched).
+ */
+export function formatTimelineSpinnersAnsi(liveSpinners, spinnerFrame, palette) {
+  if (!Array.isArray(liveSpinners) || liveSpinners.length === 0) return "";
+  const baseFrame = Math.max(0, Math.floor(Number(spinnerFrame) || 0));
+  const anim = getThinkingAnimation(baseFrame);
+  const bg = ansiBg(palette?.bg);
+  const breath = 0.5 * (1 - Math.cos((baseFrame * Math.PI) / 6));
+  const goldRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
+  const cyanRgb = hexToRgb(palette?.cyan) || [56, 189, 248];
+  const amberRgb = hexToRgb(palette?.amber) || [245, 197, 107];
+
+  let body = "";
+  for (const item of liveSpinners) {
+    const r = Math.floor(Number(item?.row) || 0);
+    const c = Math.floor(Number(item?.col) || 0);
+    if (r < 4 || c < 2) continue;
+    const baseRgb = item?.tone === "amber" || item?.tone === "goldBright" ? amberRgb : cyanRgb;
+    const fg = ansiRgbFg(lerpRgb(baseRgb, goldRgb, breath));
+    body += `\x1b[${r};${c}H${bg}\x1b[1m${fg}${anim.spinner}\x1b[0m`;
+  }
+  if (!body) return "";
+  return `\x1b[?2026h\x1b7${body}\x1b8\x1b[?2026l`;
+}
+
 function renderInputWithCursor(input, cursor, palette, isFocused) {
   const text = String(input || "");
   const pos = Math.max(0, Math.min(cursor || 0, text.length));
