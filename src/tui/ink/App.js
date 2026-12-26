@@ -88,7 +88,16 @@ export const REASONING_BUMP_INTERVAL_MS = 650;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
 export const DIRECT_ANSI_SPINNER_INTERVAL_MS = 85;
 export const TIMELINE_PHASE_SYNC_MS = 1000;
+export const SMOOTH_SCROLL_FRAME_MS = 24;
 export const REVEAL_SPINNER_INTERVAL_MS = 150;
+
+export function computeSmoothScrollStep(current, target) {
+  const diff = Math.round(Number(target) || 0) - Math.round(Number(current) || 0);
+  if (diff === 0) return 0;
+  const abs = Math.abs(diff);
+  const step = abs <= 3 ? 1 : Math.min(abs, Math.max(2, Math.ceil(abs * 0.35)));
+  return diff > 0 ? step : -step;
+}
 
 function hasActiveDiffReveal(timeline) {
   if (!Array.isArray(timeline) || timeline.length === 0) return false;
@@ -398,6 +407,33 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
 
   const modalHeight = Math.max(8, rows - headerHeight - bottomBarHeight);
   const modalWidth = Math.max(36, cols - sidebarWidth);
+  const busyElapsedKey =
+    state.busy && state.busyStartedAt ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0;
+  const inputBarRenderKey = !state.pendingConfirm
+    ? [
+        cols,
+        state.input || "",
+        state.cursor || 0,
+        state.modal ? 1 : 0,
+        state.busy ? 1 : 0,
+        state.busy ? state.spinnerFrame || 0 : 0,
+        state.busy ? state.statusText || "" : "",
+        busyElapsedKey,
+        state.config?.model || "",
+        lastTl?.kind === "assistant" ? lastTl.model || "" : "",
+        state.toast || "",
+        state.mouseMode ? 1 : 0,
+        state.slashIdx || 0,
+        state.fileIdx || 0,
+        slashItems.length,
+        filePopup.items.length,
+        Array.isArray(state.queuedPrompts) ? state.queuedPrompts.length : 0,
+        Array.isArray(state.pendingAttachments) ? state.pendingAttachments.map((a) => a?.name || "").join(",") : "",
+        state.updateInfo?.latestVersion || "",
+        state.config?.planMode ? 1 : 0,
+        state.config?.autoApprove ? 1 : 0,
+      ].join("|")
+    : "";
 
   return h(
     Box,
@@ -425,7 +461,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
     ),
     state.pendingConfirm
       ? h(ConfirmBar, { pendingConfirm: state.pendingConfirm, palette })
-      : h(InputBar, { state, palette, slashItems, filePopup })
+      : h(InputBar, { state, palette, slashItems, filePopup, renderKey: inputBarRenderKey })
   );
 }
 
@@ -465,6 +501,8 @@ export function AgentikTuiApp({
   const toastTimerRef = useRef(null);
   const streamBumpTimerRef = useRef(null);
   const spinnerTimerRef = useRef(null);
+  const smoothScrollTimerRef = useRef(null);
+  const scrollTargetRef = useRef(null);
   const lastBumpAtRef = useRef(0);
   const lastTimelineElapsedSecRef = useRef(-1);
   const lastIdleSigintRef = useRef(0);
@@ -601,6 +639,65 @@ export function AgentikTuiApp({
     },
     [bump]
   );
+
+  const cancelSmoothScroll = useCallback(() => {
+    if (smoothScrollTimerRef.current) {
+      clearTimeout(smoothScrollTimerRef.current);
+      smoothScrollTimerRef.current = null;
+    }
+    scrollTargetRef.current = null;
+  }, []);
+
+  const scrollTimelineBy = useCallback(
+    (delta) => {
+      const st = stateRef.current;
+      if (!st || cleanedUpRef.current || !delta) return;
+      const maxScroll = layoutRef.current.maxScroll || 0;
+      const base = scrollTargetRef.current !== null ? scrollTargetRef.current : st.scrollOffset || 0;
+      const target = Math.max(0, Math.min(base + delta, maxScroll));
+      if (!stdout?.isTTY) {
+        cancelSmoothScroll();
+        if (st.scrollOffset !== target) {
+          st.scrollOffset = target;
+          if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+          bump();
+        }
+        return;
+      }
+      scrollTargetRef.current = target;
+      const tickScroll = () => {
+        smoothScrollTimerRef.current = null;
+        const cur = stateRef.current;
+        if (!cur || cleanedUpRef.current || cur.modal || scrollTargetRef.current === null) {
+          scrollTargetRef.current = null;
+          return;
+        }
+        const maxS = layoutRef.current.maxScroll || 0;
+        const clampedTarget = Math.max(0, Math.min(scrollTargetRef.current, maxS));
+        scrollTargetRef.current = clampedTarget;
+        const step = computeSmoothScrollStep(cur.scrollOffset || 0, clampedTarget);
+        if (step === 0) {
+          scrollTargetRef.current = null;
+          return;
+        }
+        cur.scrollOffset = Math.max(0, Math.min((cur.scrollOffset || 0) + step, maxS));
+        if (cur.scrollOffset === 0) cur.hasUnreadBelow = false;
+        bump();
+        if (cur.scrollOffset !== clampedTarget) {
+          smoothScrollTimerRef.current = setTimeout(tickScroll, SMOOTH_SCROLL_FRAME_MS);
+          smoothScrollTimerRef.current.unref?.();
+        } else {
+          scrollTargetRef.current = null;
+        }
+      };
+      if (!smoothScrollTimerRef.current) {
+        tickScroll();
+      }
+    },
+    [bump, cancelSmoothScroll, stdout]
+  );
+
+  useEffect(() => cancelSmoothScroll, [cancelSmoothScroll]);
 
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
@@ -2238,11 +2335,11 @@ export function AgentikTuiApp({
         return;
       }
       const maxScroll = layoutRef.current.maxScroll || 0;
-      st.scrollOffset = Math.max(0, Math.min(st.scrollOffset + pendingWheelDelta, maxScroll));
-      if (st.scrollOffset === 0) st.hasUnreadBelow = false;
+      if (maxScroll > 0) {
+        scrollTimelineBy(pendingWheelDelta);
+      }
       pendingWheelDelta = 0;
       lastWheelAt = Date.now();
-      bump();
     };
     const onWheel = (direction) => {
       const st = stateRef.current;
@@ -2475,22 +2572,19 @@ export function AgentikTuiApp({
 
     if (!st.modal) {
       if (key.pageUp || (key.shift && key.upArrow)) {
-        st.scrollOffset = Math.min(st.scrollOffset + 8, maxScroll);
-        bump();
+        scrollTimelineBy(8);
         return;
       }
       if (key.pageDown || (key.shift && key.downArrow)) {
-        st.scrollOffset = Math.max(st.scrollOffset - 8, 0);
-        if (st.scrollOffset === 0) st.hasUnreadBelow = false;
-        bump();
+        scrollTimelineBy(-8);
         return;
       }
       if (key.ctrl && key.upArrow) {
-        st.scrollOffset = Math.min(st.scrollOffset + 3, maxScroll);
-        bump();
+        scrollTimelineBy(3);
         return;
       }
       if (key.ctrl && key.downArrow) {
+        cancelSmoothScroll();
         st.scrollOffset = 0;
         st.hasUnreadBelow = false;
         bump();

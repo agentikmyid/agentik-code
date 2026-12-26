@@ -507,15 +507,29 @@ export function buildTimelineLines(state, contentWidth) {
   const busy = Boolean(state.busy);
   const iconMode = state.config?.icons || "";
   const tailEntry = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+  const streamingTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
+  const hasStreamingTools = Boolean(busy && !state.pendingConfirm && streamingTools.length > 0);
+  const elapsedSec = busy && state.busyStartedAt
+    ? Math.max(0, Math.floor((now - state.busyStartedAt) / 1000))
+    : 0;
+  const statusText = state.statusText || "Sedang berpikir...";
+  const currentStep = Math.max(0, Math.floor(Number(state.currentStep) || 0));
+  const streamingToolsSig = hasStreamingTools
+    ? streamingTools.map((t) => `${t.name}:${(t.rawArgs || "").length}`).join(",")
+    : "";
+  const hasRevealActive =
+    tailEntry?.kind === "tool" &&
+    tailEntry.status === "ok" &&
+    (tailEntry.name === "edit_file" || tailEntry.name === "write_file") &&
+    typeof tailEntry.completedAt === "number" &&
+    now - tailEntry.completedAt < DIFF_REVEAL_DURATION_MS;
   const canUseWholeCache =
-    !busy &&
     !pendingId &&
     timeline.length > 0 &&
-    !tailEntry?.streaming &&
-    tailEntry?.status !== "running" &&
+    !hasRevealActive &&
     (!state.animatingUntil || now >= state.animatingUntil);
   const wholeCacheKey = canUseWholeCache
-    ? `${width}|${timeline.length}|${state.timelineVersion || 0}|${showThinking ? 1 : 0}|${verbose ? 1 : 0}|${collapsed ? 1 : 0}|${iconMode}|${tailEntry?.status || ""}|${tailEntry?.expanded ? 1 : 0}|${tailEntry?.text?.length || 0}|${tailEntry?.reasoning?.length || 0}|${tailEntry?.preview?.length || 0}`
+    ? `${width}|${timeline.length}|${state.timelineVersion || 0}|${showThinking ? 1 : 0}|${verbose ? 1 : 0}|${collapsed ? 1 : 0}|${iconMode}|${busy ? 1 : 0}|${busy ? `${spinnerFrame}|${elapsedSec}|${statusText}|${currentStep}|${streamingToolsSig}` : ""}|${tailEntry?.status || ""}|${tailEntry?.streaming ? 1 : 0}|${tailEntry?.expanded ? 1 : 0}|${tailEntry?.text?.length || 0}|${tailEntry?.reasoning?.length || 0}|${tailEntry?.liveOutput?.length || 0}|${tailEntry?.preview?.length || 0}`
     : null;
   if (wholeCacheKey) {
     const wholeHit = timelineBuildCache.get(timeline);
@@ -524,13 +538,6 @@ export function buildTimelineLines(state, contentWidth) {
     }
   }
   let allEntriesCacheable = Boolean(wholeCacheKey);
-  const streamingTools = Array.isArray(state.streamingTools) ? state.streamingTools : [];
-  const hasStreamingTools = Boolean(busy && !state.pendingConfirm && streamingTools.length > 0);
-  const elapsedSec = busy && state.busyStartedAt
-    ? Math.max(0, Math.floor((now - state.busyStartedAt) / 1000))
-    : 0;
-  const statusText = state.statusText || "Sedang berpikir...";
-  const currentStep = Math.max(0, Math.floor(Number(state.currentStep) || 0));
 
   for (let i = 0; i < timeline.length; i++) {
     const entry = timeline[i];
@@ -1574,7 +1581,10 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
     : buildTimelineLines(state, textWidth);
 
   const effectiveHeight = Math.max(4, viewportHeight);
-  const maxScroll = Math.max(0, lines.length - effectiveHeight);
+  const searchActive = Boolean(state.search?.active);
+  const reserveBannerRow = searchActive || lines.length > effectiveHeight;
+  const displayHeight = reserveBannerRow ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
+  const maxScroll = Math.max(0, lines.length - displayHeight);
   const clampedOffset = Math.min(Math.max(0, state.scrollOffset || 0), maxScroll);
 
   if (isEmpty) {
@@ -1594,7 +1604,6 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
     return h(WelcomeScreen, { state, palette });
   }
 
-  const searchActive = Boolean(state.search?.active);
   const searchQuery = String(state.search?.query || "");
   const searchMatches = searchQuery ? findTimelineMatches(lines.map(getTimelineLinePlainText), searchQuery) : [];
   const activeMatchIdx =
@@ -1604,7 +1613,6 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
   const showUnreadBanner = Boolean(state.hasUnreadBelow && (state.scrollOffset || 0) > 0);
   const showScrollBanner = showUnreadBanner || clampedOffset > 0;
   const showBottomBanner = searchActive || showScrollBanner;
-  const displayHeight = showBottomBanner ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
   const endIdx = Math.max(0, lines.length - clampedOffset);
   const startIdx = Math.max(0, endIdx - displayHeight);
   const visible = lines.slice(startIdx, endIdx);
@@ -1723,7 +1731,9 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
                   `↕ Scroll ${scrollPct}% · Mouse / PgUp·PgDn / Shift+↑↓ · End/Ctrl+↓ ke bawah`
                 )
         )
-      : null
+      : reserveBannerRow
+        ? h(Box, { height: 1 }, h(Text, null, " "))
+        : null
   );
 }
 

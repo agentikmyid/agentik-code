@@ -239,7 +239,7 @@ function renderInputWithCursor(input, cursor, palette, isFocused) {
   return lines;
 }
 
-export function InputBar({ state, palette, slashItems: precomputedSlash, filePopup: precomputedFile }) {
+function InputBarBase({ state, palette, slashItems: precomputedSlash, filePopup: precomputedFile }) {
   const isFocused = !state.modal && !state.pendingConfirm;
   const slashItems = precomputedSlash ?? (isFocused ? getSlashSuggestions(state.input).slice(0, MAX_SLASH_SUGGESTIONS) : []);
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
@@ -442,3 +442,12 @@ export function InputBar({ state, palette, slashItems: precomputedSlash, filePop
     )
   );
 }
+
+export const InputBar = React.memo(
+  InputBarBase,
+  (prev, next) =>
+    prev.renderKey !== undefined &&
+    prev.renderKey === next.renderKey &&
+    prev.palette === next.palette
+);
+

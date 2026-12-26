@@ -2518,5 +2518,61 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   assert.match(frame, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
 });
 
+test("Timeline smooth scroll uses ease-out stepping and keeps stable displayHeight on first scroll", async () => {
+  const { computeSmoothScrollStep, SMOOTH_SCROLL_FRAME_MS } = await import("../src/tui/ink/App.js");
+  assert.ok(SMOOTH_SCROLL_FRAME_MS >= 16 && SMOOTH_SCROLL_FRAME_MS <= 40, "Smooth scroll frame interval should feel fluid");
+  assert.equal(computeSmoothScrollStep(5, 5), 0);
+  // 3-line wheel notch glides 1 line per frame
+  assert.equal(computeSmoothScrollStep(0, 3), 1);
+  assert.equal(computeSmoothScrollStep(1, 3), 1);
+  assert.equal(computeSmoothScrollStep(2, 3), 1);
+  // 8-line PgUp eases out cleanly (3 -> 2 -> 1 -> 1 -> 1)
+  const steps = [];
+  let pos = 0;
+  while (pos !== 8) {
+    const s = computeSmoothScrollStep(pos, 8);
+    steps.push(s);
+    pos += s;
+  }
+  assert.deepEqual(steps, [3, 2, 1, 1, 1]);
+  assert.equal(computeSmoothScrollStep(8, 5), -1);
+
+  // Overflowing timeline preserves constant displayHeight between scrollOffset=0 and scrollOffset=1 (no 1-row jump)
+  const longTimeline = Array.from({ length: 18 }, (_, i) => ({
+    kind: i % 2 === 0 ? "user" : "assistant",
+    text: `Pesan panjang nomor ${i + 1} untuk menguji stabilitas tinggi viewport saat mulai scroll.`,
+  }));
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline: longTimeline,
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    statusText: "",
+    spinnerFrame: 0,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    fileIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+  const atBottom = renderTuiFrame(base, 90, 20);
+  const scrolledOne = renderTuiFrame({ ...base, scrollOffset: 1 }, 90, 20);
+  assert.ok(atBottom.maxScroll > 0, "Long timeline should overflow viewport");
+  assert.equal(atBottom.visibleClickTargets.length, scrolledOne.visibleClickTargets.length, "displayHeight must not jump by 1 row when starting to scroll");
+  assert.equal(atBottom.maxScroll, scrolledOne.maxScroll);
+});
+
 
 

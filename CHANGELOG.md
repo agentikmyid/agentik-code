@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.33] - 2026-12-26
+
+### Performance & Polish
+- Added smooth ease-out Timeline scrolling (`scrollTimelineBy`, `computeSmoothScrollStep`, `SMOOTH_SCROLL_FRAME_MS = 24`) on real TTYs for mouse wheel and `PgUp`/`PgDn`/`Shift+↑↓` with zero idle wakeups.
+- Memoized `InputBar` with `React.memo` and `inputBarRenderKey` so scrolling the Timeline skips unnecessary InputBar React/Yoga re-renders.
+- Stabilized Timeline `displayHeight` and `maxScroll` when overflowing (`reserveBannerRow`) to eliminate the 1-row jump on initial scroll-up, and enabled `timelineBuildCache` while `busy` for O(1) scrolling during streaming.
+
 ## [2.2.32] - 2026-12-26
 
 ### Polish & Fixed
