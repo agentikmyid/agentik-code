@@ -1,7 +1,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Box, useApp, useInput, usePaste, useWindowSize } from "ink";
+import { Box, useApp, useInput, usePaste, useStdout, useWindowSize } from "ink";
 import { buildSystemPrompt, hasProjectInstructions, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
 import { fetchAvailableModels } from "../../client.js";
 import {
@@ -59,7 +59,7 @@ import {
 } from "../constants.js";
 import { ConfirmBar } from "./ConfirmBar.js";
 import { Header } from "./Header.js";
-import { InputBar } from "./InputBar.js";
+import { formatBusyFooterAnsiLine, InputBar } from "./InputBar.js";
 import { buildHelpRows, buildTrajectoryView, HELP_TABS, ModalOverlay, toggleTrajectoryStep } from "./Modals.js";
 import { Sidebar } from "./Sidebar.js";
 import {
@@ -84,7 +84,9 @@ import {
 const h = React.createElement;
 
 export const STREAM_BUMP_INTERVAL_MS = 150;
+export const REASONING_BUMP_INTERVAL_MS = 650;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
+export const DIRECT_ANSI_SPINNER_INTERVAL_MS = 85;
 export const REVEAL_SPINNER_INTERVAL_MS = 150;
 
 function hasActiveDiffReveal(timeline) {
@@ -439,10 +441,13 @@ export function AgentikTuiApp({
   onExitCode,
 }) {
   const { exit } = useApp();
+  const { stdout } = useStdout();
   const winSize = useWindowSize();
   const cols = winSize?.columns || process.stdout.columns || 100;
   const rawRows = winSize?.rows || process.stdout.rows || 30;
   const rows = resolveRenderRows(rawRows);
+  const sizeRef = useRef({ cols, rows });
+  sizeRef.current = { cols, rows };
 
   const workspaceRootRef = useRef(initialWorkspaceRoot);
   const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
@@ -569,21 +574,25 @@ export function AgentikTuiApp({
     }
   }, []);
 
-  const bumpStream = useCallback(() => {
-    if (cleanedUpRef.current) return;
-    const elapsed = Date.now() - lastBumpAtRef.current;
-    if (elapsed >= STREAM_BUMP_INTERVAL_MS) {
-      bump();
-      return;
-    }
-    if (!streamBumpTimerRef.current) {
-      streamBumpTimerRef.current = setTimeout(() => {
-        streamBumpTimerRef.current = null;
+  const bumpStream = useCallback(
+    (intervalMs = STREAM_BUMP_INTERVAL_MS) => {
+      if (cleanedUpRef.current) return;
+      const minGap = Math.max(STREAM_BUMP_INTERVAL_MS, Number(intervalMs) || STREAM_BUMP_INTERVAL_MS);
+      const elapsed = Date.now() - lastBumpAtRef.current;
+      if (elapsed >= minGap) {
         bump();
-      }, Math.max(16, STREAM_BUMP_INTERVAL_MS - elapsed));
-      streamBumpTimerRef.current.unref?.();
-    }
-  }, [bump]);
+        return;
+      }
+      if (!streamBumpTimerRef.current) {
+        streamBumpTimerRef.current = setTimeout(() => {
+          streamBumpTimerRef.current = null;
+          bump();
+        }, Math.max(16, minGap - elapsed));
+        streamBumpTimerRef.current.unref?.();
+      }
+    },
+    [bump]
+  );
 
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
@@ -655,7 +664,10 @@ export function AgentikTuiApp({
     [exit, onExitCode]
   );
 
-  // On-demand low-CPU spinner ticker: 0 wakeups when idle, 1000ms (1 FPS) during busy wait, 200ms during brief 420ms diff reveal
+  // On-demand zero-Yoga spinner ticker:
+  // - 0 wakeups when idle
+  // - On real TTY during busy wait: writes 1-line Direct ANSI footer at 4 FPS without touching React/Yoga/Ink (~0% CPU)
+  // - During brief 420ms diff reveal or non-TTY tests: falls back to low-CPU React bump()
   useEffect(() => {
     const scheduleNext = () => {
       const st = stateRef.current;
@@ -669,7 +681,12 @@ export function AgentikTuiApp({
         return;
       }
       if (spinnerTimerRef.current) return;
-      const delay = revealing ? REVEAL_SPINNER_INTERVAL_MS : BUSY_SPINNER_INTERVAL_MS;
+      const useDirectAnsi = Boolean(!revealing && stdout?.isTTY && st.busy && !st.pendingConfirm);
+      const delay = revealing
+        ? REVEAL_SPINNER_INTERVAL_MS
+        : useDirectAnsi
+          ? DIRECT_ANSI_SPINNER_INTERVAL_MS
+          : BUSY_SPINNER_INTERVAL_MS;
       spinnerTimerRef.current = setTimeout(() => {
         spinnerTimerRef.current = null;
         const cur = stateRef.current;
@@ -677,6 +694,17 @@ export function AgentikTuiApp({
         const stillRevealing = hasActiveDiffReveal(cur.timeline);
         if (!cur.busy && !stillRevealing) return;
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
+        if (!stillRevealing && stdout?.isTTY && cur.busy && !cur.pendingConfirm) {
+          try {
+            const pal = getInkPalette(cur.config?.theme);
+            const line = formatBusyFooterAnsiLine(cur, pal, sizeRef.current.cols, sizeRef.current.rows);
+            stdout.write(line);
+          } catch {
+            // ignore transient stream errors
+          }
+          scheduleNext();
+          return;
+        }
         if (stillRevealing || Date.now() - lastBumpAtRef.current >= STREAM_BUMP_INTERVAL_MS) {
           bump();
         } else {
@@ -692,7 +720,7 @@ export function AgentikTuiApp({
       clearTimeout(spinnerTimerRef.current);
       spinnerTimerRef.current = null;
     };
-  }, [bump]);
+  }, [bump, stdout]);
 
   const getPickerModels = useCallback(() => {
     const list = stateRef.current?.availableModels;
@@ -1814,6 +1842,8 @@ export function AgentikTuiApp({
           io: { log: () => {}, error: () => {}, write: () => {} },
           onEvent: (ev) => {
             let isHighFreqDelta = false;
+            let highFreqIntervalMs = 0;
+            let skipRender = false;
             switch (ev.type) {
               case "step_start":
                 st.currentStep = ev.step || (st.currentStep || 0) + 1;
@@ -1844,15 +1874,23 @@ export function AgentikTuiApp({
                 st.statusText = `Respons terhenti dini (${ev.label}), lanjut otomatis ${ev.attempt}/${ev.maxRetries}...`;
                 pushSystem(`↻ Respons terhenti dini (${ev.label}), lanjut otomatis (${ev.attempt}/${ev.maxRetries})...`, "info");
                 break;
-              case "reasoning_delta":
+              case "reasoning_delta": {
                 isHighFreqDelta = true;
+                const thinkingStatus = `${config.model} sedang berpikir...`;
+                const statusChanged = st.statusText !== thinkingStatus;
                 if (currentAssistant) {
                   if (!st.timeline.includes(currentAssistant)) st.timeline.push(currentAssistant);
                   currentAssistant.reasoning += ev.chunk;
-                  st.statusText = `${config.model} sedang berpikir...`;
+                  st.statusText = thinkingStatus;
                   if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 }
+                if (config.showThinking === false && !statusChanged) {
+                  skipRender = true;
+                } else {
+                  highFreqIntervalMs = REASONING_BUMP_INTERVAL_MS;
+                }
                 break;
+              }
               case "text_delta":
                 isHighFreqDelta = true;
                 if (currentAssistant) {
@@ -2037,8 +2075,10 @@ export function AgentikTuiApp({
                 pushSystem(`⚠ Loop dihentikan otomatis (${ev.reason || "pembacaan berulang"}).`, "warn");
                 break;
             }
-            if (isHighFreqDelta) {
-              bumpStream();
+            if (skipRender) {
+              // Zero React/Yoga re-renders while thinking output is hidden
+            } else if (isHighFreqDelta) {
+              bumpStream(highFreqIntervalMs || STREAM_BUMP_INTERVAL_MS);
             } else {
               bump();
             }

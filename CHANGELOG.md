@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.28] - 2026-12-26
+
+### Performance & Polish
+- Added a zero-Yoga, zero-React 1-line Direct ANSI busy footer overlay (`formatBusyFooterAnsiLine`) running smoothly at ~12 FPS (`85ms`) on real TTYs with synchronized output (`\x1b[?2026h`…`\x1b[?2026l`), cosine-eased RGB shimmer (`renderShimmerText`), and gentle Amber ↔ Champagne Gold spinner breathing without triggering full-screen Ink rasterization.
+- Separated `reasoning_delta` stream throttling (`REASONING_BUMP_INTERVAL_MS = 650`) from main `text_delta` streaming (`150ms`) and skipped React re-renders completely while `/thinking` is OFF.
+
 ## [2.2.27] - 2026-12-26
 
 ### Added

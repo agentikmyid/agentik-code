@@ -14,6 +14,123 @@ export const BUSY_FOOTER_ANIM_INTERVAL_MS = 1000;
 
 const h = React.createElement;
 
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function ansiFg(hex) {
+  const rgb = hexToRgb(hex);
+  return rgb ? `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m` : "";
+}
+
+function ansiBg(hex) {
+  const rgb = hexToRgb(hex);
+  return rgb ? `\x1b[48;2;${rgb[0]};${rgb[1]};${rgb[2]}m` : "";
+}
+
+function lerpRgb(a, b, t) {
+  const clamped = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * clamped),
+    Math.round(a[1] + (b[1] - a[1]) * clamped),
+    Math.round(a[2] + (b[2] - a[2]) * clamped),
+  ];
+}
+
+function ansiRgbFg(rgb) {
+  return `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m`;
+}
+
+/**
+ * Render a gentle, eye-friendly cosine-eased light shimmer sweeping smoothly across text.
+ */
+export function renderShimmerText(text, frame, baseHex, highlightHex) {
+  const str = String(text || "");
+  if (!str) return "";
+  const base = hexToRgb(baseHex) || [56, 189, 248];
+  const hi = hexToRgb(highlightHex) || [253, 230, 138];
+  const span = str.length + 10;
+  const center = ((Math.max(0, Number(frame) || 0) * 0.7) % span) - 5;
+  const radius = 3.8;
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const dist = Math.abs(i - center);
+    const intensity = dist < radius ? 0.5 * (1 + Math.cos((Math.PI * dist) / radius)) : 0;
+    out += `${ansiRgbFg(lerpRgb(base, hi, intensity))}${str[i]}`;
+  }
+  return out;
+}
+
+/**
+ * Build a zero-Yoga, zero-React 1-line direct ANSI overlay for the busy footer row.
+ * Uses synchronized output + smooth 12fps Braille spinner + gentle RGB shimmer without triggering Ink rasterization.
+ */
+export function formatBusyFooterAnsiLine(state, palette, cols, row) {
+  const width = Math.max(20, Math.floor(Number(cols) || 80));
+  const targetRow = Math.max(1, Math.floor(Number(row) || 24));
+  const baseFrame = Math.max(0, Math.floor(Number(state?.spinnerFrame) || 0));
+  const anim = getThinkingAnimation(baseFrame);
+  const statusText = String(state?.statusText || "").trim();
+  const isCompacting = /meringkas|compact/i.test(statusText);
+  const elapsedSec =
+    state?.busy && state?.busyStartedAt
+      ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000))
+      : 0;
+  const elapsedLabel = formatElapsed(elapsedSec);
+  const queuedCount = Array.isArray(state?.queuedPrompts) ? state.queuedPrompts.length : 0;
+  const timeline = Array.isArray(state?.timeline) ? state.timeline : [];
+  const lastEntry = timeline[timeline.length - 1];
+  const activeModel =
+    (lastEntry?.kind === "assistant" && lastEntry.model) ||
+    state?.config?.model ||
+    "gemini-4-hydrogen";
+
+  const rightPlain = queuedCount > 0 ? `Antrian: ${queuedCount} · Ctrl+C batal` : "Ctrl+C batal";
+  const maxLeftLen = Math.max(12, width - 3 - rightPlain.length);
+  const compactPrefix = isCompacting ? `${anim.wave} ${statusText} · ` : "";
+  const leftPlainFull = `${anim.spinner} ${compactPrefix}${activeModel} · ⏱ ${elapsedLabel}`;
+  const truncated = leftPlainFull.length > maxLeftLen;
+  const bg = ansiBg(palette?.bg);
+  const bold = "\x1b[1m";
+  const normalWeight = "\x1b[22m";
+
+  // Gentle breathing color for spinner (warm amber <-> champagne gold)
+  const spinnerBreath = 0.5 * (1 - Math.cos((baseFrame * Math.PI) / 6));
+  const amberRgb = hexToRgb(palette?.amber) || [245, 197, 107];
+  const goldRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
+  const spinnerColor = ansiRgbFg(lerpRgb(amberRgb, goldRgb, spinnerBreath));
+
+  let leftStyled;
+  let leftLen;
+  if (truncated) {
+    const clipped = `${leftPlainFull.slice(0, Math.max(1, maxLeftLen - 1))}…`;
+    leftStyled = `${bold}${spinnerColor}${clipped}${normalWeight}`;
+    leftLen = clipped.length;
+  } else {
+    const shimmerModel = renderShimmerText(activeModel, baseFrame, palette?.cyan || "#38BDF8", palette?.goldBright || "#FDE68A");
+    const shimmerCompact = isCompacting
+      ? `${ansiFg(palette?.cyan)}${anim.wave} ${bold}${renderShimmerText(statusText, baseFrame, palette?.amber || "#F5C56B", palette?.goldBright || "#FDE68A")}${ansiFg(palette?.muted)} · ${normalWeight}`
+      : "";
+    leftStyled =
+      `${bold}${spinnerColor}${anim.spinner} ${normalWeight}` +
+      shimmerCompact +
+      `${bold}${shimmerModel}${normalWeight}` +
+      `${ansiFg(palette?.muted)} · ` +
+      `${bold}${ansiFg(palette?.goldBright)}⏱ ${elapsedLabel}${normalWeight}`;
+    leftLen = leftPlainFull.length;
+  }
+
+  const rightStyled =
+    (queuedCount > 0 ? `${bold}${ansiFg(palette?.cyan)}Antrian: ${queuedCount} · ${normalWeight}` : "") +
+    `${ansiFg(palette?.subtle || palette?.muted)}Ctrl+C batal`;
+
+  const gap = Math.max(1, width - 2 - leftLen - rightPlain.length);
+  return `\x1b[?2026h\x1b7\x1b[${targetRow};1H${bg}\x1b[2K ${leftStyled}${" ".repeat(gap)}${rightStyled} \x1b[0m\x1b8\x1b[?2026l`;
+}
+
 function renderInputWithCursor(input, cursor, palette, isFocused) {
   const text = String(input || "");
   const pos = Math.max(0, Math.min(cursor || 0, text.length));

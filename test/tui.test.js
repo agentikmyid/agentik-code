@@ -2403,14 +2403,47 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
 });
 
 test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation intervals", async () => {
-  const { BUSY_FOOTER_ANIM_INTERVAL_MS } = await import("../src/tui/ink/InputBar.js");
-  const { BUSY_SPINNER_INTERVAL_MS, REVEAL_SPINNER_INTERVAL_MS, STREAM_BUMP_INTERVAL_MS } = await import(
-    "../src/tui/ink/App.js"
-  );
+  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
+  const {
+    BUSY_SPINNER_INTERVAL_MS,
+    DIRECT_ANSI_SPINNER_INTERVAL_MS,
+    REASONING_BUMP_INTERVAL_MS,
+    REVEAL_SPINNER_INTERVAL_MS,
+    STREAM_BUMP_INTERVAL_MS,
+  } = await import("../src/tui/ink/App.js");
   assert.ok(BUSY_FOOTER_ANIM_INTERVAL_MS >= 1000, "Footer animation must stay unified at <= 1 FPS (no separate InputBar setInterval)");
   assert.ok(BUSY_SPINNER_INTERVAL_MS >= 1000, "Full-app busy ticker must stay <= 1 FPS");
   assert.ok(STREAM_BUMP_INTERVAL_MS >= 120, "Stream bump throttle must avoid excessive Ink full-screen rasterizations");
+  assert.ok(REASONING_BUMP_INTERVAL_MS >= 500, "Reasoning delta throttle must avoid high-FPS Yoga reflows while thinking");
+  assert.ok(DIRECT_ANSI_SPINNER_INTERVAL_MS >= 60 && DIRECT_ANSI_SPINNER_INTERVAL_MS <= 120, "Direct ANSI footer overlay should run smoothly at ~8-16 FPS");
   assert.ok(REVEAL_SPINNER_INTERVAL_MS >= 120, "Diff reveal interval must stay low-CPU");
+
+  // Shimmer text sweeps smoothly without altering plain text
+  const shimmerA = renderShimmerText("gemini-4-hydrogen", 2, "#38BDF8", "#FDE68A");
+  const shimmerB = renderShimmerText("gemini-4-hydrogen", 8, "#38BDF8", "#FDE68A");
+  assert.equal(stripAnsi(shimmerA), "gemini-4-hydrogen");
+  assert.notEqual(shimmerA, shimmerB, "Shimmer gradient should advance smoothly across frames");
+
+  // Direct ANSI 1-line footer overlay renders cleanly with synchronized output, cursor save/restore, and exact row targeting
+  const ansiFooter = formatBusyFooterAnsiLine(
+    {
+      busy: true,
+      busyStartedAt: Date.now() - 4000,
+      spinnerFrame: 3,
+      statusText: "gemini-4-hydrogen sedang berpikir...",
+      config: { model: "gemini-4-hydrogen" },
+      queuedPrompts: ["next task"],
+      timeline: [],
+    },
+    { bg: "#08090A", amber: "#F5C56B", goldBright: "#FDE68A", cyan: "#38BDF8", muted: "#74849C" },
+    100,
+    24
+  );
+  assert.ok(ansiFooter.startsWith("\x1b[?2026h\x1b7\x1b[24;1H"), "Direct ANSI overlay must use sync output, save cursor, and target bottom row");
+  assert.ok(ansiFooter.endsWith("\x1b8\x1b[?2026l"), "Direct ANSI overlay must restore cursor and end sync output");
+  const plainFooter = stripAnsi(ansiFooter).replace(/\x1b[78]/g, "");
+  assert.match(plainFooter, /gemini-4-hydrogen/);
+  assert.match(plainFooter, /Antrian: 1 · Ctrl\+C batal/);
 
   const now = Date.now();
   const base = {
