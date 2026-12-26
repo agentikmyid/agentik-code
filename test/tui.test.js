@@ -455,7 +455,7 @@ test("TUI fixes context gauge, clarifies sidebar token labels, and supports Traj
   const collapsedPlain = stripAnsi(
     renderTuiFrame({ ...baseState, collapsedBlocks: true }, 120, 34).frame
   );
-  assert.match(collapsedPlain, /▸ THINKING \(2 baris diringkas/);
+  assert.match(collapsedPlain, /╭─ ▸ Thinking · 2 baris diringkas/);
   assert.match(collapsedPlain, /✓ ▸ read_file\(src\/tui\/render\.js\) \(35 ms\) · klik untuk buka/);
   assert.equal(resolveSlashEnter("/traj", 0), "/trajectory");
   assert.equal(resolveSlashEnter("/coll", 0), "/collapse");
@@ -753,11 +753,11 @@ test("TUI renders animated thinking indicator while waiting and during active re
   const waitF2 = stripAnsi(
     renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }], spinnerFrame: 2 }, 96, 24).frame
   );
-  assert.match(waitF0, /⠋ THINKING · gemini-4-neon-thinking sedang berpikir\.\.\. \(\d+s\)/);
-  assert.match(waitF2, /⠹ THINKING · gemini-4-neon-thinking sedang berpikir\.\.\. \(\d+s\)/);
+  assert.match(waitF0, /╭─ ⠋ Thinking ─+ \d+s ─╮/);
+  assert.match(waitF2, /╭─ ⠹ Thinking ─+ \d+s ─╮/);
   assert.doesNotMatch(waitF0, /▰▱▱▱▱/);
 
-  // 2. Actively streaming reasoning_delta (animates header + blinking cursor)
+  // 2. Actively streaming reasoning_delta (animates card header spinner + timer)
   const reasoningEntry = { kind: "assistant", model: "gemini-4-neon-thinking", reasoning: "Menganalisis kode", text: "" };
   const streamF0 = stripAnsi(
     renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 0 }, 96, 24).frame
@@ -765,9 +765,9 @@ test("TUI renders animated thinking indicator while waiting and during active re
   const streamF3 = stripAnsi(
     renderTuiFrame({ ...base, timeline: [{ kind: "user", text: "cek bug" }, reasoningEntry], spinnerFrame: 3 }, 96, 24).frame
   );
-  assert.match(streamF0, /⠋ THINKING \(\d+s\)/);
-  assert.match(streamF0, /│ Menganalisis kode▌/);
-  assert.match(streamF3, /⠸ THINKING \(\d+s\)/);
+  assert.match(streamF0, /╭─ ⠋ Thinking ▾ ─+ \d+s ─╮/);
+  assert.match(streamF0, /│ Menganalisis kode/);
+  assert.match(streamF3, /╭─ ⠸ Thinking ▾ ─+ \d+s ─╮/);
   assert.doesNotMatch(streamF3, /Menganalisis kode▌/);
 
   // 3. Settled state once turn finishes (defaults to compact clickable dropdown preview)
@@ -778,7 +778,7 @@ test("TUI renders animated thinking indicator while waiting and during active re
       24
     ).frame
   );
-  assert.match(doneFrame, /▸ THINKING \(1 baris · klik untuk buka\)/);
+  assert.match(doneFrame, /╭─ ▸ Thinking · 1 baris · klik untuk buka ─+╮/);
   assert.match(doneFrame, /│ ⋯ Menganalisis kode/);
   assert.doesNotMatch(doneFrame, /▰▱▱▱▱/);
 });
@@ -839,7 +839,7 @@ test("TUI shows contextual thinking phases, collapsed live thought ticker, and c
       24
     ).frame
   );
-  assert.ok(collapsedLive.includes("│ ⋯ Cek token refresh▌"));
+  assert.ok(collapsedLive.includes("│ ⋯ Cek token refresh"));
 
   const enc = new TextEncoder();
   const chunks = [
@@ -1171,7 +1171,7 @@ test("TUI renders permanent compact diff with stats badge, progressive reveal, t
   assert.ok(revealingFrame.includes("✎ edit_file(src/auth.js) [+3 -2] (3 ms) · menerapkan patch..."), "revealing edit should show glyph, diff badge, and reveal status");
   assert.ok(revealingFrame.includes("@@ edit · -2 / +3 baris @@"), "should display hunk header");
   assert.ok(revealingFrame.includes("$ run_command(npm test)"), "shell tool should display $ glyph");
-  assert.match(revealingFrame, /\[Step 3 [●○]{3}\]/, "thinking phase should include step badge and progress rail");
+  assert.match(revealingFrame, /╭─ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking · Step 3 ─+ \d+s ─╮/, "thinking card should include spinner, Step 3 badge, and elapsed timer");
 
   // 2. Settled completed edit_file (> 420ms) shows full compact diff with numbered lines and divider
   const settledRaw = renderTuiFrame(
@@ -1242,7 +1242,7 @@ test("InputBar busy footer displays only active model name and formatted elapsed
 
   const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
   const footerLine = frame.split("\n").find((l) => l.includes("Ctrl+C batal")) || "";
-  assert.match(footerLine, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  gemini-4-neon-thinking · ⏱ 1m 05s/);
+  assert.match(footerLine, /[›·]{5}  gemini-4-neon-thinking · ⏱ 1m 05s/);
   assert.doesNotMatch(footerLine, /menulis jawaban/i);
   assert.match(footerLine, /Ctrl\+C batal/);
 });
@@ -1599,7 +1599,7 @@ test("TUI supports clickable dropdown expand/collapse for edit_file diffs and TH
   // 1. Default collapsed/compact state
   const initial = renderTuiFrame(state, 100, 34);
   const initialPlain = stripAnsi(initial.frame);
-  assert.match(initialPlain, /▸ THINKING \(3 baris · klik untuk buka\)/);
+  assert.match(initialPlain, /╭─ ▸ Thinking · 3 baris · klik untuk buka ─+╮/);
   assert.doesNotMatch(initialPlain, /Langkah 1: cek file/);
   assert.match(initialPlain, /edit_file\(src\/app\.js\).*▸/);
   assert.match(initialPlain, /klik untuk lihat semua/);
@@ -1615,7 +1615,7 @@ test("TUI supports clickable dropdown expand/collapse for edit_file diffs and TH
   assert.equal(toggleTimelineClickTarget(diffTarget, state), true);
   const expanded = renderTuiFrame(state, 100, 46);
   const expandedPlain = stripAnsi(expanded.frame);
-  assert.match(expandedPlain, /▾ THINKING \(3 baris · klik untuk tutup\)/);
+  assert.match(expandedPlain, /╭─ ▾ Thinking · 3 baris · klik untuk tutup ─+╮/);
   assert.match(expandedPlain, /Langkah 1: cek file/);
   assert.match(expandedPlain, /Langkah 3: verifikasi test/);
   assert.match(expandedPlain, /edit_file\(src\/app\.js\).*▾/);
@@ -1626,7 +1626,7 @@ test("TUI supports clickable dropdown expand/collapse for edit_file diffs and TH
   assert.equal(toggleTimelineClickTarget(thinkTarget, state), true);
   assert.equal(toggleTimelineClickTarget(diffTarget, state), true);
   const collapsedAgain = stripAnsi(renderTuiFrame(state, 100, 34).frame);
-  assert.match(collapsedAgain, /▸ THINKING \(3 baris · klik untuk buka\)/);
+  assert.match(collapsedAgain, /╭─ ▸ Thinking · 3 baris · klik untuk buka ─+╮/);
   assert.match(collapsedAgain, /edit_file\(src\/app\.js\).*▸/);
   assert.doesNotMatch(collapsedAgain, /newLine_8/);
 });
@@ -1944,7 +1944,7 @@ test("pruneOldTimelinePayloads caps old tool/thinking memory while preserving re
   streamState.spinnerFrame = 2;
   const f2 = buildTimelineLines(streamState, 80);
   assert.equal(f1.lines.length, f2.lines.length);
-  assert.ok(f2.lines.some((l) => stripAnsi(String(l.text || "")).includes("Langkah 1")));
+  assert.ok(f2.lines.some((l) => stripAnsi(String(l.text || (Array.isArray(l.segments) ? l.segments.map((s) => s.text || "").join("") : ""))).includes("Langkah 1")));
   assert.ok(f2.lines.some((l) => stripAnsi(String(l.text || "")).includes("const a = 1")));
 });
 
@@ -2423,7 +2423,7 @@ test("Trajectory Inspector supports per-step inline dropdowns, exact click coord
 });
 
 test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation intervals", async () => {
-  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, getFooterSparkleWave, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
+  const { BUSY_FOOTER_ANIM_INTERVAL_MS, formatBusyFooterAnsiLine, formatTimelineSpinnersAnsi, getFooterChevronFlow, renderShimmerText } = await import("../src/tui/ink/InputBar.js");
   const {
     BUSY_SPINNER_INTERVAL_MS,
     DIRECT_ANSI_SPINNER_INTERVAL_MS,
@@ -2476,11 +2476,12 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   assert.ok(ansiFooter.startsWith("\x1b[?2026h\x1b7\x1b[24;1H"), "Direct ANSI overlay must use sync output, save cursor, and target bottom row");
   assert.ok(ansiFooter.endsWith("\x1b8\x1b[?2026l"), "Direct ANSI overlay must restore cursor and end sync output");
   const plainFooter = stripAnsi(ansiFooter).replace(/\x1b[78]/g, "");
-  const sw0 = getFooterSparkleWave(0);
-  const sw3 = getFooterSparkleWave(3);
-  assert.equal(sw0.wavePlain.length, 5);
-  assert.notEqual(sw0.wavePlain, sw3.wavePlain, "Mini wave bars should animate across frames");
-  assert.match(plainFooter, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  gemini-4-hydrogen/);
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((f) => getFooterChevronFlow(f).plain),
+    ["››···", "·››··", "··››·", "···››", "›···›"],
+    "Chevron Flow / Warp should cycle cleanly across 5 cells"
+  );
+  assert.match(plainFooter, /···››  gemini-4-hydrogen/);
   assert.match(plainFooter, /Antrian: 1 · Ctrl\+C batal/);
 
   const now = Date.now();
@@ -2513,9 +2514,9 @@ test("TUI renders dedicated animated COMPACTING indicator with low-CPU animation
   };
 
   const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
-  assert.match(frame, /COMPACTING · Meringkas riwayat percakapan via LLM\.\.\. ▱▰▰▱▱ \(\d+s\)/);
-  assert.match(frame, /\[COMPACT [●○]{3}\]/);
-  assert.match(frame, /[✧✦✶] [▁▂▃▄▅▆▇]{5}  Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
+  assert.match(frame, /╭─ ⠹ Compacting · ▱▰▰▱▱ ─+ \d+s ─╮/);
+  assert.match(frame, /│ Menyusun ringkasan terstruktur via LLM\.\.\./);
+  assert.match(frame, /[›·]{5}  Meringkas riwayat percakapan via LLM\.\.\. · gemini-4-hydrogen · ⏱ [234]s/);
 });
 
 test("Timeline smooth scroll uses ease-out stepping and keeps stable displayHeight on first scroll", async () => {

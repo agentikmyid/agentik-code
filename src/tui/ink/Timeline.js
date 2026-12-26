@@ -18,6 +18,121 @@ const h = React.createElement;
 
 export const DIFF_REVEAL_DURATION_MS = 420;
 
+function measureDisplayWidth(str) {
+  let w = 0;
+  for (const ch of String(str || "")) {
+    w += charWidth(ch);
+  }
+  return w;
+}
+
+function truncateDisplayWidth(str, maxW) {
+  const limit = Math.max(1, Math.floor(Number(maxW) || 1));
+  const text = String(str || "");
+  if (measureDisplayWidth(text) <= limit) return text;
+  let out = "";
+  let w = 0;
+  for (const ch of text) {
+    const cw = charWidth(ch);
+    if (w + cw > limit - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+function pushThinkingCard(lines, {
+  width,
+  spinner = "",
+  spinnerTone = "cyan",
+  icon = "",
+  iconTone = "indigo",
+  title = "Thinking",
+  titleTone = "indigo",
+  meta = "",
+  rightText = "",
+  rightTone = "goldBright",
+  bodyLines = [],
+  bodyTone = "muted",
+  bodyDim = true,
+  clickTarget = null,
+  singleLine = false,
+}) {
+  const cardWidth = Math.max(24, Math.min(Math.max(24, width - 2), 82));
+  const innerWidth = Math.max(16, cardWidth - 4);
+  const clickProp = clickTarget ? { clickTarget } : {};
+
+  const prefixGlyph = spinner || icon;
+  const prefixW = prefixGlyph ? measureDisplayWidth(prefixGlyph) + 1 : 0;
+  const rightStr = String(rightText || "").trim();
+  const rightW = rightStr ? measureDisplayWidth(rightStr) : 0;
+  const overhead = rightW > 0 ? 9 + rightW : 6;
+  const maxLabelW = Math.max(8, cardWidth - overhead - prefixW);
+
+  let titleStr = String(title || "Thinking");
+  let metaStr = String(meta || "").trim();
+  const fullLabel = metaStr ? `${titleStr} · ${metaStr}` : titleStr;
+  if (measureDisplayWidth(fullLabel) > maxLabelW) {
+    const titleW = measureDisplayWidth(titleStr);
+    if (metaStr && titleW + 4 < maxLabelW) {
+      metaStr = truncateDisplayWidth(metaStr, maxLabelW - titleW - 3);
+    } else {
+      titleStr = truncateDisplayWidth(fullLabel, maxLabelW);
+      metaStr = "";
+    }
+  }
+  const labelW = measureDisplayWidth(metaStr ? `${titleStr} · ${metaStr}` : titleStr);
+  const fillLen = Math.max(1, cardWidth - (rightW > 0 ? 8 + rightW : 5) - prefixW - labelW);
+
+  const topSegments = [{ text: "  ╭─ ", tone: "muted", dimColor: true }];
+  if (spinner) {
+    topSegments.push({ text: `${spinner} `, tone: spinnerTone, bold: true });
+  } else if (icon) {
+    topSegments.push({ text: `${icon} `, tone: iconTone, bold: true });
+  }
+  topSegments.push({ text: titleStr, tone: titleTone, bold: true });
+  if (metaStr) {
+    topSegments.push({ text: ` · ${metaStr}`, tone: "muted", dimColor: true });
+  }
+  topSegments.push({ text: ` ${"─".repeat(fillLen)}`, tone: "muted", dimColor: true });
+  if (rightStr) {
+    topSegments.push({ text: ` ${rightStr}`, tone: rightTone, bold: true });
+    topSegments.push({ text: " ─╮", tone: "muted", dimColor: true });
+  } else {
+    topSegments.push({ text: "╮", tone: "muted", dimColor: true });
+  }
+
+  lines.push({
+    segments: topSegments,
+    ...clickProp,
+    ...(spinner ? { liveSpinner: { colOffset: 5, tone: spinnerTone } } : {}),
+  });
+
+  if (singleLine) return;
+
+  for (const rawLine of bodyLines) {
+    const wrapped = wrapPlainText(String(rawLine || ""), innerWidth);
+    const items = wrapped.length > 0 ? wrapped : [""];
+    for (const seg of items) {
+      const clipped = measureDisplayWidth(seg) > innerWidth ? truncateDisplayWidth(seg, innerWidth) : seg;
+      const pad = Math.max(0, innerWidth - measureDisplayWidth(clipped));
+      lines.push({
+        segments: [
+          { text: "  │ ", tone: "muted", dimColor: true },
+          { text: clipped, tone: bodyTone, dimColor: bodyDim },
+          { text: `${" ".repeat(pad)} │`, tone: "muted", dimColor: true },
+        ],
+        ...clickProp,
+      });
+    }
+  }
+
+  lines.push({
+    segments: [{ text: `  ╰${"─".repeat(Math.max(1, cardWidth - 2))}╯`, tone: "muted", dimColor: true }],
+    ...clickProp,
+  });
+}
+
 export function formatAssistantReplyMeta(telemetry) {
   if (!telemetry || typeof telemetry !== "object") return "";
   const parts = [];
@@ -620,7 +735,7 @@ export function buildTimelineLines(state, contentWidth) {
           tone: "muted",
           dimColor: true,
         });
-      } else if (verbose && isStreaming) {
+      } else if (verbose && isStreaming && !isThinkingActive) {
         const stepSec = entry.startedAt
           ? Math.max(0, Math.floor((now - entry.startedAt) / 1000))
           : elapsedSec;
@@ -631,12 +746,12 @@ export function buildTimelineLines(state, contentWidth) {
         const charCount = (entry.text?.length || 0) + (entry.reasoning?.length || 0);
         if (charCount > 0) parts.push(`${charCount} ch`);
         lines.push({
-          prefix: isThinkingActive ? "  · " : `  ${anim.spinner} `,
-          prefixTone: isThinkingActive ? "muted" : "cyan",
+          prefix: `  ${anim.spinner} `,
+          prefixTone: "cyan",
           text: `[${parts.join(" · ")}]`,
           tone: "muted",
           dimColor: true,
-          ...(!isThinkingActive ? { liveSpinner: { colOffset: 2, tone: "cyan" } } : {}),
+          liveSpinner: { colOffset: 2, tone: "cyan" },
         });
       }
 
@@ -644,120 +759,102 @@ export function buildTimelineLines(state, contentWidth) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
         const isThinkingExpanded = resolveThinkingExpanded(entry, { collapsed, isThinkingActive });
         const thinkClickTarget = { kind: "thinking", entry, isThinkingActive };
+        const activeStep = entry.step || currentStep;
+        const cardInnerWidth = Math.max(16, Math.min(Math.max(24, width - 2), 82) - 4);
         if (!isThinkingExpanded) {
           if (isThinkingActive) {
-            lines.push({
-              prefix: `  ${anim.spinner} `,
-              prefixTone: "cyan",
-              text: `THINKING (${rLines.length} baris · ${elapsedSec}s · klik untuk buka)`,
-              tone: "indigo",
-              bold: true,
+            const latestThought = extractLatestThoughtLine(entry.reasoning, Math.max(16, cardInnerWidth - 2));
+            pushThinkingCard(lines, {
+              width,
+              spinner: anim.spinner,
+              spinnerTone: "cyan",
+              title: "Thinking",
+              titleTone: "indigo",
+              meta: activeStep > 0 ? `Step ${activeStep} · ${rLines.length} baris · klik buka` : `${rLines.length} baris · klik untuk buka`,
+              rightText: formatElapsed(elapsedSec),
+              bodyLines: latestThought ? [`⋯ ${latestThought}`] : [],
               clickTarget: thinkClickTarget,
-              liveSpinner: { colOffset: 2, tone: "cyan" },
             });
-            const latestThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
-            if (latestThought) {
-              lines.push({
-                text: `  │ ⋯ ${latestThought}${anim.cursor}`,
-                tone: "muted",
-                dimColor: true,
-                clickTarget: thinkClickTarget,
-              });
-            }
           } else if (collapsed) {
-            lines.push({
-              text: `  ▸ THINKING (${rLines.length} baris diringkas · klik / /collapse untuk buka)`,
-              tone: "indigo",
-              dimColor: true,
+            pushThinkingCard(lines, {
+              width,
+              icon: "▸",
+              iconTone: "indigo",
+              title: "Thinking",
+              titleTone: "indigo",
+              meta: `${rLines.length} baris diringkas · klik / /collapse`,
               clickTarget: thinkClickTarget,
+              singleLine: true,
             });
           } else {
-            lines.push({
-              text: `  ▸ THINKING (${rLines.length} baris · klik untuk buka)`,
-              tone: "indigo",
+            const previewThought = extractLatestThoughtLine(entry.reasoning, Math.max(16, cardInnerWidth - 2));
+            pushThinkingCard(lines, {
+              width,
+              icon: "▸",
+              iconTone: "indigo",
+              title: "Thinking",
+              titleTone: "indigo",
+              meta: `${rLines.length} baris · klik untuk buka`,
+              bodyLines: previewThought ? [`⋯ ${previewThought}`] : [],
               clickTarget: thinkClickTarget,
+              singleLine: !previewThought,
             });
-            const previewThought = extractLatestThoughtLine(entry.reasoning, Math.max(20, width - 8));
-            if (previewThought) {
-              lines.push({
-                text: `  │ ⋯ ${previewThought}`,
-                tone: "muted",
-                dimColor: true,
-                clickTarget: thinkClickTarget,
-              });
-            }
           }
         } else {
-          if (isThinkingActive) {
-            lines.push({
-              prefix: `  ${anim.spinner} `,
-              prefixTone: "cyan",
-              text: `THINKING (${elapsedSec}s) ▾`,
-              tone: "indigo",
-              bold: true,
-              clickTarget: thinkClickTarget,
-              liveSpinner: { colOffset: 2, tone: "cyan" },
-            });
-          } else {
-            lines.push({
-              text: `  ▾ THINKING (${rLines.length} baris · klik untuk tutup)`,
-              tone: "indigo",
-              bold: true,
-              clickTarget: thinkClickTarget,
-            });
-          }
           let wrappedReasoning;
           const rCached = assistantReasoningWrapCache.get(entry);
           const rLen = entry.reasoning.length;
-          if (rCached && rCached.width === width && rCached.rLen === rLen) {
+          if (rCached && rCached.width === cardInnerWidth && rCached.rLen === rLen) {
             wrappedReasoning = rCached.wrappedReasoning;
           } else {
             wrappedReasoning = [];
             for (const rl of rLines) {
-              for (const w of wrapPlainText(rl, width - 5)) {
+              for (const w of wrapPlainText(rl, cardInnerWidth)) {
                 wrappedReasoning.push(w);
               }
             }
-            assistantReasoningWrapCache.set(entry, { width, rLen, wrappedReasoning });
+            assistantReasoningWrapCache.set(entry, { width: cardInnerWidth, rLen, wrappedReasoning });
           }
-          for (let rIdx = 0; rIdx < wrappedReasoning.length; rIdx++) {
-            const suffix = isThinkingActive && rIdx === wrappedReasoning.length - 1 ? anim.cursor : "";
-            lines.push({
-              text: `  │ ${wrappedReasoning[rIdx]}${suffix}`,
-              tone: "muted",
-              dimColor: true,
-              clickTarget: thinkClickTarget,
-            });
-          }
+          pushThinkingCard(lines, {
+            width,
+            spinner: isThinkingActive ? anim.spinner : "",
+            spinnerTone: "cyan",
+            icon: isThinkingActive ? "" : "▾",
+            iconTone: "indigo",
+            title: isThinkingActive ? "Thinking ▾" : "Thinking",
+            titleTone: "indigo",
+            meta: isThinkingActive
+              ? activeStep > 0
+                ? `Step ${activeStep}`
+                : ""
+              : `${rLines.length} baris · klik untuk tutup`,
+            rightText: isThinkingActive ? formatElapsed(elapsedSec) : "",
+            bodyLines: wrappedReasoning,
+            clickTarget: thinkClickTarget,
+          });
         }
       } else if (isThinkingActive) {
         const isCompacting = /meringkas|compact/i.test(statusText);
-        lines.push({
-          prefix: `  ${anim.spinner} `,
-          prefixTone: isCompacting ? "goldBright" : "cyan",
-          text: isCompacting
-            ? `COMPACTING · ${statusText} ${anim.wave} (${elapsedSec}s)`
-            : `THINKING · ${statusText} (${elapsedSec}s)`,
-          tone: isCompacting ? "gold" : "indigo",
-          bold: true,
-          liveSpinner: { colOffset: 2, tone: isCompacting ? "goldBright" : "cyan" },
-        });
         const activeStep = entry.step || currentStep;
         const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep: activeStep });
+        const bodyLines = [];
         if (phaseInfo.phase) {
-          const phaseText = phaseInfo.stepBadge
-            ? `[${phaseInfo.stepBadge} ${phaseInfo.rail}] ${phaseInfo.phase}`
-            : phaseInfo.phase;
-          const phaseLines = wrapPlainText(phaseText, Math.max(20, width - 6));
-          for (let pi = 0; pi < phaseLines.length; pi++) {
-            const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
-            lines.push({
-              text: `  │ ${phaseLines[pi]}${suffix}`,
-              tone: "muted",
-              dimColor: true,
-            });
-          }
+          bodyLines.push(phaseInfo.phase);
+        } else if (statusText) {
+          bodyLines.push(statusText);
         }
+        pushThinkingCard(lines, {
+          width,
+          spinner: anim.spinner,
+          spinnerTone: isCompacting ? "goldBright" : "cyan",
+          title: isCompacting ? "Compacting" : "Thinking",
+          titleTone: isCompacting ? "gold" : "indigo",
+          meta: isCompacting
+            ? anim.wave
+            : phaseInfo.stepBadge || (activeStep > 0 ? `Step ${activeStep}` : ""),
+          rightText: formatElapsed(elapsedSec),
+          bodyLines,
+        });
       }
 
       if (entry.text) {
@@ -1142,41 +1239,25 @@ export function buildTimelineLines(state, contentWidth) {
     }
   } else if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
     const isCompacting = /meringkas|compact/i.test(statusText);
-    const indicatorText = isCompacting
-      ? `COMPACTING · ${statusText} ${anim.wave} (${elapsedSec}s)`
-      : `THINKING · ${statusText} (${elapsedSec}s)`;
-    const indicatorTone = isCompacting ? "gold" : "indigo";
-    const indicatorPrefixTone = isCompacting ? "goldBright" : "cyan";
-    const wrapped = wrapPlainText(indicatorText, Math.max(20, width - 4));
-    for (let wi = 0; wi < wrapped.length; wi++) {
-      if (wi === 0) {
-        lines.push({
-          prefix: `  ${anim.spinner} `,
-          prefixTone: indicatorPrefixTone,
-          text: wrapped[wi],
-          tone: indicatorTone,
-          bold: true,
-          liveSpinner: { colOffset: 2, tone: indicatorPrefixTone },
-        });
-      } else {
-        lines.push({ text: `    ${wrapped[wi]}`, tone: indicatorTone, bold: true });
-      }
-    }
     const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep });
+    const bodyLines = [];
     if (phaseInfo.phase) {
-      const phaseText = phaseInfo.stepBadge
-        ? `[${phaseInfo.stepBadge} ${phaseInfo.rail}] ${phaseInfo.phase}`
-        : phaseInfo.phase;
-      const phaseLines = wrapPlainText(phaseText, Math.max(20, width - 6));
-      for (let pi = 0; pi < phaseLines.length; pi++) {
-        const suffix = pi === phaseLines.length - 1 ? anim.cursor : "";
-        lines.push({
-          text: `  │ ${phaseLines[pi]}${suffix}`,
-          tone: "muted",
-          dimColor: true,
-        });
-      }
+      bodyLines.push(phaseInfo.phase);
+    } else if (statusText) {
+      bodyLines.push(statusText);
     }
+    pushThinkingCard(lines, {
+      width,
+      spinner: anim.spinner,
+      spinnerTone: isCompacting ? "goldBright" : "cyan",
+      title: isCompacting ? "Compacting" : "Thinking",
+      titleTone: isCompacting ? "gold" : "indigo",
+      meta: isCompacting
+        ? anim.wave
+        : phaseInfo.stepBadge || (currentStep > 0 ? `Step ${currentStep}` : ""),
+      rightText: formatElapsed(elapsedSec),
+      bodyLines,
+    });
     lines.push({ text: "", tone: "text" });
   }
 

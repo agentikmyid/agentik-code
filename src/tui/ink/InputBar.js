@@ -64,49 +64,75 @@ export function renderShimmerText(text, frame, baseHex, highlightHex) {
   return out;
 }
 
-export const FOOTER_SPARKLE_FRAMES = ["✧", "✦", "✶", "✦"];
-export const FOOTER_WAVE_BARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"];
+export const FOOTER_CHEVRON_WIDTH = 5;
 
 /**
- * Compute Hybrid Sparkle + 5-bar sine mini-wave for the busy footer.
+ * Compute Chevron Flow / Warp 5-cell animation for the busy footer.
+ * Frames cycle: ››··· -> ·››·· -> ··››· -> ···›› -> ›···›
  */
-export function getFooterSparkleWave(frame = 0) {
+export function getFooterChevronFlow(frame = 0) {
   const idx = Math.max(0, Math.floor(Number(frame) || 0));
-  const sparkle = FOOTER_SPARKLE_FRAMES[Math.floor(idx / 2) % FOOTER_SPARKLE_FRAMES.length];
-  const levels = [];
-  let wavePlain = "";
-  for (let i = 0; i < 5; i++) {
-    const level = 0.5 * (1 + Math.sin(idx * 0.45 - i * 0.85));
-    levels.push(level);
-    wavePlain += FOOTER_WAVE_BARS[Math.round(level * (FOOTER_WAVE_BARS.length - 1))];
+  const width = FOOTER_CHEVRON_WIDTH;
+  const tail = idx % width;
+  const head = (idx + 1) % width;
+  const glow = (tail + width - 1) % width;
+  const cells = [];
+  let plain = "";
+  for (let i = 0; i < width; i++) {
+    if (i === head) {
+      cells.push({ char: "›", role: "head" });
+      plain += "›";
+    } else if (i === tail) {
+      cells.push({ char: "›", role: "tail" });
+      plain += "›";
+    } else if (i === glow) {
+      cells.push({ char: "·", role: "glow" });
+      plain += "·";
+    } else {
+      cells.push({ char: "·", role: "rest" });
+      plain += "·";
+    }
   }
-  return { sparkle, wavePlain, levels };
+  return { plain, cells, head, tail };
 }
 
-function renderFooterWaveAnsi(levels, wavePlain, palette, isCompacting = false) {
-  const lowRgb = isCompacting
+function renderFooterChevronAnsi(cells, palette, isCompacting = false) {
+  const headRgb = isCompacting
+    ? hexToRgb(palette?.cyan) || [56, 189, 248]
+    : hexToRgb(palette?.goldBright) || [253, 230, 138];
+  const tailRgb = isCompacting
+    ? hexToRgb(palette?.goldBright) || [253, 230, 138]
+    : hexToRgb(palette?.cyan) || [56, 189, 248];
+  const glowRgb = isCompacting
     ? hexToRgb(palette?.amber) || [245, 197, 107]
     : hexToRgb(palette?.indigo) || [99, 102, 241];
-  const midRgb = hexToRgb(palette?.cyan) || [56, 189, 248];
-  const highRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
+  const restRgb = hexToRgb(palette?.subtle || palette?.muted) || [116, 132, 156];
+  const bold = "\x1b[1m";
+  const normalWeight = "\x1b[22m";
   let out = "";
-  for (let i = 0; i < wavePlain.length; i++) {
-    const lv = levels[i] ?? 0.5;
-    const rgb = lv < 0.5 ? lerpRgb(lowRgb, midRgb, lv * 2) : lerpRgb(midRgb, highRgb, (lv - 0.5) * 2);
-    out += `${ansiRgbFg(rgb)}${wavePlain[i]}`;
+  for (const cell of cells) {
+    if (cell.role === "head") {
+      out += `${bold}${ansiRgbFg(headRgb)}${cell.char}${normalWeight}`;
+    } else if (cell.role === "tail") {
+      out += `${bold}${ansiRgbFg(tailRgb)}${cell.char}${normalWeight}`;
+    } else if (cell.role === "glow") {
+      out += `${ansiRgbFg(glowRgb)}${cell.char}`;
+    } else {
+      out += `${ansiRgbFg(restRgb)}${cell.char}`;
+    }
   }
   return out;
 }
 
 /**
  * Build a zero-Yoga, zero-React 1-line direct ANSI overlay for the busy footer row.
- * Uses synchronized output + Hybrid Sparkle & 5-bar gradient wave + gentle RGB shimmer at ~12 FPS (~0% CPU).
+ * Uses synchronized output + 5-cell Chevron Flow / Warp + gentle RGB shimmer at ~12 FPS (~0% CPU).
  */
 export function formatBusyFooterAnsiLine(state, palette, cols, row) {
   const width = Math.max(20, Math.floor(Number(cols) || 80));
   const targetRow = Math.max(1, Math.floor(Number(row) || 24));
   const baseFrame = Math.max(0, Math.floor(Number(state?.spinnerFrame) || 0));
-  const { sparkle, wavePlain, levels } = getFooterSparkleWave(baseFrame);
+  const { plain: chevronPlain, cells: chevronCells } = getFooterChevronFlow(baseFrame);
   const statusText = String(state?.statusText || "").trim();
   const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec =
@@ -125,35 +151,26 @@ export function formatBusyFooterAnsiLine(state, palette, cols, row) {
   const rightPlain = queuedCount > 0 ? `Antrian: ${queuedCount} · Ctrl+C batal` : "Ctrl+C batal";
   const maxLeftLen = Math.max(12, width - 3 - rightPlain.length);
   const compactPrefix = isCompacting ? `${statusText} · ` : "";
-  const leftPlainFull = `${sparkle} ${wavePlain}  ${compactPrefix}${activeModel} · ⏱ ${elapsedLabel}`;
+  const leftPlainFull = `${chevronPlain}  ${compactPrefix}${activeModel} · ⏱ ${elapsedLabel}`;
   const truncated = leftPlainFull.length > maxLeftLen;
   const bg = ansiBg(palette?.bg);
   const bold = "\x1b[1m";
   const normalWeight = "\x1b[22m";
 
-  // Gentle breathing color for sparkle (cyan <-> champagne gold, or amber <-> gold when compacting)
-  const sparkleBreath = 0.5 * (1 - Math.cos((baseFrame * Math.PI) / 6));
-  const sparkleBaseRgb = isCompacting
-    ? hexToRgb(palette?.amber) || [245, 197, 107]
-    : hexToRgb(palette?.cyan) || [56, 189, 248];
-  const goldRgb = hexToRgb(palette?.goldBright) || [253, 230, 138];
-  const sparkleColor = ansiRgbFg(lerpRgb(sparkleBaseRgb, goldRgb, sparkleBreath));
-
   let leftStyled;
   let leftLen;
   if (truncated) {
     const clipped = `${leftPlainFull.slice(0, Math.max(1, maxLeftLen - 1))}…`;
-    leftStyled = `${bold}${sparkleColor}${clipped}${normalWeight}`;
+    leftStyled = `${bold}${ansiFg(isCompacting ? palette?.goldBright : palette?.cyan)}${clipped}${normalWeight}`;
     leftLen = clipped.length;
   } else {
-    const waveStyled = renderFooterWaveAnsi(levels, wavePlain, palette, isCompacting);
+    const chevronStyled = renderFooterChevronAnsi(chevronCells, palette, isCompacting);
     const shimmerModel = renderShimmerText(activeModel, baseFrame, palette?.cyan || "#38BDF8", palette?.goldBright || "#FDE68A");
     const shimmerCompact = isCompacting
       ? `${bold}${renderShimmerText(statusText, baseFrame, palette?.amber || "#F5C56B", palette?.goldBright || "#FDE68A")}${ansiFg(palette?.muted)} · ${normalWeight}`
       : "";
     leftStyled =
-      `${bold}${sparkleColor}${sparkle} ${normalWeight}` +
-      `${waveStyled}  ` +
+      `${chevronStyled}  ` +
       shimmerCompact +
       `${bold}${shimmerModel}${normalWeight}` +
       `${ansiFg(palette?.muted)} · ` +
@@ -245,7 +262,7 @@ function InputBarBase({ state, palette, slashItems: precomputedSlash, filePopup:
   const filePopup = precomputedFile ?? (isFocused && slashItems.length === 0 ? getFileSuggestions(state) : { items: [] });
 
   const baseFrame = Math.max(0, Math.floor(Number(state.spinnerFrame) || 0));
-  const { sparkle, wavePlain } = getFooterSparkleWave(baseFrame);
+  const { cells: chevronCells } = getFooterChevronFlow(baseFrame);
   const statusText = String(state.statusText || "").trim();
   const isCompacting = /meringkas|compact/i.test(statusText);
   const elapsedSec = state.busy && state.busyStartedAt
@@ -400,8 +417,28 @@ function InputBarBase({ state, palette, slashItems: precomputedSlash, filePopup:
               h(
                 Text,
                 { wrap: "truncate-end" },
-                h(Text, { color: isCompacting ? palette.goldBright : palette.cyan, bold: true }, `${sparkle} `),
-                h(Text, { color: isCompacting ? palette.amber : palette.cyan }, `${wavePlain}  `),
+                ...chevronCells.map((cell, idx) => {
+                  const color =
+                    cell.role === "head"
+                      ? isCompacting
+                        ? palette.cyan
+                        : palette.goldBright
+                      : cell.role === "tail"
+                        ? isCompacting
+                          ? palette.goldBright
+                          : palette.cyan
+                        : cell.role === "glow"
+                          ? isCompacting
+                            ? palette.amber
+                            : palette.indigo
+                          : palette.subtle || palette.muted;
+                  return h(
+                    Text,
+                    { key: `chev-${idx}`, color, bold: cell.role === "head" || cell.role === "tail" },
+                    cell.char
+                  );
+                }),
+                h(Text, null, "  "),
                 isCompacting
                   ? h(Text, { color: palette.goldBright, bold: true }, `${statusText} · `)
                   : null,

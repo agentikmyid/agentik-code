@@ -1,6 +1,6 @@
 {
   "name": "agentikcode",
-  "version": "2.2.33",
+  "version": "2.2.34",
   "description": "Autonomous AI Coding Agent CLI for Indonesia — powered by Agentik.my.id (Gemini 4, DeepSeek V4.1, GLM 5.3) via QRIS without a credit card.",
   "type": "module",
   "bin": {
