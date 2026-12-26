@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.37] - 2026-12-27
+
+### Performance & Polish
+- Eliminated post-response delay in `parseSseStream` (`src/client.js`) by resolving immediately upon receiving `data: [DONE]` (including trailing single-newline `[DONE]` chunks) and cancelling the stream reader non-blockingly instead of waiting for slow proxy/server socket close.
+- Switched `Timeline` Thinking/Compacting card timers (`src/tui/ink/Timeline.js`, `src/tui/ink/App.js`) to track per-step elapsed seconds (`stepStartedAt` / `entry.startedAt`) while keeping total turn elapsed time (`busyStartedAt`) in the `InputBar` footer.
+
 ## [2.2.36] - 2026-12-27
 
 ### Security

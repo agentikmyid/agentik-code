@@ -569,7 +569,10 @@ function getEntryCacheKey(entry, ctx) {
     const rLen = entry.reasoning ? entry.reasoning.length : 0;
     const hasTel = entry.telemetry ? 1 : 0;
     const thinkExp = typeof entry.thinkingExpanded === "boolean" ? (entry.thinkingExpanded ? 1 : 0) : 2;
-    const animKey = isStreaming ? `${ctx.spinnerFrame}|${ctx.elapsedSec}|${ctx.statusText}|${ctx.currentStep}` : "";
+    const entryStepSec = entry.startedAt
+      ? Math.max(0, Math.floor((ctx.now - entry.startedAt) / 1000))
+      : ctx.stepElapsedSec;
+    const animKey = isStreaming ? `${ctx.spinnerFrame}|${entryStepSec}|${ctx.statusText}|${ctx.currentStep}` : "";
     return `a|${ctx.width}|${ctx.verbose ? 1 : 0}|${ctx.showThinking ? 1 : 0}|${ctx.collapsed ? 1 : 0}|${thinkExp}|${isStreaming ? 1 : 0}|${isThinkingActive ? 1 : 0}|${tLen}|${rLen}|${hasTel}|${animKey}`;
   }
   if (entry.kind === "tool") {
@@ -627,6 +630,10 @@ export function buildTimelineLines(state, contentWidth) {
   const elapsedSec = busy && state.busyStartedAt
     ? Math.max(0, Math.floor((now - state.busyStartedAt) / 1000))
     : 0;
+  const stepBaseTs = state.stepStartedAt || state.busyStartedAt || 0;
+  const stepElapsedSec = busy && stepBaseTs
+    ? Math.max(0, Math.floor((now - stepBaseTs) / 1000))
+    : elapsedSec;
   const statusText = state.statusText || "Sedang berpikir...";
   const currentStep = Math.max(0, Math.floor(Number(state.currentStep) || 0));
   const streamingToolsSig = hasStreamingTools
@@ -644,7 +651,7 @@ export function buildTimelineLines(state, contentWidth) {
     !hasRevealActive &&
     (!state.animatingUntil || now >= state.animatingUntil);
   const wholeCacheKey = canUseWholeCache
-    ? `${width}|${timeline.length}|${state.timelineVersion || 0}|${showThinking ? 1 : 0}|${verbose ? 1 : 0}|${collapsed ? 1 : 0}|${iconMode}|${busy ? 1 : 0}|${busy ? `${spinnerFrame}|${elapsedSec}|${statusText}|${currentStep}|${streamingToolsSig}` : ""}|${tailEntry?.status || ""}|${tailEntry?.streaming ? 1 : 0}|${tailEntry?.expanded ? 1 : 0}|${tailEntry?.text?.length || 0}|${tailEntry?.reasoning?.length || 0}|${tailEntry?.liveOutput?.length || 0}|${tailEntry?.preview?.length || 0}`
+    ? `${width}|${timeline.length}|${state.timelineVersion || 0}|${showThinking ? 1 : 0}|${verbose ? 1 : 0}|${collapsed ? 1 : 0}|${iconMode}|${busy ? 1 : 0}|${busy ? `${spinnerFrame}|${elapsedSec}|${stepElapsedSec}|${statusText}|${currentStep}|${streamingToolsSig}` : ""}|${tailEntry?.status || ""}|${tailEntry?.streaming ? 1 : 0}|${tailEntry?.expanded ? 1 : 0}|${tailEntry?.text?.length || 0}|${tailEntry?.reasoning?.length || 0}|${tailEntry?.liveOutput?.length || 0}|${tailEntry?.preview?.length || 0}`
     : null;
   if (wholeCacheKey) {
     const wholeHit = timelineBuildCache.get(timeline);
@@ -669,6 +676,7 @@ export function buildTimelineLines(state, contentWidth) {
       spinner,
       spinnerFrame,
       elapsedSec,
+      stepElapsedSec,
       statusText,
       currentStep,
       busy,
@@ -738,7 +746,7 @@ export function buildTimelineLines(state, contentWidth) {
       } else if (verbose && isStreaming && !isThinkingActive) {
         const stepSec = entry.startedAt
           ? Math.max(0, Math.floor((now - entry.startedAt) / 1000))
-          : elapsedSec;
+          : stepElapsedSec;
         const parts = [];
         if (entry.step !== undefined) parts.push(`step ${entry.step}`);
         parts.push(modelLabel);
@@ -755,6 +763,9 @@ export function buildTimelineLines(state, contentWidth) {
         });
       }
 
+      const entryStepSec = entry.startedAt
+        ? Math.max(0, Math.floor((now - entry.startedAt) / 1000))
+        : stepElapsedSec;
       if (entry.reasoning && showThinking) {
         const rLines = String(entry.reasoning).split(/\r?\n/);
         const isThinkingExpanded = resolveThinkingExpanded(entry, { collapsed, isThinkingActive });
@@ -771,7 +782,7 @@ export function buildTimelineLines(state, contentWidth) {
               title: "Thinking",
               titleTone: "indigo",
               meta: activeStep > 0 ? `Step ${activeStep} · ${rLines.length} baris · klik buka` : `${rLines.length} baris · klik untuk buka`,
-              rightText: formatElapsed(elapsedSec),
+              rightText: formatElapsed(entryStepSec),
               bodyLines: latestThought ? [`⋯ ${latestThought}`] : [],
               clickTarget: thinkClickTarget,
             });
@@ -828,7 +839,7 @@ export function buildTimelineLines(state, contentWidth) {
                 ? `Step ${activeStep}`
                 : ""
               : `${rLines.length} baris · klik untuk tutup`,
-            rightText: isThinkingActive ? formatElapsed(elapsedSec) : "",
+            rightText: isThinkingActive ? formatElapsed(entryStepSec) : "",
             bodyLines: wrappedReasoning,
             clickTarget: thinkClickTarget,
           });
@@ -836,7 +847,7 @@ export function buildTimelineLines(state, contentWidth) {
       } else if (isThinkingActive) {
         const isCompacting = /meringkas|compact/i.test(statusText);
         const activeStep = entry.step || currentStep;
-        const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep: activeStep });
+        const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec: entryStepSec, spinnerFrame, statusText, currentStep: activeStep });
         const bodyLines = [];
         if (phaseInfo.phase) {
           bodyLines.push(phaseInfo.phase);
@@ -852,7 +863,7 @@ export function buildTimelineLines(state, contentWidth) {
           meta: isCompacting
             ? anim.wave
             : phaseInfo.stepBadge || (activeStep > 0 ? `Step ${activeStep}` : ""),
-          rightText: formatElapsed(elapsedSec),
+          rightText: formatElapsed(entryStepSec),
           bodyLines,
         });
       }
@@ -1239,7 +1250,7 @@ export function buildTimelineLines(state, contentWidth) {
     }
   } else if (busy && !state.pendingConfirm && !hasRunningTool && !lastIsActiveAssistant) {
     const isCompacting = /meringkas|compact/i.test(statusText);
-    const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec, spinnerFrame, statusText, currentStep });
+    const phaseInfo = getThinkingPhaseInfo(timeline, { elapsedSec: stepElapsedSec, spinnerFrame, statusText, currentStep });
     const bodyLines = [];
     if (phaseInfo.phase) {
       bodyLines.push(phaseInfo.phase);
@@ -1255,7 +1266,7 @@ export function buildTimelineLines(state, contentWidth) {
       meta: isCompacting
         ? anim.wave
         : phaseInfo.stepBadge || (currentStep > 0 ? `Step ${currentStep}` : ""),
-      rightText: formatElapsed(elapsedSec),
+      rightText: formatElapsed(stepElapsedSec),
       bodyLines,
     });
     lines.push({ text: "", tone: "text" });

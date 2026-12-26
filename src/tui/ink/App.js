@@ -578,6 +578,7 @@ export function AgentikTuiApp({
     helpFilter: "",
       busy: false,
       busyStartedAt: 0,
+      stepStartedAt: 0,
       animatingUntil: 0,
       streamingTools: [],
       queuedPrompts: [],
@@ -621,8 +622,9 @@ export function AgentikTuiApp({
       const nowTs = Date.now();
       lastBumpAtRef.current = nowTs;
       const stNow = stateRef.current;
+      const stepBaseTs = stNow?.stepStartedAt || stNow?.busyStartedAt || 0;
       lastTimelineElapsedSecRef.current =
-        stNow?.busy && stNow?.busyStartedAt ? Math.max(0, Math.floor((nowTs - stNow.busyStartedAt) / 1000)) : -1;
+        stNow?.busy && stepBaseTs ? Math.max(0, Math.floor((nowTs - stepBaseTs) / 1000)) : -1;
       setTick((t) => (t + 1) % 1_000_000);
       scheduleSpinnerTickRef.current?.();
     }
@@ -809,8 +811,9 @@ export function AgentikTuiApp({
         cur.spinnerFrame = (cur.spinnerFrame + 1) % 1000;
         if (!stillRevealing && stdout?.isTTY && cur.busy && !cur.pendingConfirm) {
           const nowTs = Date.now();
-          const curElapsedSec = cur.busyStartedAt
-            ? Math.max(0, Math.floor((nowTs - cur.busyStartedAt) / 1000))
+          const stepBaseTs = cur.stepStartedAt || cur.busyStartedAt || 0;
+          const curElapsedSec = stepBaseTs
+            ? Math.max(0, Math.floor((nowTs - stepBaseTs) / 1000))
             : -1;
           const secondFlipped = curElapsedSec >= 0 && curElapsedSec !== lastTimelineElapsedSecRef.current;
           if (secondFlipped || nowTs - lastBumpAtRef.current >= TIMELINE_PHASE_SYNC_MS) {
@@ -1502,6 +1505,7 @@ export function AgentikTuiApp({
           }
           st.busy = true;
           st.busyStartedAt = Date.now();
+          st.stepStartedAt = st.busyStartedAt;
           st.statusText = "Meringkas riwayat percakapan via LLM...";
           bump();
           void (async () => {
@@ -1942,6 +1946,7 @@ export function AgentikTuiApp({
       st.hasUnreadBelow = false;
       st.busy = true;
       st.busyStartedAt = Date.now();
+      st.stepStartedAt = st.busyStartedAt;
       st.currentStep = 0;
       st.statusText = `Menghubungi ${config.model}...`;
       bump();
@@ -1970,12 +1975,14 @@ export function AgentikTuiApp({
             let highFreqIntervalMs = 0;
             let skipRender = false;
             switch (ev.type) {
-              case "step_start":
+              case "step_start": {
+                const stepNow = Date.now();
                 st.currentStep = ev.step || (st.currentStep || 0) + 1;
+                st.stepStartedAt = stepNow;
                 currentAssistant = {
                   kind: "assistant",
                   step: st.currentStep,
-                  startedAt: Date.now(),
+                  startedAt: stepNow,
                   model: ev.model || config.model,
                   reasoning: "",
                   text: "",
@@ -1987,6 +1994,7 @@ export function AgentikTuiApp({
                 }
                 st.statusText = `Menunggu ${ev.model}...`;
                 break;
+              }
               case "retry":
                 st.statusText = `Koneksi/limit (${ev.reason}), coba ulang ${ev.attempt}/${ev.maxRetries}...`;
                 break;
@@ -2153,6 +2161,7 @@ export function AgentikTuiApp({
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 break;
               case "auto_compact_start": {
+                st.stepStartedAt = Date.now();
                 st.statusText =
                   ev.mode === "reactive"
                     ? "Batas konteks tercapai — meringkas konteks via LLM..."

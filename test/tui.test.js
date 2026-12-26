@@ -2626,5 +2626,110 @@ test("computeWheelScrollDelta accelerates smoothly on rapid streaks and caps at 
   assert.equal(computeWheelScrollDelta("left", 3), 0);
 });
 
+test("parseSseStream resolves immediately on [DONE] without waiting for slow socket close", async () => {
+  const encoder = new TextEncoder();
+  let cancelledStandard = false;
+  const hangingStandardStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          'data: {"choices":[{"delta":{"content":"Halo "},"finish_reason":null}]}\n\n' +
+            'data: {"choices":[{"delta":{"content":"bro!"},"finish_reason":"stop"}]}\n\n' +
+            'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":8,"total_tokens":128}}\n\n' +
+            'data: [DONE]\n\n'
+        )
+      );
+      // Intentionally do NOT call controller.close() to simulate a slow-closing proxy
+    },
+    cancel() {
+      cancelledStandard = true;
+    },
+  });
+
+  const t0 = performance.now();
+  const res1 = await Promise.race([
+    parseSseStream(hangingStandardStream),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for socket close")), 1500)),
+  ]);
+  assert.ok(performance.now() - t0 < 500, "Should resolve immediately once [DONE] arrives");
+  assert.equal(res1.message.content, "Halo bro!");
+  assert.equal(res1.finishReason, "stop");
+  assert.deepEqual(res1.usage, { prompt_tokens: 120, completion_tokens: 8, total_tokens: 128 });
+  assert.equal(cancelledStandard, true, "Reader should be cancelled cleanly after [DONE]");
+
+  // Also handle trailing [DONE] with single newline (no blank line) while socket stays open
+  let cancelledTrailing = false;
+  const hangingTrailingStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          'data: {"choices":[{"delta":{"content":"Cepat"},"finish_reason":"stop"}]}\n' +
+            'data: {"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":5,"total_tokens":55}}\n' +
+            'data: [DONE]\n'
+        )
+      );
+    },
+    cancel() {
+      cancelledTrailing = true;
+    },
+  });
+
+  const res2 = await Promise.race([
+    parseSseStream(hangingTrailingStream),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out on trailing [DONE]")), 1500)),
+  ]);
+  assert.equal(res2.message.content, "Cepat");
+  assert.deepEqual(res2.usage, { prompt_tokens: 50, completion_tokens: 5, total_tokens: 55 });
+  assert.equal(cancelledTrailing, true);
+});
+
+test("Timeline Thinking card displays per-step elapsed seconds while footer keeps total turn elapsed seconds", () => {
+  const now = Date.now();
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", autoApprove: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline: [
+      { kind: "user", text: "Cek kode" },
+      {
+        kind: "assistant",
+        step: 3,
+        startedAt: now - 4000,
+        reasoning: "Menganalisis langkah ketiga",
+        text: "",
+        streaming: true,
+      },
+    ],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: true,
+    busyStartedAt: now - 30000,
+    stepStartedAt: now - 4000,
+    currentStep: 3,
+    statusText: "gemini-4-hydrogen sedang berpikir...",
+    spinnerFrame: 2,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    fileIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const frame = stripAnsi(renderTuiFrame(base, 110, 24).frame);
+  // Timeline card shows ~4s for current step, not 30s
+  assert.match(frame, /╭─ .* Thinking(?: ▾)? · Step 3 ─+ [345]s ─╮/);
+  // Footer keeps total turn elapsed time (~30s)
+  assert.match(frame, /⏱ (29|30|31)s/);
+});
+
 
 

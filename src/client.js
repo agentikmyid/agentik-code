@@ -306,6 +306,7 @@ export async function parseSseStream(body, callbacks = null) {
   let reasoning = "";
   let finishReason = null;
   let usage = null;
+  let streamDone = false;
   const toolMap = new Map();
   let thinkState = "init";
   let thinkCloseTag = "";
@@ -387,7 +388,11 @@ export async function parseSseStream(body, callbacks = null) {
       .map((l) => l.slice(5).trim());
 
     for (const payload of dataLines) {
-      if (!payload || payload === "[DONE]") continue;
+      if (!payload) continue;
+      if (payload === "[DONE]") {
+        streamDone = true;
+        break;
+      }
       let parsed;
       try {
         parsed = JSON.parse(payload);
@@ -464,6 +469,16 @@ export async function parseSseStream(body, callbacks = null) {
 
       for (const rawEvent of events) {
         processRawEvent(rawEvent);
+        if (streamDone) break;
+      }
+      if (!streamDone && /(?:^|\r?\n)data:\s*\[DONE\]\s*(?:\r?\n|$)/.test(buffer)) {
+        processRawEvent(buffer);
+        buffer = "";
+      }
+      if (streamDone) {
+        // Resolve immediately on [DONE] without waiting for slow proxy/server socket close
+        void reader.cancel().catch(() => {});
+        break;
       }
     }
   } finally {
