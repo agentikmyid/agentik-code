@@ -138,7 +138,7 @@ test("runAgentTurn discards undo snapshot on failed edit, runs read-only tools i
   writeFileTool(ws, { path: "b.js", content: "export const b = 2;\n" });
   writeFileTool(ws, {
     path: ".agentik-hooks.json",
-    content: JSON.stringify({ post_edit: { "*.js": "node -e \"console.log('HOOK_RAN:{file}')\"" } }),
+    content: JSON.stringify({ post_edit: { "*.js": "node -e \"console.log('HOOK_RAN:' + process.argv[1])\" {file}" } }),
   });
 
   let turn = 0;

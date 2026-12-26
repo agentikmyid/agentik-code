@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.29] - 2026-12-26
+
+### Fixed
+- Fixed `post_edit` hook test in `test/enhancements.test.js` to pass `{file}` as a positional CLI argument (`process.argv[1]`) instead of interpolating inside single quotes, resolving POSIX shell quoting failure on Ubuntu CI/Release runners.
+
 ## [2.2.28] - 2026-12-26
 
 ### Performance & Polish
