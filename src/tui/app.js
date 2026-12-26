@@ -179,11 +179,48 @@ export function createMouseFilteringStdin(realStdin, onMouseWheel, onMousePointe
   return { stdin: proxy, cleanup };
 }
 
+export const SYNC_OUTPUT_START = "\x1b[?2026h";
+export const SYNC_OUTPUT_END = "\x1b[?2026l";
+
+/**
+ * Wrap a TTY stdout stream so every non-empty string write is bracketed with
+ * DEC 2026 Synchronized Output markers (\x1b[?2026h ... \x1b[?2026l).
+ * Supported terminals (Windows Terminal, Kitty, Ghostty, iTerm2, WezTerm) buffer
+ * the frame and paint it atomically with zero tearing/flicker; unsupported
+ * terminals ignore the CSI sequence per ECMA-48.
+ */
+export function createSynchronizedStdout(targetStdout) {
+  if (!targetStdout || !targetStdout.isTTY || typeof targetStdout.write !== "function") {
+    return targetStdout;
+  }
+  const boundMethods = new Map();
+  const writeSync = (chunk, ...rest) => {
+    if (typeof chunk === "string" && chunk.length > 0 && !chunk.includes(SYNC_OUTPUT_START)) {
+      return targetStdout.write(`${SYNC_OUTPUT_START}${chunk}${SYNC_OUTPUT_END}`, ...rest);
+    }
+    return targetStdout.write(chunk, ...rest);
+  };
+  return new Proxy(targetStdout, {
+    get(target, prop) {
+      if (prop === "write") return writeSync;
+      const val = Reflect.get(target, prop, target);
+      if (typeof val === "function") {
+        if (!boundMethods.has(prop)) {
+          boundMethods.set(prop, val.bind(target));
+        }
+        return boundMethods.get(prop);
+      }
+      return val;
+    },
+  });
+}
+
 /**
  * Run the full-screen Ink TUI with AGENTIK Executive Command Center theme.
  */
 export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSession = null }) {
   const stdout = process.stdout;
+  const syncedStdout = createSynchronizedStdout(stdout);
   let exitCode = 0;
   let restored = false;
 
@@ -199,8 +236,8 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
     if (restored) return;
     restored = true;
     try {
-      // Restore mouse tracking, bracketed paste, cursor, OSC 11/10 default colors, and exit alternate screen
-      stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
+      // Restore synchronized output, mouse tracking, bracketed paste, cursor, OSC 11/10 default colors, and exit alternate screen
+      stdout.write("\x1b[?2026l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b]111\x07\x1b]110\x07\x1b[?1049l");
     } catch {
       // ignore
     }
@@ -246,6 +283,7 @@ export async function runTuiApp({ workspaceRoot, config, usageTotals, initialSes
       }),
       {
         ...(mouseProxy ? { stdin: mouseProxy.stdin } : {}),
+        stdout: syncedStdout,
         exitOnCtrlC: false,
         patchConsole: false,
         incrementalRendering: true,

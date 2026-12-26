@@ -88,7 +88,8 @@ export const REASONING_BUMP_INTERVAL_MS = 650;
 export const BUSY_SPINNER_INTERVAL_MS = 1000;
 export const DIRECT_ANSI_SPINNER_INTERVAL_MS = 85;
 export const TIMELINE_PHASE_SYNC_MS = 1000;
-export const SMOOTH_SCROLL_FRAME_MS = 24;
+export const SMOOTH_SCROLL_FRAME_MS = 16;
+export const WHEEL_STREAK_WINDOW_MS = 140;
 export const REVEAL_SPINNER_INTERVAL_MS = 150;
 
 export function computeSmoothScrollStep(current, target) {
@@ -97,6 +98,13 @@ export function computeSmoothScrollStep(current, target) {
   const abs = Math.abs(diff);
   const step = abs <= 3 ? 1 : Math.min(abs, Math.max(2, Math.ceil(abs * 0.35)));
   return diff > 0 ? step : -step;
+}
+
+export function computeWheelScrollDelta(direction, streakCount = 0) {
+  if (direction !== "up" && direction !== "down") return 0;
+  const streak = Math.max(0, Math.floor(Number(streakCount) || 0));
+  const magnitude = Math.min(8, 3 + Math.floor(streak / 2));
+  return direction === "up" ? magnitude : -magnitude;
 }
 
 function hasActiveDiffReveal(timeline) {
@@ -2304,6 +2312,9 @@ export function AgentikTuiApp({
     let pendingWheelDelta = 0;
     let wheelTimer = null;
     let lastWheelAt = 0;
+    let lastWheelEventAt = 0;
+    let lastWheelDir = "";
+    let wheelStreak = 0;
     const flushWheel = () => {
       wheelTimer = null;
       if (pendingWheelDelta === 0) return;
@@ -2344,10 +2355,18 @@ export function AgentikTuiApp({
     const onWheel = (direction) => {
       const st = stateRef.current;
       if (st.modal && st.modal !== "trajectory" && st.modal !== "help") return;
-      const delta = direction === "up" ? 3 : direction === "down" ? -3 : 0;
+      const now = Date.now();
+      if (direction === lastWheelDir && now - lastWheelEventAt <= WHEEL_STREAK_WINDOW_MS) {
+        wheelStreak = Math.min(20, wheelStreak + 1);
+      } else {
+        wheelStreak = 0;
+        lastWheelDir = direction;
+      }
+      lastWheelEventAt = now;
+      const delta = computeWheelScrollDelta(direction, wheelStreak);
       if (delta === 0) return;
       pendingWheelDelta += delta;
-      const elapsed = Date.now() - lastWheelAt;
+      const elapsed = now - lastWheelAt;
       if (elapsed >= WHEEL_FRAME_MS && !wheelTimer) {
         flushWheel();
         return;

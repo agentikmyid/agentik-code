@@ -2575,5 +2575,56 @@ test("Timeline smooth scroll uses ease-out stepping and keeps stable displayHeig
   assert.equal(atBottom.maxScroll, scrolledOne.maxScroll);
 });
 
+test("createSynchronizedStdout brackets TTY writes with DEC 2026 and preserves stream methods", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { createSynchronizedStdout, SYNC_OUTPUT_START, SYNC_OUTPUT_END } = await import("../src/tui/app.js");
+
+  const nonTty = { isTTY: false, write: () => true };
+  assert.equal(createSynchronizedStdout(nonTty), nonTty, "Non-TTY streams should pass through untouched");
+
+  const written = [];
+  const fakeTty = Object.assign(new EventEmitter(), {
+    isTTY: true,
+    columns: 120,
+    rows: 40,
+    write(chunk) {
+      written.push(chunk);
+      return true;
+    },
+  });
+
+  const synced = createSynchronizedStdout(fakeTty);
+  assert.equal(synced.columns, 120);
+  assert.equal(synced.rows, 40);
+  let resized = false;
+  synced.on("resize", () => {
+    resized = true;
+  });
+  fakeTty.emit("resize");
+  assert.equal(resized, true, "Bound EventEmitter methods should work on the proxy");
+
+  synced.write("hello frame");
+  synced.write("");
+  synced.write(`${SYNC_OUTPUT_START}already wrapped${SYNC_OUTPUT_END}`);
+  assert.equal(written[0], `${SYNC_OUTPUT_START}hello frame${SYNC_OUTPUT_END}`);
+  assert.equal(written[1], "");
+  assert.equal(written[2], `${SYNC_OUTPUT_START}already wrapped${SYNC_OUTPUT_END}`, "Should not double-wrap DEC 2026 markers");
+});
+
+test("computeWheelScrollDelta accelerates smoothly on rapid streaks and caps at 8 lines", async () => {
+  const { computeWheelScrollDelta, SMOOTH_SCROLL_FRAME_MS } = await import("../src/tui/ink/App.js");
+  assert.equal(SMOOTH_SCROLL_FRAME_MS, 16, "Smooth scroll frame interval should match 60 FPS");
+  assert.equal(computeWheelScrollDelta("up", 0), 3);
+  assert.equal(computeWheelScrollDelta("up", 1), 3);
+  assert.equal(computeWheelScrollDelta("up", 2), 4);
+  assert.equal(computeWheelScrollDelta("up", 4), 5);
+  assert.equal(computeWheelScrollDelta("up", 10), 8);
+  assert.equal(computeWheelScrollDelta("up", 20), 8);
+  assert.equal(computeWheelScrollDelta("down", 0), -3);
+  assert.equal(computeWheelScrollDelta("down", 6), -6);
+  assert.equal(computeWheelScrollDelta("down", 12), -8);
+  assert.equal(computeWheelScrollDelta("left", 3), 0);
+});
+
 
 

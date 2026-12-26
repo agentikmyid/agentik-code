@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.35] - 2026-12-27
+
+### Performance & Polish
+- Added DEC 2026 Synchronized Output (`createSynchronizedStdout`, `\x1b[?2026h`...`\x1b[?2026l`) around Ink TTY frame writes in `src/tui/app.js` (with safe `\x1b[?2026l` reset in `restoreTerminal`) to eliminate tearing and flicker during rapid scrolling and live redraws.
+- Aligned smooth Timeline scrolling to 60 FPS (`SMOOTH_SCROLL_FRAME_MS = 16`) matching Ink's `maxFps: 60`.
+- Added responsive mouse wheel acceleration (`computeWheelScrollDelta`, `WHEEL_STREAK_WINDOW_MS = 140`) that preserves crisp `±3`-line precision on single notches and smoothly ramps up to `±8` lines on rapid consecutive scrolls.
+
 ## [2.2.34] - 2026-12-26
 
 ### Polish
