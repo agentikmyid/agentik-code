@@ -44,7 +44,27 @@ jobs:
             echo "Skipping npm publish: NPM_TOKEN secret is not configured."
           fi
 
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}" node -e '
+            const fs = require("node:fs");
+            const ver = process.env.TAG_VER;
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n").split("\n");
+            const start = lines.findIndex((l) => l.startsWith("## [" + ver + "]"));
+            const body = [];
+            if (start !== -1) {
+              for (let i = start + 1; i < lines.length; i++) {
+                if (lines[i].startsWith("## [")) break;
+                body.push(lines[i]);
+              }
+            }
+            const section = body.join("\n").trim() || ("Release v" + ver + ".");
+            const footer = "\n\n---\n**Update:** `acode update` atau `npm install -g agentikcode@latest`";
+            fs.writeFileSync("release_notes.md", section + footer + "\n", "utf8");
+          '
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release_notes.md
           generate_release_notes: true
