@@ -1,5 +1,7 @@
 # Agentik Code (`agentikcode`)
 
+**Bahasa:** **Indonesia** · [English](README.en.md)
+
 <p>
   <a href="https://www.npmjs.com/package/agentikcode"><img src="https://img.shields.io/npm/v/agentikcode?style=flat-square&color=10B981&label=npm" alt="npm" /></a>
   <a href="https://github.com/agentikmyid/agentik-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/agentikmyid/agentik-code/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
