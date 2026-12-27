@@ -170,6 +170,25 @@ export function loadGitignoreMatcher(workspaceRoot) {
   };
 }
 
+const CMD_ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+
+export function sanitizeCommandOutput(text) {
+  const cleaned = String(text ?? "")
+    .replace(CMD_ANSI_RE, "")
+    .replace(/\r\n/g, "\n");
+  const lines = cleaned.split("\n").map((line) => {
+    if (!line.includes("\r")) return line;
+    const segments = line.split("\r");
+    for (let i = segments.length - 1; i >= 0; i--) {
+      if (segments[i].length > 0) return segments[i];
+    }
+    return "";
+  });
+  return lines
+    .join("\n")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+}
+
 export function truncateCommandOutput(text, maxChars = 12000) {
   const str = String(text || "");
   if (str.length <= maxChars) return str;
@@ -792,7 +811,7 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
         }
         settled = true;
         cleanup();
-        const combined = truncateCommandOutput([stdout, stderr].filter(Boolean).join("\n"), 12000);
+        const combined = truncateCommandOutput(sanitizeCommandOutput([stdout, stderr].filter(Boolean).join("\n")), 12000);
         const tail = combined ? `\n${combined}` : "";
         resolvePromise(`Exit code: 124\nCommand timed out after ${timeout} ms.${tail}`);
       }, 1500);
@@ -816,7 +835,7 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
         rejectPromise(err);
         return;
       }
-      const combined = truncateCommandOutput([stdout, stderr].filter(Boolean).join("\n"), 12000);
+      const combined = truncateCommandOutput(sanitizeCommandOutput([stdout, stderr].filter(Boolean).join("\n")), 12000);
       if (timedOut) {
         const tail = combined ? `\n${combined}` : "";
         resolvePromise(`Exit code: 124\nCommand timed out after ${timeout} ms.${tail}`);
@@ -890,21 +909,45 @@ export function moveFileTool(workspaceRoot, args = {}) {
   return `File berhasil dipindahkan: ${args.from} -> ${args.to}`;
 }
 
+function decodeHtmlEntities(text) {
+  const named = {
+    nbsp: " ",
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    mdash: "—",
+    ndash: "–",
+    hellip: "…",
+    middot: "·",
+    bull: "•",
+    copy: "©",
+  };
+  return String(text || "")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = Number.parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : " ";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number.parseInt(dec, 10);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : " ";
+    })
+    .replace(/&([a-z]+);/gi, (m, key) => named[key.toLowerCase()] ?? m);
+}
+
 export function stripHtmlToText(html) {
-  return String(html || "")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<\/?(?:p|div|br|li|tr|h[1-6]|section|article|header|footer|pre|blockquote)\b[^>]*>/gi, "\n")
+  const stripped = String(html || "")
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<\/?(?:p|div|br|li|tr|h[1-6]|section|article|header|footer|nav|main|aside|pre|blockquote|ul|ol|dl|dt|dd|table|thead|tbody|hr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n[ \t]+/g, "\n")
+    .replace(/<[^>]*$/g, "");
+  return decodeHtmlEntities(stripped)
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[ \t\u00a0]+/g, " ")
+    .replace(/[ \t]*\n[ \t]*/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -985,11 +1028,23 @@ export async function webFetchTool(args = {}, options = {}) {
     });
     const contentType = res.headers.get("content-type") || "unknown";
     const isHtml = /text\/html|application\/xhtml\+xml/i.test(contentType);
+    const isJson = /application\/json|\+json/i.test(contentType);
     const maxBytes = isHtml
       ? Math.min(Math.max(maxChars * 8, 256 * 1024), 1024 * 1024)
       : Math.min(Math.max(maxChars * 4, 64 * 1024), 512 * 1024);
     const { text: rawText, truncatedByBytes } = await readResponseTextLimited(res, maxBytes);
-    const cleaned = isHtml ? stripHtmlToText(rawText) : rawText;
+    let cleaned;
+    if (isHtml) {
+      cleaned = stripHtmlToText(rawText);
+    } else if (isJson) {
+      try {
+        cleaned = JSON.stringify(JSON.parse(rawText), null, 2);
+      } catch {
+        cleaned = sanitizeCommandOutput(rawText);
+      }
+    } else {
+      cleaned = sanitizeCommandOutput(rawText);
+    }
     let body;
     if (cleaned.length > maxChars) {
       const reason = truncatedByBytes
@@ -1001,7 +1056,9 @@ export async function webFetchTool(args = {}, options = {}) {
     } else {
       body = cleaned;
     }
-    return `URL: ${res.url || parsedUrl.toString()}\nStatus: ${res.status} ${res.statusText}\nContent-Type: ${contentType}\n\n${body || "(konten kosong)"}`;
+    const shortType = contentType.split(";")[0].trim();
+    const statusPart = [res.status, res.statusText].filter(Boolean).join(" ");
+    return `Status: ${statusPart} · ${shortType} · ${res.url || parsedUrl.toString()}\n${body || "(konten kosong)"}`;
   } catch (err) {
     if (parentSignal?.aborted) {
       const abortErr = new Error("Permintaan dibatalkan oleh user.");

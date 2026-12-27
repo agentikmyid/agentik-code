@@ -12,6 +12,7 @@ import {
   SPINNER_FRAMES,
 } from "../constants.js";
 import { charWidth, renderMarkdownLines, stripAnsi, wrapPlainText } from "../text.js";
+import { sanitizeCommandOutput } from "../../tools.js";
 import { getInkIcons } from "./theme.js";
 
 const h = React.createElement;
@@ -1075,9 +1076,9 @@ export function buildTimelineLines(state, contentWidth) {
         }
 
         if (entry.status === "running") {
-          const liveStr = String(entry.liveOutput || "");
+          const liveStr = sanitizeCommandOutput(entry.liveOutput || "");
           if (liveStr) {
-            const liveLines = liveStr.split(/\r?\n/);
+            const liveLines = liveStr.split("\n");
             const maxLive = verbose ? 16 : 6;
             const visibleLive = liveLines.length > maxLive ? liveLines.slice(-maxLive) : liveLines;
             const hiddenLive = Math.max(0, liveLines.length - visibleLive.length);
@@ -1110,8 +1111,8 @@ export function buildTimelineLines(state, contentWidth) {
           }
         } else if (isOutputDropdown) {
           if (!outputHidden) {
-            const output = entry.fullPreview || entry.preview;
-            const rawOutLines = String(output).split(/\r?\n/);
+            const output = sanitizeCommandOutput(entry.fullPreview || entry.preview);
+            const rawOutLines = output.split("\n");
             const allOutLines = showFullOutput ? rawOutLines : rawOutLines.slice(0, COMPACT_OUTPUT_LIMIT);
             const hiddenOut = Math.max(0, rawOutLines.length - allOutLines.length);
             const wrappedOut = [];
@@ -1144,7 +1145,7 @@ export function buildTimelineLines(state, contentWidth) {
           const output = verbose ? entry.fullPreview || entry.preview : entry.preview;
           const skipRedundantPreview = renderedDiffCount > 0 && entry.status === "ok" && !verbose;
           if (output && entry.status !== "confirm" && !skipRedundantPreview) {
-            const rawOutLines = String(output).split(/\r?\n/);
+            const rawOutLines = sanitizeCommandOutput(output).split("\n");
             const maxOutLines = verbose ? 30 : 5;
             const allOutLines = rawOutLines.slice(0, maxOutLines);
             const wrappedOut = [];

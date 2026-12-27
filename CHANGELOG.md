@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.38] - 2026-12-27
+
+### Polish & Tooling
+- Added `sanitizeCommandOutput` in `src/tools.js` and applied it across `runCommandTool` (normal exit and timeout) and `Timeline` (`liveOutput`, `preview`, `fullPreview` in `src/tui/ink/Timeline.js`) to strip ANSI escape sequences/control characters and collapse carriage-return (`\r`) progress bar frames.
+- Hardened `stripHtmlToText` and `webFetchTool` in `src/tools.js` to strip HTML comments, `<svg>`, `<template>`, and truncated/unclosed `<script>`/`<style>`/`<noscript>` tags, decode numeric & common named HTML entities, pretty-print valid JSON responses, and condense the `web_fetch` header to a single line for cleaner Timeline previews.
+- Updated `.github/workflows/release.yml` to automatically extract versioned release notes from `CHANGELOG.md` for GitHub Releases.
+
 ## [2.2.37] - 2026-12-27
 
 ### Performance & Polish

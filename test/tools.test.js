@@ -15,6 +15,7 @@ import {
   readFileTool,
   resolveInsideWorkspace,
   runCommandTool,
+  sanitizeCommandOutput,
   searchFilesTool,
   stripHtmlToText,
   webFetchTool,
@@ -170,10 +171,20 @@ test("webFetchTool fetches HTML/JSON cleanly and rejects non-HTTP protocols", as
     assert.doesNotMatch(htmlOut, /<h1>/);
 
     const jsonOut = await webFetchTool({ url: `http://127.0.0.1:${port}/api` });
-    assert.match(jsonOut, /"name":"agentik"/);
+    assert.match(jsonOut, /"name": "agentik"/);
   } finally {
     server.close();
   }
+});
+
+test("sanitizeCommandOutput strips ANSI escapes and collapses carriage-return progress frames", () => {
+  const raw = "\x1b[32mDownloading\x1b[0m\r\n  0 0 0\r  50 240M\r  100 480M\r\nDone!\x07";
+  assert.equal(sanitizeCommandOutput(raw), "Downloading\n  100 480M\nDone!");
+});
+
+test("stripHtmlToText strips unclosed script/style, svg, comments, and decodes entities", () => {
+  const html = "<!-- secret --><svg><path d='M0 0'/></svg><p>Hello &mdash; &#x27;world&#39;&nbsp;!</p><script>self.__next_f.push([1, 'truncated";
+  assert.equal(stripHtmlToText(html), "Hello — 'world' !");
 });
 
 test("editFileTool supports atomic multi-edit edits[] with CRLF preservation and rollback on failure", () => {
