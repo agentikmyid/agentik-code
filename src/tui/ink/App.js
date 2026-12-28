@@ -509,8 +509,6 @@ export function AgentikTuiApp({
   const toastTimerRef = useRef(null);
   const streamBumpTimerRef = useRef(null);
   const spinnerTimerRef = useRef(null);
-  const smoothScrollTimerRef = useRef(null);
-  const scrollTargetRef = useRef(null);
   const lastBumpAtRef = useRef(0);
   const lastTimelineElapsedSecRef = useRef(-1);
   const lastIdleSigintRef = useRef(0);
@@ -650,64 +648,21 @@ export function AgentikTuiApp({
     [bump]
   );
 
-  const cancelSmoothScroll = useCallback(() => {
-    if (smoothScrollTimerRef.current) {
-      clearTimeout(smoothScrollTimerRef.current);
-      smoothScrollTimerRef.current = null;
-    }
-    scrollTargetRef.current = null;
-  }, []);
-
   const scrollTimelineBy = useCallback(
     (delta) => {
       const st = stateRef.current;
       if (!st || cleanedUpRef.current || !delta) return;
       const maxScroll = layoutRef.current.maxScroll || 0;
-      const base = scrollTargetRef.current !== null ? scrollTargetRef.current : st.scrollOffset || 0;
-      const target = Math.max(0, Math.min(base + delta, maxScroll));
-      if (!stdout?.isTTY) {
-        cancelSmoothScroll();
-        if (st.scrollOffset !== target) {
-          st.scrollOffset = target;
-          if (st.scrollOffset === 0) st.hasUnreadBelow = false;
-          bump();
-        }
-        return;
-      }
-      scrollTargetRef.current = target;
-      const tickScroll = () => {
-        smoothScrollTimerRef.current = null;
-        const cur = stateRef.current;
-        if (!cur || cleanedUpRef.current || cur.modal || scrollTargetRef.current === null) {
-          scrollTargetRef.current = null;
-          return;
-        }
-        const maxS = layoutRef.current.maxScroll || 0;
-        const clampedTarget = Math.max(0, Math.min(scrollTargetRef.current, maxS));
-        scrollTargetRef.current = clampedTarget;
-        const step = computeSmoothScrollStep(cur.scrollOffset || 0, clampedTarget);
-        if (step === 0) {
-          scrollTargetRef.current = null;
-          return;
-        }
-        cur.scrollOffset = Math.max(0, Math.min((cur.scrollOffset || 0) + step, maxS));
-        if (cur.scrollOffset === 0) cur.hasUnreadBelow = false;
+      const current = st.scrollOffset || 0;
+      const target = Math.max(0, Math.min(current + delta, maxScroll));
+      if (target !== current) {
+        st.scrollOffset = target;
+        if (st.scrollOffset === 0) st.hasUnreadBelow = false;
         bump();
-        if (cur.scrollOffset !== clampedTarget) {
-          smoothScrollTimerRef.current = setTimeout(tickScroll, SMOOTH_SCROLL_FRAME_MS);
-          smoothScrollTimerRef.current.unref?.();
-        } else {
-          scrollTargetRef.current = null;
-        }
-      };
-      if (!smoothScrollTimerRef.current) {
-        tickScroll();
       }
     },
-    [bump, cancelSmoothScroll, stdout]
+    [bump]
   );
-
-  useEffect(() => cancelSmoothScroll, [cancelSmoothScroll]);
 
   const showToast = useCallback(
     (msg, durationMs = 2600) => {
@@ -2612,7 +2567,6 @@ export function AgentikTuiApp({
         return;
       }
       if (key.ctrl && key.downArrow) {
-        cancelSmoothScroll();
         st.scrollOffset = 0;
         st.hasUnreadBelow = false;
         bump();

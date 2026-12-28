@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.39] - 2026-12-28
+
+### Performance & Polish
+- Switched Timeline scrolling (`scrollTimelineBy` in `src/tui/ink/App.js`) from multi-frame ease-out interpolation to instant 1-frame direct jumps, eliminating trailing scroll lag/delay on mouse wheel, `PgUp`/`PgDn`, and `Shift+↑↓` while preserving 16ms wheel coalescing and DEC 2026 synchronized output.
+
 ## [2.2.38] - 2026-12-27
 
 ### Polish & Tooling
