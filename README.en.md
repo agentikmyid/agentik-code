@@ -181,7 +181,6 @@ npm test
 
 ## Agentik Open-Source Ecosystem
 
-- **[agentik-cli](https://github.com/agentikmyid/agentik-cli)** — Zero-dependency CLI for gateway health checks, latency benchmarks, and auto-configuring Cursor, Claude Code CLI, Codex, OpenCode, & n8n.
 - **[cara-pakai-claude-cursor-tanpa-kartu-kredit](https://github.com/agentikmyid/cara-pakai-claude-cursor-tanpa-kartu-kredit)** — Ready-to-use configs & Indonesian setup guides for AI coding tools via QRIS.
 - **[financial-ai-agent-architectures](https://github.com/agentikmyid/financial-ai-agent-architectures)** — 12-chapter production blueprints & Python code for Multi-Agent Trading Systems and Agentic RAG.
 - **[Official @agentikmyid Profile](https://github.com/agentikmyid)** — Ecosystem overview & official links.

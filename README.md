@@ -186,7 +186,6 @@ Suite test (**45 test**, Node built-in `node:test`) mencakup proteksi path trave
 
 ## Ekosistem Repositori Agentik Lainnya
 
-- **[agentik-cli](https://github.com/agentikmyid/agentik-cli)** — CLI utilitas untuk cek gateway, benchmark latency, dan auto-generate config Cursor, Claude Code CLI, Codex, OpenCode, & n8n.
 - **[cara-pakai-claude-cursor-tanpa-kartu-kredit](https://github.com/agentikmyid/cara-pakai-claude-cursor-tanpa-kartu-kredit)** — Panduan lengkap & folder `configs/` siap pakai untuk IDE, CLI, dan workflow AI.
 - **[financial-ai-agent-architectures](https://github.com/agentikmyid/financial-ai-agent-architectures)** — 12 bab arsitektur & kode Python Multi-Agent Trading System dan Agentic RAG Keuangan.
 - **[Profil Resmi @agentikmyid](https://github.com/agentikmyid)** — Ringkasan ekosistem dan tautan resmi.
