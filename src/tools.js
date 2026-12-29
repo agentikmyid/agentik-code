@@ -583,17 +583,21 @@ function applySingleEditToContent(current, target, replacement, replaceAll, file
   const prefix = labelPrefix ? `${labelPrefix}: ` : "";
   const idx = current.indexOf(target);
   if (idx !== -1) {
+    const formattedReplacement =
+      current.includes("\r\n") && !target.includes("\r\n") && replacement.includes("\n")
+        ? replacement.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+        : replacement;
     if (replaceAll) {
       const parts = current.split(target);
       const count = parts.length - 1;
-      return { content: parts.join(replacement), count };
+      return { content: parts.join(formattedReplacement), count };
     }
     const secondIdx = current.indexOf(target, idx + target.length);
     if (secondIdx !== -1) {
       throw new Error(`${prefix}Target teks muncul lebih dari 1 kali di ${filePath}. Sertakan konteks baris lebih panjang atau gunakan replace_all: true.`);
     }
     return {
-      content: current.slice(0, idx) + replacement + current.slice(idx + target.length),
+      content: current.slice(0, idx) + formattedReplacement + current.slice(idx + target.length),
       count: 1,
     };
   }

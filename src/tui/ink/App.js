@@ -329,6 +329,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
     state.config?.model || "",
     state.config?.icons || "",
     state.config?.autoApprove ? 1 : 0,
+    state.config?.planMode ? 1 : 0,
     state.config?.verbose ? 1 : 0,
     state.gitBranch || "",
     state.workspaceName || "",
@@ -376,7 +377,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
         lastTl?.liveOutput ? lastTl.liveOutput.length : 0,
         lastTl?.preview ? lastTl.preview.length : 0,
         lastTl?.telemetry ? 1 : 0,
-        state.latestSession?.id || "",
+        state.latestWorkspaceSession?.id || "",
       ].join("|")
     : "";
   const changed = Array.isArray(state.gitChangedFiles) ? state.gitChangedFiles : [];
@@ -2084,6 +2085,7 @@ export function AgentikTuiApp({
                 if (entry) {
                   const next = (entry.liveOutput || "") + String(ev.chunk || "");
                   entry.liveOutput = next.length > 4000 ? next.slice(-4000) : next;
+                  st.timelineVersion = (st.timelineVersion || 0) + 1;
                   if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 }
                 break;
@@ -2108,6 +2110,7 @@ export function AgentikTuiApp({
                     entry.fullPreview = errText.slice(0, 12000);
                     entry.preview = errText.split(/\r?\n/).slice(0, 5).join("\n").slice(0, 400);
                   }
+                  st.timelineVersion = (st.timelineVersion || 0) + 1;
                 }
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 break;

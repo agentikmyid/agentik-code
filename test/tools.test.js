@@ -342,4 +342,31 @@ test("webFetchTool caps streamed response bytes without buffering huge bodies in
   }
 });
 
+test("editFileTool preserves CRLF when single-line target is replaced with multi-line LF text", () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-crlf-"));
+  try {
+    writeFileTool(ws, { path: "win.js", content: "const a = 1;\r\nconst b = 2;\r\n" });
+    editFileTool(ws, {
+      path: "win.js",
+      target: "const a = 1;",
+      replacement: "const a = 10;\nconst a2 = 11;",
+    });
+    const afterSingle = readFileSync(join(ws, "win.js"), "utf8");
+    assert.equal(afterSingle, "const a = 10;\r\nconst a2 = 11;\r\nconst b = 2;\r\n");
+
+    writeFileTool(ws, { path: "win-all.js", content: "TAG\r\nTAG\r\n" });
+    editFileTool(ws, {
+      path: "win-all.js",
+      target: "TAG",
+      replacement: "X\nY",
+      replace_all: true,
+    });
+    const afterAll = readFileSync(join(ws, "win-all.js"), "utf8");
+    assert.equal(afterAll, "X\r\nY\r\nX\r\nY\r\n");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+
 

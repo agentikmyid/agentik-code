@@ -4,6 +4,14 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.40] - 2026-12-29
+
+### Bug Fixes
+- Included `state.config?.planMode` in `headerRenderKey` (`src/tui/ink/App.js`) so the `PLAN` badge in `Header` refreshes immediately when toggling `/plan`.
+- Fixed `timelineRenderKey` (`src/tui/ink/App.js`) referencing `state.latestSession?.id` instead of `state.latestWorkspaceSession?.id`, ensuring the welcome screen's `Ctrl+R` resume banner updates after switching workspaces or deleting sessions.
+- Incremented `st.timelineVersion` on `tool_output_delta` and `tool_end` (`src/tui/ink/App.js`) to prevent stale Timeline cache when parallel tool calls finish out of order.
+- Preserved CRLF (`\r\n`) line endings in `applySingleEditToContent` (`src/tools.js`) on direct single-line target matches with multi-line LF replacements (single edit and `replace_all: true`).
+
 ## [2.2.39] - 2026-12-28
 
 ### Performance & Polish

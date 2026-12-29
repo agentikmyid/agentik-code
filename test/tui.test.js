@@ -2731,5 +2731,78 @@ test("Timeline Thinking card displays per-step elapsed seconds while footer keep
   assert.match(frame, /⏱ (29|30|31)s/);
 });
 
+test("AgentikTuiView memo keys refresh Header on planMode toggle, welcome banner on latestWorkspaceSession, and Timeline on non-tail tool update", async () => {
+  const { AgentikTuiView } = await import("../src/tui/ink/App.js");
+  const makeState = (overrides = {}) => ({
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", autoApprove: false, planMode: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline: [],
+    timelineVersion: 0,
+    latestWorkspaceSession: null,
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    fileIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+    ...overrides,
+  });
+
+  const state = makeState();
+  const app = renderInk(React.createElement(AgentikTuiView, { state, cols: 110, rows: 24 }));
+  try {
+    const initialFrame = stripAnsi(app.lastFrame() || "");
+    assert.match(initialFrame, /SAFE/);
+    assert.doesNotMatch(initialFrame, /\bPLAN\b/);
+    assert.doesNotMatch(initialFrame, /sesi-terbaru/);
+
+    // 1. Toggle planMode only -> Header memo must re-render with PLAN badge
+    state.config = { ...state.config, planMode: true };
+    app.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 110, rows: 24 }));
+    const planFrame = stripAnsi(app.lastFrame() || "");
+    assert.match(planFrame, /\bPLAN\b/);
+
+    // 2. Update latestWorkspaceSession only -> Welcome Timeline memo must re-render
+    state.latestWorkspaceSession = { id: "sesi-terbaru", title: "Audit bug terakhir", updatedAt: Date.now() };
+    app.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 110, rows: 24 }));
+    const resumeFrame = stripAnsi(app.lastFrame() || "");
+    assert.match(resumeFrame, /Audit bug terakhir/);
+
+    // 3. Parallel tools: non-tail tool finishes after tail tool -> timelineVersion bump refreshes Timeline
+    const toolA = { kind: "tool", id: "t1", name: "read_file", summary: "read_file(a.js)", status: "running", liveOutput: "", preview: "", fullPreview: "" };
+    const toolB = { kind: "tool", id: "t2", name: "read_file", summary: "read_file(b.js)", status: "ok", durationMs: 12, liveOutput: "", preview: "ok b", fullPreview: "ok b" };
+    state.timeline = [toolA, toolB];
+    state.timelineVersion = 1;
+    app.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 110, rows: 24 }));
+    const runningFrame = stripAnsi(app.lastFrame() || "");
+    assert.match(runningFrame, /read_file\(a\.js\)/);
+
+    toolA.status = "ok";
+    toolA.durationMs = 25;
+    toolA.preview = "hasil-tool-a";
+    toolA.fullPreview = "hasil-tool-a";
+    state.timelineVersion = 2;
+    app.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 110, rows: 24 }));
+    const doneFrame = stripAnsi(app.lastFrame() || "");
+    assert.match(doneFrame, /25 ms/);
+    assert.match(doneFrame, /hasil-tool-a/);
+  } finally {
+    app.unmount();
+  }
+});
+
+
 
 
