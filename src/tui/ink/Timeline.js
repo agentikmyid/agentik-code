@@ -1305,7 +1305,7 @@ const BRAND_CREST_GRADIENT = Object.freeze([
   "#F59E0B",
   "#D97706",
 ]);
-const BRAND_CREST_SHADOW = "#6366F1";
+const BRAND_CREST_SHADOW = "#E8E2D5";
 
 function renderLargeCrestLines(palette) {
   const isTruecolor = palette?.mode === "truecolor";
@@ -1321,7 +1321,7 @@ function renderLargeCrestLines(palette) {
       ];
   const shadowColor = isTruecolor
     ? BRAND_CREST_SHADOW
-    : palette.indigo || palette.cyan || palette.muted;
+    : palette.text || palette.muted;
   const lastRow = CREST_LARGE.length - 1;
 
   return CREST_LARGE.map((line, rowIdx) => {
@@ -1349,7 +1349,7 @@ function renderLargeCrestLines(palette) {
           return h(Text, { key: segIdx, color: blockColor, bold: true }, seg.text);
         }
         if (seg.kind === "shadow") {
-          return h(Text, { key: segIdx, color: shadowColor, bold: rowIdx < lastRow }, seg.text);
+          return h(Text, { key: segIdx, color: shadowColor }, seg.text);
         }
         return seg.text;
       })

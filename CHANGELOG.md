@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.45] - 2026-12-30
+
+### UI & Branding
+- Changed the 3D shadow color of the 6-line `AGENTIK` Welcome Screen crest (`src/tui/ink/Timeline.js`) from Indigo (`#6366F1`) to warm ivory / off-white (`#E8E2D5`, non-bold) with `palette.text || palette.muted` fallback on 16-color terminals so it blends cleanly with the Gold-to-Amber gradient across all themes.
+
 ## [2.2.44] - 2026-12-30
 
 ### Bug Fixes & UI Polish
