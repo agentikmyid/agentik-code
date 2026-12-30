@@ -2832,7 +2832,17 @@ test("WelcomeScreen renders 6-line 3D Shadow crest on wide terminals and compact
 
   const wideFrame = stripAnsi(renderTuiFrame(base, 110, 28).frame);
   assert.match(wideFrame, /█████╗\s+██████╗\s+███████╗/);
-  assert.match(wideFrame, /C O D E/); 
+  assert.match(wideFrame, /C O D E/);
+
+  // Slash autocomplete popup (e.g. typing /theme) must NOT shrink the large crest to 2 lines
+  const slashPopupFrame = stripAnsi(renderTuiFrame({ ...base, input: "/theme", cursor: 6 }, 110, 24).frame);
+  assert.match(slashPopupFrame, /█████╗\s+██████╗\s+███████╗/);
+
+  // Switching theme keeps the large crest intact
+  const themedFrame = stripAnsi(
+    renderTuiFrame({ ...base, config: { ...base.config, theme: "opencode" } }, 110, 24).frame
+  );
+  assert.match(themedFrame, /█████╗\s+██████╗\s+███████╗/);
 
   const narrowFrame = stripAnsi(renderTuiFrame(base, 58, 24).frame);
   assert.match(narrowFrame, /▄▀█ █▀▀ █▀▀/);

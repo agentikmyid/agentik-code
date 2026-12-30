@@ -4,6 +4,12 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.43] - 2026-12-30
+
+### Bug Fixes & UI Polish
+- Locked the 6-line `AGENTIK` Welcome Screen crest in truecolor mode to a 6-stop Champagne Gold-to-Amber gradient (`#FEF08A` -> `#D97706`) with Indigo 3D shadow (`#6366F1`) so brand colors and gradient depth remain consistent across all `/theme` presets.
+- Added adaptive compact vertical spacing (`compactLayout`) and accurate `welcomeHeight` calculation (`src/tui/ink/App.js`, `src/tui/ink/Timeline.js`) so the large crest no longer shrinks to 2 lines or clips when opening slash popups (e.g. `/theme`) or displaying the resume-session card on 24-row terminals.
+
 ## [2.2.42] - 2026-12-30
 
 ### UI & Branding

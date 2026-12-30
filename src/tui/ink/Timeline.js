@@ -1297,16 +1297,31 @@ function formatRelativeSessionTime(isoStr) {
 
 const CREST_SHADOW_RE = /[╔╗╚╝║═]/;
 
+const BRAND_CREST_GRADIENT = Object.freeze([
+  "#FEF08A",
+  "#FDE047",
+  "#FACC15",
+  "#EAB308",
+  "#F59E0B",
+  "#D97706",
+]);
+const BRAND_CREST_SHADOW = "#6366F1";
+
 function renderLargeCrestLines(palette) {
-  const rowBlockColors = [
-    palette.goldBright,
-    palette.goldBright,
-    palette.gold,
-    palette.gold,
-    palette.amber || palette.gold,
-    palette.amber || palette.gold,
-  ];
-  const shadowColor = palette.indigo || palette.cyan || palette.muted;
+  const isTruecolor = palette?.mode === "truecolor";
+  const rowBlockColors = isTruecolor
+    ? BRAND_CREST_GRADIENT
+    : [
+        palette.goldBright,
+        palette.goldBright,
+        palette.gold,
+        palette.gold,
+        palette.amber || palette.gold,
+        palette.amber || palette.gold,
+      ];
+  const shadowColor = isTruecolor
+    ? BRAND_CREST_SHADOW
+    : palette.indigo || palette.cyan || palette.muted;
 
   return CREST_LARGE.map((line, rowIdx) => {
     const blockColor = rowBlockColors[rowIdx] || palette.gold;
@@ -1353,7 +1368,10 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         .filter(Boolean)
         .join(" · ")
     : "";
-  const useLargeCrest = width >= 66 && height >= (latest ? 22 : 17);
+  const neededCompact = latest ? 16 : 12;
+  const neededRoomy = latest ? 22 : 17;
+  const useLargeCrest = width >= 66 && height >= neededCompact;
+  const compactLayout = useLargeCrest && height < neededRoomy;
 
   return h(
     Box,
@@ -1372,7 +1390,7 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         ]),
     h(
       Text,
-      { color: palette.muted, marginTop: 1 },
+      { color: palette.muted, marginTop: compactLayout ? 0 : 1 },
       h(Text, { color: palette.cyan, bold: true }, "C O D E"),
       "  ·  Autonomous AI Coding Agent CLI · Agentik.my.id"
     ),
@@ -1385,8 +1403,8 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         backgroundColor: palette.surface,
         borderBackgroundColor: palette.surface,
         paddingX: 2,
-        paddingY: 1,
-        marginTop: 1,
+        paddingY: compactLayout ? 0 : 1,
+        marginTop: compactLayout ? 0 : 1,
       },
       h(
         Text,
@@ -1410,7 +1428,7 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
       ),
       h(
         Text,
-        { color: palette.muted, marginTop: 1 },
+        { color: palette.muted, marginTop: compactLayout ? 0 : 1 },
         "Tips: ketik @namafile untuk lampirkan file · Shift+Drag pilih teks · Shift+Enter / Ctrl+J baris baru"
       )
     ),
@@ -1424,7 +1442,7 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
             backgroundColor: palette.surface,
             borderBackgroundColor: palette.surface,
             paddingX: 2,
-            marginTop: 1,
+            marginTop: compactLayout ? 0 : 1,
           },
           h(
             Text,
@@ -1722,7 +1740,7 @@ export function computeScrollOffsetForRow(row, totalLines, displayHeight) {
   return Math.max(0, Math.min(maxScroll, total - desiredEnd));
 }
 
-function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }) {
+function TimelineBase({ state, palette, contentWidth, viewportHeight, welcomeHeight, onLayout }) {
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
   // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
   const textWidth = Math.max(20, contentWidth - 4);
@@ -1751,7 +1769,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
         getPlainLines: () => [],
       });
     }
-    return h(WelcomeScreen, { state, palette, width: contentWidth, height: effectiveHeight });
+    return h(WelcomeScreen, { state, palette, width: contentWidth, height: Math.max(4, welcomeHeight ?? effectiveHeight) });
   }
 
   const searchQuery = String(state.search?.query || "");

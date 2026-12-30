@@ -323,7 +323,8 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
   const updateStripHeight = state.updateInfo?.latestVersion ? 1 : 0;
   const inputBoxHeight = Math.min(inputLines, 6) + 3 + queuedStripHeight + attachStripHeight + updateStripHeight;
   const bottomBarHeight = state.pendingConfirm ? confirmHeight : inputBoxHeight;
-  const viewportHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight - 2);
+  const welcomeHeight = Math.max(5, rows - headerHeight - bottomBarHeight - popupHeight);
+  const viewportHeight = Math.max(5, welcomeHeight - 2);
 
   const headerRenderKey = [
     state.config?.model || "",
@@ -462,7 +463,7 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
         { flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflow: "hidden" },
         state.modal
           ? h(ModalOverlay, { state, palette, modalHeight, modalWidth, onTrajectoryView, onHelpView })
-          : h(Timeline, { state, palette, contentWidth, viewportHeight, onLayout, renderKey: timelineRenderKey })
+          : h(Timeline, { state, palette, contentWidth, viewportHeight, welcomeHeight, onLayout, renderKey: timelineRenderKey })
       ),
       showSidebar
         ? h(Sidebar, { state, palette, height: sidebarHeight, renderKey: sidebarRenderKey })
