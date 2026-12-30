@@ -312,9 +312,19 @@ export const SLASH_COMMANDS = [
   { cmd: "/exit", desc: "Keluar dari Agentik Code", args: "" },
 ];
 
-// Official AGENTIK Executive Command Center 2-line Gold-to-Amber Crest
+// Official AGENTIK Executive Command Center 2-line Gold-to-Amber Crest (compact fallback)
 export const CREST_TOP = " ▄▀█ █▀▀ █▀▀ █▄ █ ▀█▀ █ █▄▀ ";
 export const CREST_BOT = " █▀█ █▄█ ██▄ █ ▀█  █  █ █ █ ";
+
+// Large 6-line Shadow 3D Bold AGENTIK Crest (61 cols wide)
+export const CREST_LARGE = Object.freeze([
+  " █████╗   ██████╗  ███████╗ ███╗   ██╗ ████████╗ ██╗ ██╗  ██╗",
+  "██╔══██╗ ██╔════╝  ██╔════╝ ████╗  ██║ ╚══██╔══╝ ██║ ██║ ██╔╝",
+  "███████║ ██║  ███╗ █████╗   ██╔██╗ ██║    ██║    ██║ █████╔╝ ",
+  "██╔══██║ ██║   ██║ ██╔══╝   ██║╚██╗██║    ██║    ██║ ██╔═██╗ ",
+  "██║  ██║ ╚██████╔╝ ███████╗ ██║ ╚████║    ██║    ██║ ██║  ██╗",
+  "╚═╝  ╚═╝  ╚═════╝  ╚══════╝ ╚═╝  ╚═══╝    ╚═╝    ╚═╝ ╚═╝  ╚═╝",
+]);
 
 export function formatTokens(n) {
   if (!n) return "0";

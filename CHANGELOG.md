@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.42] - 2026-12-30
+
+### UI & Branding
+- Upgraded the Welcome Screen `AGENTIK` crest (`CREST_LARGE` in `src/tui/constants.js` and `WelcomeScreen` in `src/tui/ink/Timeline.js`) to a larger 6-line 3D Shadow Bold logo with theme-aware Gold-to-Amber vertical gradient blocks, Indigo 3D shadow depth, Cyan `C O D E` subtitle accent, and automatic fallback to the compact 2-line crest on narrow or short terminals.
+
 ## [2.2.41] - 2026-12-30
 
 ### Performance

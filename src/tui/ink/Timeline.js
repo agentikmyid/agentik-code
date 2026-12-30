@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import {
   CREST_BOT,
+  CREST_LARGE,
   CREST_TOP,
   extractLatestThoughtLine,
   extractStreamingToolPreview,
@@ -1294,7 +1295,53 @@ function formatRelativeSessionTime(isoStr) {
   return `${diffDay} hari lalu`;
 }
 
-function WelcomeScreen({ state, palette }) {
+const CREST_SHADOW_RE = /[╔╗╚╝║═]/;
+
+function renderLargeCrestLines(palette) {
+  const rowBlockColors = [
+    palette.goldBright,
+    palette.goldBright,
+    palette.gold,
+    palette.gold,
+    palette.amber || palette.gold,
+    palette.amber || palette.gold,
+  ];
+  const shadowColor = palette.indigo || palette.cyan || palette.muted;
+
+  return CREST_LARGE.map((line, rowIdx) => {
+    const blockColor = rowBlockColors[rowIdx] || palette.gold;
+    const segments = [];
+    let curKind = "";
+    let curText = "";
+    for (const ch of line) {
+      const kind = ch === "█" ? "block" : CREST_SHADOW_RE.test(ch) ? "shadow" : "space";
+      if (kind !== curKind) {
+        if (curText) segments.push({ kind: curKind, text: curText });
+        curKind = kind;
+        curText = ch;
+      } else {
+        curText += ch;
+      }
+    }
+    if (curText) segments.push({ kind: curKind, text: curText });
+
+    return h(
+      Text,
+      { key: `crest-${rowIdx}`, wrap: "truncate-end" },
+      ...segments.map((seg, segIdx) => {
+        if (seg.kind === "block") {
+          return h(Text, { key: segIdx, color: blockColor, bold: true }, seg.text);
+        }
+        if (seg.kind === "shadow") {
+          return h(Text, { key: segIdx, color: shadowColor, bold: rowIdx < 5 }, seg.text);
+        }
+        return seg.text;
+      })
+    );
+  });
+}
+
+function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
   const latest = state.latestWorkspaceSession || null;
   const latestTitleRaw = latest ? String(latest.title || latest.id || "Sesi terakhir").trim() : "";
   const latestTitle = latestTitleRaw.length > 44 ? `${latestTitleRaw.slice(0, 43)}…` : latestTitleRaw;
@@ -1306,6 +1353,7 @@ function WelcomeScreen({ state, palette }) {
         .filter(Boolean)
         .join(" · ")
     : "";
+  const useLargeCrest = width >= 66 && height >= (latest ? 22 : 17);
 
   return h(
     Box,
@@ -1316,9 +1364,18 @@ function WelcomeScreen({ state, palette }) {
       alignItems: "center",
       paddingX: 2,
     },
-    h(Text, { color: palette.goldBright, bold: true }, CREST_TOP),
-    h(Text, { color: palette.gold, bold: true }, CREST_BOT),
-    h(Text, { color: palette.muted, marginTop: 1 }, "Autonomous AI Coding Agent CLI · Agentik.my.id"),
+    ...(useLargeCrest
+      ? renderLargeCrestLines(palette)
+      : [
+          h(Text, { key: "crest-top", color: palette.goldBright, bold: true }, CREST_TOP),
+          h(Text, { key: "crest-bot", color: palette.gold, bold: true }, CREST_BOT),
+        ]),
+    h(
+      Text,
+      { color: palette.muted, marginTop: 1 },
+      h(Text, { color: palette.cyan, bold: true }, "C O D E"),
+      "  ·  Autonomous AI Coding Agent CLI · Agentik.my.id"
+    ),
     h(
       Box,
       {
@@ -1694,7 +1751,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, onLayout }
         getPlainLines: () => [],
       });
     }
-    return h(WelcomeScreen, { state, palette });
+    return h(WelcomeScreen, { state, palette, width: contentWidth, height: effectiveHeight });
   }
 
   const searchQuery = String(state.search?.query || "");

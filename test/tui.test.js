@@ -125,7 +125,7 @@ test("TUI renderTuiFrame renders welcome, timeline cards, approval bar, and mode
   const welcome = renderTuiFrame(baseState, 96, 26);
   const welcomePlain = stripAnsi(welcome.frame);
   assert.match(welcomePlain, /AGENTIK CODE/);
-  assert.match(welcomePlain, /▄▀█ █▀▀ █▀▀/);
+  assert.match(welcomePlain, /█████╗\s+██████╗\s+███████╗/);
   assert.match(welcomePlain, /gemini-4-hydrogen/);
   assert.ok(welcome.cursor && welcome.cursor.row > 0 && welcome.cursor.col >= 5);
 
@@ -2801,6 +2801,42 @@ test("AgentikTuiView memo keys refresh Header on planMode toggle, welcome banner
   } finally {
     app.unmount();
   }
+});
+
+test("WelcomeScreen renders 6-line 3D Shadow crest on wide terminals and compact 2-line fallback on narrow terminals", () => {
+  const base = {
+    workspaceName: "agentik-code",
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", autoApprove: false, planMode: false, showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    collapsedBlocks: false,
+    trajectoryPeek: false,
+    timeline: [],
+    timelineVersion: 0,
+    latestWorkspaceSession: null,
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    modal: null,
+    modalIdx: 0,
+    slashIdx: 0,
+    fileIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+
+  const wideFrame = stripAnsi(renderTuiFrame(base, 110, 28).frame);
+  assert.match(wideFrame, /█████╗\s+██████╗\s+███████╗/);
+  assert.match(wideFrame, /C O D E/); 
+
+  const narrowFrame = stripAnsi(renderTuiFrame(base, 58, 24).frame);
+  assert.match(narrowFrame, /▄▀█ █▀▀ █▀▀/);
+  assert.doesNotMatch(narrowFrame, /█████╗/);
 });
 
 
