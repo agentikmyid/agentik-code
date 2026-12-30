@@ -1295,8 +1295,8 @@ function formatRelativeSessionTime(isoStr) {
   return `${diffDay} hari lalu`;
 }
 
+const CREST_BLOCK_RE = /[█▀▄]/;
 const CREST_SHADOW_RE = /[╔╗╚╝║═]/;
-
 const BRAND_CREST_GRADIENT = Object.freeze([
   "#FEF08A",
   "#FDE047",
@@ -1322,6 +1322,7 @@ function renderLargeCrestLines(palette) {
   const shadowColor = isTruecolor
     ? BRAND_CREST_SHADOW
     : palette.indigo || palette.cyan || palette.muted;
+  const lastRow = CREST_LARGE.length - 1;
 
   return CREST_LARGE.map((line, rowIdx) => {
     const blockColor = rowBlockColors[rowIdx] || palette.gold;
@@ -1329,7 +1330,7 @@ function renderLargeCrestLines(palette) {
     let curKind = "";
     let curText = "";
     for (const ch of line) {
-      const kind = ch === "█" ? "block" : CREST_SHADOW_RE.test(ch) ? "shadow" : "space";
+      const kind = CREST_BLOCK_RE.test(ch) ? "block" : CREST_SHADOW_RE.test(ch) ? "shadow" : "space";
       if (kind !== curKind) {
         if (curText) segments.push({ kind: curKind, text: curText });
         curKind = kind;
@@ -1348,7 +1349,7 @@ function renderLargeCrestLines(palette) {
           return h(Text, { key: segIdx, color: blockColor, bold: true }, seg.text);
         }
         if (seg.kind === "shadow") {
-          return h(Text, { key: segIdx, color: shadowColor, bold: rowIdx < 5 }, seg.text);
+          return h(Text, { key: segIdx, color: shadowColor, bold: rowIdx < lastRow }, seg.text);
         }
         return seg.text;
       })
@@ -1368,19 +1369,36 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         .filter(Boolean)
         .join(" · ")
     : "";
+  const innerCardWidth = Math.max(20, width - 10);
+  const tightShortcuts = innerCardWidth < 78;
+  const tightTips = innerCardWidth < 100;
+  const veryTightTips = innerCardWidth < 74;
+  const tightSessionHint = innerCardWidth < 84;
+
   const neededCompact = latest ? 16 : 12;
-  const neededRoomy = latest ? 22 : 17;
+  const neededMedium = latest ? 18 : 14;
+  const neededRoomy = latest ? 23 : 18;
   const useLargeCrest = width >= 66 && height >= neededCompact;
-  const compactLayout = useLargeCrest && height < neededRoomy;
+  const compactLayout = height < neededRoomy;
+  const mediumGaps = !compactLayout || height >= neededMedium;
+  const showTipsLine = height >= (useLargeCrest ? (latest ? 16 : 12) : (latest ? 12 : 9));
+
+  const crestRows = useLargeCrest ? CREST_LARGE.length : 2;
+  const cardRows = 2 + (compactLayout ? 0 : 2) + 2 + (showTipsLine ? (compactLayout ? 1 : 2) : 0);
+  const sessionRows = latest ? 4 : 0;
+  const gapRows = (compactLayout ? 0 : 1) + (mediumGaps ? 1 : 0) + (latest && mediumGaps ? 1 : 0);
+  const estimatedHeight = crestRows + 1 + cardRows + sessionRows + gapRows;
+  const centerVertically = height >= estimatedHeight;
 
   return h(
     Box,
     {
       flexDirection: "column",
       flexGrow: 1,
-      justifyContent: "center",
+      justifyContent: centerVertically ? "center" : "flex-start",
       alignItems: "center",
       paddingX: 2,
+      overflow: "hidden",
     },
     ...(useLargeCrest
       ? renderLargeCrestLines(palette)
@@ -1390,7 +1408,7 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         ]),
     h(
       Text,
-      { color: palette.muted, marginTop: compactLayout ? 0 : 1 },
+      { color: palette.muted, marginTop: compactLayout ? 0 : 1, wrap: "truncate-end" },
       h(Text, { color: palette.cyan, bold: true }, "C O D E"),
       "  ·  Autonomous AI Coding Agent CLI · Agentik.my.id"
     ),
@@ -1404,33 +1422,61 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
         borderBackgroundColor: palette.surface,
         paddingX: 2,
         paddingY: compactLayout ? 0 : 1,
-        marginTop: compactLayout ? 0 : 1,
+        marginTop: mediumGaps ? 1 : 0,
       },
-      h(
-        Text,
-        { color: palette.text },
-        h(Text, { color: palette.cyan, bold: true }, "Ctrl+P "),
-        "Pilih Model   ·   ",
-        h(Text, { color: palette.cyan, bold: true }, "Ctrl+O "),
-        "Pindah Workspace   ·   ",
-        h(Text, { color: palette.cyan, bold: true }, "Ctrl+B "),
-        "Toggle Sidebar"
-      ),
-      h(
-        Text,
-        { color: palette.text },
-        h(Text, { color: palette.cyan, bold: true }, "Ctrl+T "),
-        "Trajectory    ·   ",
-        h(Text, { color: palette.cyan, bold: true }, "Ctrl+Y "),
-        "Salin Jawaban      ·   ",
-        h(Text, { color: palette.cyan, bold: true }, "/help  "),
-        "Daftar Perintah"
-      ),
-      h(
-        Text,
-        { color: palette.muted, marginTop: compactLayout ? 0 : 1 },
-        "Tips: ketik @namafile untuk lampirkan file · Shift+Drag pilih teks · Shift+Enter / Ctrl+J baris baru"
-      )
+      tightShortcuts
+        ? h(
+            Text,
+            { color: palette.text, wrap: "truncate-end" },
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+P "),
+            "Model · ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+O "),
+            "Workspace · ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+B "),
+            "Sidebar"
+          )
+        : h(
+            Text,
+            { color: palette.text, wrap: "truncate-end" },
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+P "),
+            "Pilih Model   ·   ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+O "),
+            "Pindah Workspace   ·   ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+B "),
+            "Toggle Sidebar"
+          ),
+      tightShortcuts
+        ? h(
+            Text,
+            { color: palette.text, wrap: "truncate-end" },
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+T "),
+            "Trajectory · ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+Y "),
+            "Salin · ",
+            h(Text, { color: palette.cyan, bold: true }, "/help "),
+            "Perintah"
+          )
+        : h(
+            Text,
+            { color: palette.text, wrap: "truncate-end" },
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+T "),
+            "Trajectory    ·   ",
+            h(Text, { color: palette.cyan, bold: true }, "Ctrl+Y "),
+            "Salin Jawaban      ·   ",
+            h(Text, { color: palette.cyan, bold: true }, "/help  "),
+            "Daftar Perintah"
+          ),
+      showTipsLine
+        ? h(
+            Text,
+            { color: palette.muted, marginTop: compactLayout ? 0 : 1, wrap: "truncate-end" },
+            veryTightTips
+              ? "Tips: @file lampirkan · Shift+Drag pilih · Ctrl+J baris baru"
+              : tightTips
+                ? "Tips: @file lampirkan · Shift+Drag pilih · Shift+Enter / Ctrl+J baris baru"
+                : "Tips: ketik @namafile untuk lampirkan file · Shift+Drag pilih teks · Shift+Enter / Ctrl+J baris baru"
+          )
+        : null
     ),
     latest
       ? h(
@@ -1442,24 +1488,33 @@ function WelcomeScreen({ state, palette, width = 80, height = 24 }) {
             backgroundColor: palette.surface,
             borderBackgroundColor: palette.surface,
             paddingX: 2,
-            marginTop: compactLayout ? 0 : 1,
+            marginTop: mediumGaps ? 1 : 0,
           },
           h(
             Text,
-            { color: palette.text },
+            { color: palette.text, wrap: "truncate-end" },
             h(Text, { color: palette.emerald || palette.cyan, bold: true }, "↻ Sesi terakhir: "),
             h(Text, { color: palette.goldBright, bold: true }, latestTitle),
             latestMeta ? h(Text, { color: palette.muted }, `  (${latestMeta})`) : null
           ),
-          h(
-            Text,
-            { color: palette.muted },
-            "Tekan ",
-            h(Text, { color: palette.cyan, bold: true }, "Ctrl+R"),
-            " untuk lanjut · ",
-            h(Text, { color: palette.cyan, bold: true }, "/sessions"),
-            " lihat semua · atau langsung ketik prompt baru"
-          )
+          tightSessionHint
+            ? h(
+                Text,
+                { color: palette.muted, wrap: "truncate-end" },
+                h(Text, { color: palette.cyan, bold: true }, "Ctrl+R"),
+                " lanjut · ",
+                h(Text, { color: palette.cyan, bold: true }, "/sessions"),
+                " semua · atau ketik prompt baru"
+              )
+            : h(
+                Text,
+                { color: palette.muted, wrap: "truncate-end" },
+                "Tekan ",
+                h(Text, { color: palette.cyan, bold: true }, "Ctrl+R"),
+                " untuk lanjut · ",
+                h(Text, { color: palette.cyan, bold: true }, "/sessions"),
+                " lihat semua · atau langsung ketik prompt baru"
+              )
         )
       : null
   );

@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.44] - 2026-12-30
+
+### Bug Fixes & UI Polish
+- Prevented the full 6-line `AGENTIK` Welcome Screen crest from clipping at the top when the sidebar is open or the latest-session resume card is shown (`src/tui/ink/Timeline.js`).
+- Added responsive shortcut/tip/session hint labels with `truncate-end` wrapping and automatic `flex-start` vertical alignment when height is tight so Welcome Screen cards no longer wrap into extra rows and push the crest off-screen.
+- Added a regression test in `test/tui.test.js` covering `sidebarOpen: true` with `latestWorkspaceSession` on compact terminals.
+
 ## [2.2.43] - 2026-12-30
 
 ### Bug Fixes & UI Polish
