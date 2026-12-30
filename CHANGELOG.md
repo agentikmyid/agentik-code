@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.41] - 2026-12-30
+
+### Performance
+- Lazily initialized `undoManagerRef`, `sessionIdRef`, and `messagesRef` in `AgentikTuiApp` (`src/tui/ink/App.js`) so `buildSystemPrompt()` (directory scan, instruction file reads, and synchronous `git status`) runs once on startup instead of on every keystroke, scroll, or TUI re-render.
+
 ## [2.2.40] - 2026-12-29
 
 ### Bug Fixes

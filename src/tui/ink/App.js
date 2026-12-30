@@ -496,15 +496,22 @@ export function AgentikTuiApp({
   sizeRef.current = { cols, rows };
 
   const workspaceRootRef = useRef(initialWorkspaceRoot);
-  const undoManagerRef = useRef(createUndoManager(initialWorkspaceRoot));
+  const undoManagerRef = useRef(null);
+  if (!undoManagerRef.current) {
+    undoManagerRef.current = createUndoManager(initialWorkspaceRoot);
+  }
   const mcpManagerRef = useRef(null);
-  const sessionIdRef = useRef(initialSession?.id || createSessionId());
+  const sessionIdRef = useRef(null);
+  if (!sessionIdRef.current) {
+    sessionIdRef.current = initialSession?.id || createSessionId();
+  }
   const sessionTitleRef = useRef(initialSession?.title || "");
-  const messagesRef = useRef(
-    initialSession?.messages?.length
+  const messagesRef = useRef(null);
+  if (!messagesRef.current) {
+    messagesRef.current = initialSession?.messages?.length
       ? initialSession.messages
-      : [{ role: "system", content: buildSystemPrompt(initialWorkspaceRoot) }]
-  );
+      : [{ role: "system", content: buildSystemPrompt(initialWorkspaceRoot) }];
+  }
 
   const activeControllerRef = useRef(null);
   const toastTimerRef = useRef(null);
