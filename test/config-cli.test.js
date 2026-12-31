@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli, runDoctor } from "../src/cli.js";
+import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli, runDoctor, runLocalOnboardingWizard, runOnboardingWizard } from "../src/cli.js";
 import { fetchAvailableModels } from "../src/client.js";
 import { isLocalBaseUrl, loadSavedConfig, parseLocalCommandArgs, resolveModelAlias, resolveRuntimeConfig, saveConfig, VERSION } from "../src/config.js";
 
@@ -304,3 +304,81 @@ test("resolveRuntimeConfig never forwards OPENAI_API_KEY to Agentik gateway or s
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("runOnboardingWizard supports AI Lokal / Custom Endpoint with optional API key", async () => {
+  const home = mkdtempSync(join(tmpdir(), "acode-onboard-local-"));
+  try {
+    const logs = [];
+    const errors = [];
+    const io = { log: (m) => logs.push(String(m)), error: (m) => errors.push(String(m)) };
+
+    // 1. Choose [2] Local -> [5] Tambah Endpoint Custom -> URL -> skip API key (empty) -> pick model #2
+    const answers = ["2", "5", "192.168.1.25:11434/v1/", "2"];
+    const config = { baseUrl: "https://api.agentik.my.id/v1", apiKey: "", model: "gemini-4-hydrogen", isLocal: false };
+    let probedArgs = null;
+
+    const ok = await runOnboardingWizard(config, io, {
+      ask: async () => answers.shift() ?? "",
+      askSecret: async () => "",
+      fetchModelsImpl: async (args) => {
+        probedArgs = args;
+        return {
+          ok: true,
+          models: [{ id: "llama3.1:8b" }, { id: "qwen2.5-coder:14b" }],
+        };
+      },
+      saveConfigImpl: (patch) => saveConfig(patch, home),
+      loadSavedConfigImpl: () => loadSavedConfig(home),
+    });
+
+    assert.equal(ok, true);
+    assert.equal(errors.length, 0);
+    assert.equal(config.isLocal, true);
+    assert.equal(config.baseUrl, "http://192.168.1.25:11434/v1");
+    assert.equal(config.apiKey, "");
+    assert.equal(config.model, "qwen2.5-coder:14b");
+    assert.equal(probedArgs.baseUrl, "http://192.168.1.25:11434/v1");
+    assert.equal(probedArgs.apiKey, "");
+
+    const saved = loadSavedConfig(home);
+    assert.equal(saved.localProvider.enabled, true);
+    assert.equal(saved.localProvider.baseUrl, "http://192.168.1.25:11434/v1");
+    assert.equal(saved.localProvider.apiKey, "");
+    assert.equal(saved.localProvider.model, "qwen2.5-coder:14b");
+
+    // 2. Direct local wizard with optional API key + offline server manual model entry
+    const directAnswers = ["https://my-vllm.example.com/v1", "deepseek-r1:14b"];
+    const config2 = { baseUrl: "", apiKey: "", model: "", isLocal: false };
+    const ok2 = await runLocalOnboardingWizard(config2, io, {
+      ask: async () => directAnswers.shift() ?? "",
+      askSecret: async () => "sk-custom-local-key",
+      fetchModelsImpl: async () => ({ ok: false, models: [], error: "ECONNREFUSED" }),
+      saveConfigImpl: (patch) => saveConfig(patch, home),
+    });
+
+    assert.equal(ok2, true);
+    assert.equal(config2.isLocal, true);
+    assert.equal(config2.baseUrl, "https://my-vllm.example.com/v1");
+    assert.equal(config2.apiKey, "sk-custom-local-key");
+    assert.equal(config2.model, "deepseek-r1:14b");
+
+    // 3. Switching back to Agentik Cloud via onboarding disables localProvider.enabled
+    const cloudAnswers = ["1", "2"];
+    const ok3 = await runOnboardingWizard(config2, io, {
+      ask: async () => cloudAnswers.shift() ?? "",
+      askSecret: async () => "agtk_live_testkey12345",
+      verifyApiKeyImpl: async () => ({ ok: true, status: 200 }),
+      saveConfigImpl: (patch) => saveConfig(patch, home),
+      loadSavedConfigImpl: () => loadSavedConfig(home),
+    });
+
+    assert.equal(ok3, true);
+    assert.equal(config2.isLocal, false);
+    assert.equal(config2.apiKey, "agtk_live_testkey12345");
+    assert.equal(config2.model, "gemini-4-neon");
+    assert.equal(loadSavedConfig(home).localProvider.enabled, false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+

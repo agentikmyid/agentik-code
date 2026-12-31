@@ -47,7 +47,7 @@ import {
   maybeAutoUpdateOnStartup,
 } from "./update.js";
 
-const KNOWN_CLI_COMMANDS = new Set(["login", "doctor", "models", "update", "help", "version"]);
+const KNOWN_CLI_COMMANDS = new Set(["login", "local", "doctor", "models", "update", "help", "version"]);
 
 export function parseCliArgs(argv) {
   const positionals = [];
@@ -124,7 +124,8 @@ Penggunaan (perintah: acode atau agentikcode):
   acode [options]                 Mulai sesi coding agent TUI interaktif di folder saat ini
   acode --resume [id]             Lanjutkan sesi percakapan terakhir (atau ID tertentu)
   acode -p "<tugas>" [options]    Mode one-shot (mendukung pipe stdin, cth: git diff | acode -p "review")
-  acode login                     Setup/ubah API Key Agentik (~/.agentik-code/config.json)
+  acode login                     Setup/ubah API Key Agentik atau AI Lokal (~/.agentik-code/config.json)
+  acode local                     Onboarding cepat AI Lokal / Custom Endpoint (Ollama, LM Studio, URL custom)
   acode models                    Lihat katalog 8 model AI terverifikasi & alias cepat
   acode doctor                    Cek konektivitas gateway & validitas API Key
   acode update [--check|-y|--auto-on|--auto-off]  Cek, install, atau atur auto-update startup
@@ -399,33 +400,210 @@ export async function promptMaskedSecret(
   });
 }
 
-async function runOnboardingWizard(config, io) {
+function createPromptAsk(deps = {}) {
+  if (typeof deps.ask === "function") {
+    return { ask: deps.ask, close: () => {} };
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  return {
+    ask: (question) => rl.question(question),
+    close: () => rl.close(),
+  };
+}
+
+export async function runLocalOnboardingWizard(config, io, deps = {}) {
+  const askSecret = typeof deps.askSecret === "function" ? deps.askSecret : promptMaskedSecret;
+  const fetchModelsImpl = typeof deps.fetchModelsImpl === "function" ? deps.fetchModelsImpl : fetchAvailableModels;
+  const saveConfigImpl = typeof deps.saveConfigImpl === "function" ? deps.saveConfigImpl : saveConfig;
+
+  io.log("");
+  io.log(style.cyan("┌─ ■ SETUP AI LOKAL / CUSTOM ENDPOINT ───────────────────────────────────────────┐"));
+  io.log(style.cyan("│") + " Hubungkan ke Ollama, LM Studio, llama.cpp, vLLM, atau endpoint OpenAI custom.  " + style.cyan("│"));
+  io.log(style.cyan("│") + " API Key bersifat OPSIONAL (cukup tekan Enter bila server tidak butuh key).     " + style.cyan("│"));
+  io.log(style.cyan("└────────────────────────────────────────────────────────────────────────────────┘"));
+  io.log("");
+
+  const presets = Object.values(LOCAL_PROVIDER_PRESETS);
+  io.log("Pilih server AI lokal atau tambah endpoint custom:");
+  presets.forEach((p, idx) => {
+    io.log(`  ${style.bold(`[${idx + 1}]`)} ${p.label.padEnd(14)} — ${style.cyan(p.baseUrl)}`);
+  });
+  io.log(`  ${style.bold(`[${presets.length + 1}]`)} ${"Tambah Endpoint Custom".padEnd(14)} — Masukkan URL sendiri (cth: http://192.168.1.10:11434/v1)`);
+
+  let name = "Local AI";
+  let baseUrl = "";
+
+  const step1 = createPromptAsk(deps);
+  try {
+    const rawPick = String((await step1.ask(`\nPilihan [1-${presets.length + 1} atau ketik URL langsung, default 1]: `)) ?? "").trim();
+    const pickLower = rawPick.toLowerCase();
+    const numPick = /^[1-9]\d*$/.test(rawPick) ? Number(rawPick) : 0;
+
+    if (!rawPick || numPick === 1) {
+      name = presets[0].label;
+      baseUrl = presets[0].baseUrl;
+    } else if (numPick >= 2 && numPick <= presets.length) {
+      const chosen = presets[numPick - 1];
+      name = chosen.label;
+      baseUrl = chosen.baseUrl;
+    } else {
+      let customUrlRaw = rawPick;
+      if (numPick === presets.length + 1 || ["custom", "tambah", "url"].includes(pickLower)) {
+        customUrlRaw = String((await step1.ask("Masukkan Base URL endpoint (cth: http://127.0.0.1:11434/v1): ")) ?? "").trim();
+      } else if (LOCAL_PROVIDER_PRESETS[pickLower]) {
+        const chosen = LOCAL_PROVIDER_PRESETS[pickLower];
+        name = chosen.label;
+        baseUrl = chosen.baseUrl;
+      }
+
+      if (!baseUrl) {
+        if (!customUrlRaw) {
+          io.error(style.red("Setup dibatalkan — URL endpoint belum diisi."));
+          return false;
+        }
+        const withProto = /^https?:\/\//i.test(customUrlRaw) ? customUrlRaw : `http://${customUrlRaw}`;
+        try {
+          const parsed = new URL(withProto);
+          if (!parsed.hostname) throw new Error("invalid host");
+          baseUrl = parsed.toString().replace(/\/+$/, "");
+          name = `Custom (${parsed.host})`;
+        } catch {
+          io.error(style.red(`URL endpoint tidak valid: ${customUrlRaw}`));
+          return false;
+        }
+      }
+    }
+  } finally {
+    step1.close();
+  }
+
+  io.log(style.dim(`Endpoint dipilih: ${name} (${baseUrl})`));
+  const rawKey = String((await askSecret("API Key (opsional — tekan Enter untuk lewati): ")) ?? "").trim();
+  const apiKey = ["none", "-", "empty", "null"].includes(rawKey.toLowerCase()) ? "" : rawKey;
+  if (apiKey) {
+    io.log(style.dim(`API Key diterima: ${maskApiKey(apiKey)}`));
+  } else {
+    io.log(style.dim("API Key dilewati (tanpa Authorization header)."));
+  }
+
+  io.log(style.dim(`Memeriksa endpoint ${baseUrl}/models...`));
+  const probe = await fetchModelsImpl({
+    baseUrl,
+    apiKey,
+    isLocal: true,
+    timeoutMs: 4000,
+  });
+
+  let model = "";
+  const step2 = createPromptAsk(deps);
+  try {
+    if (probe?.ok && Array.isArray(probe.models) && probe.models.length > 0) {
+      const shown = probe.models.slice(0, 10);
+      io.log(style.green(`[OK] Terhubung! ${probe.models.length} model terdeteksi:`));
+      shown.forEach((m, idx) => {
+        io.log(`  ${style.bold(`[${idx + 1}]`)} ${style.cyan(m.id)}`);
+      });
+      if (probe.models.length > shown.length) {
+        io.log(style.dim(`  ... dan ${probe.models.length - shown.length} model lainnya (bisa pilih di Ctrl+P)`));
+      }
+      const modelPick = String((await step2.ask(`\nPilih nomor model atau ketik nama model [default 1]: `)) ?? "").trim();
+      if (!modelPick) {
+        model = shown[0].id;
+      } else if (/^[1-9]\d*$/.test(modelPick) && Number(modelPick) <= shown.length) {
+        model = shown[Number(modelPick) - 1].id;
+      } else {
+        model = modelPick;
+      }
+    } else {
+      io.log(
+        style.yellow(
+          `[!] Belum bisa mengambil daftar model (${probe?.error || "server belum aktif"}), konfigurasi tetap bisa disimpan.`
+        )
+      );
+      const fallbackModel = config.localProvider?.model || "qwen2.5-coder:7b";
+      const typedModel = String((await step2.ask(`Masukkan nama model [default ${fallbackModel}]: `)) ?? "").trim();
+      model = typedModel || fallbackModel;
+    }
+  } finally {
+    step2.close();
+  }
+
+  const nextLocal = {
+    enabled: true,
+    name,
+    baseUrl,
+    apiKey,
+    model,
+  };
+  const { filePath } = saveConfigImpl({ localProvider: nextLocal });
+  config.baseUrl = baseUrl;
+  config.apiKey = apiKey;
+  config.model = model;
+  config.isLocal = true;
+  config.localProvider = nextLocal;
+
+  const keySummary = apiKey ? maskApiKey(apiKey) : "tanpa key";
+  io.log(style.green(`\n[OK] Tersimpan di ${filePath}.`));
+  io.log(style.dim(`     Provider: ${name} | Endpoint: ${baseUrl} | Model: ${model} | Key: ${keySummary}`));
+  io.log(style.dim("     Tips: ketik /local off di dalam sesi untuk kembali ke Agentik Cloud.\n"));
+  return true;
+}
+
+export async function runOnboardingWizard(config, io, deps = {}) {
+  if (deps.initialMode === "local") {
+    return runLocalOnboardingWizard(config, io, deps);
+  }
+
+  const askSecret = typeof deps.askSecret === "function" ? deps.askSecret : promptMaskedSecret;
+  const verifyApiKeyImpl = typeof deps.verifyApiKeyImpl === "function" ? deps.verifyApiKeyImpl : verifyApiKey;
+  const saveConfigImpl = typeof deps.saveConfigImpl === "function" ? deps.saveConfigImpl : saveConfig;
+  const loadSavedConfigImpl = typeof deps.loadSavedConfigImpl === "function" ? deps.loadSavedConfigImpl : loadSavedConfig;
+
   io.log("");
   io.log(style.yellow("┌─ ■ SELAMAT DATANG DI AGENTIK CODE ─────────────────────────────────────────────┐"));
   io.log(style.yellow("│") + " Setup cepat 30 detik (cukup sekali, untuk pemula maupun profesional):          " + style.yellow("│"));
-  io.log(style.yellow("│") + " 1. Buka dashboard Agentik: " + style.cyan(ENDPOINTS.dashboard) + "                     " + style.yellow("│"));
-  io.log(style.yellow("│") + " 2. Salin API Key Anda (format agtk_live_...) lalu tempel di bawah ini.         " + style.yellow("│"));
-  io.log(style.yellow("│") + " 3. Mode default adalah SAFE — agent selalu minta izin sebelum ubah file.       " + style.yellow("│"));
+  io.log(style.yellow("│") + " 1. Agentik Cloud : " + style.cyan(ENDPOINTS.dashboard) + " (QRIS, 8+ model AI)      " + style.yellow("│"));
+  io.log(style.yellow("│") + " 2. AI Lokal      : Ollama, LM Studio, llama.cpp, vLLM, atau endpoint custom.   " + style.yellow("│"));
+  io.log(style.yellow("│") + " 3. Mode default  : SAFE — agent selalu minta izin sebelum ubah file.           " + style.yellow("│"));
   io.log(style.yellow("└────────────────────────────────────────────────────────────────────────────────┘"));
   io.log("");
 
-  const key = await promptMaskedSecret("Tempel Agentik API Key (agtk_live_...): ");
+  io.log("Pilih sumber AI:");
+  io.log(`  ${style.bold("[1]")} Agentik Cloud (${style.cyan("api.agentik.my.id")})  — Rekomendasi, 8+ model AI`);
+  io.log(`  ${style.bold("[2]")} AI Lokal / Custom Endpoint           — Ollama, LM Studio, URL custom (API Key opsional)`);
+
+  let modeChoice = "";
+  const modeStep = createPromptAsk(deps);
+  try {
+    modeChoice = String((await modeStep.ask("\nPilihan [1-2, default 1]: ")) ?? "").trim().toLowerCase();
+  } finally {
+    modeStep.close();
+  }
+
+  if (["2", "local", "lokal", "custom"].includes(modeChoice)) {
+    return runLocalOnboardingWizard(config, io, deps);
+  }
+
+  io.log("");
+  const key = String((await askSecret("Tempel Agentik API Key (agtk_live_...): ")) ?? "").trim();
   if (!key) {
     io.error(style.red("Setup dibatalkan — API Key belum diisi."));
     return false;
   }
   io.log(style.dim(`Key diterima: ${maskApiKey(key)}`));
 
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
+  const saved = loadSavedConfigImpl();
+  const cloudBaseUrl = (saved.baseUrl || ENDPOINTS.openaiBaseUrl).replace(/\/+$/, "");
 
+  const step = createPromptAsk(deps);
+  try {
     io.log(style.dim("Memeriksa API Key ke api.agentik.my.id..."));
-    const check = await verifyApiKey(config.baseUrl, key);
+    const check = await verifyApiKeyImpl(cloudBaseUrl, key);
     if (check.ok) {
       io.log(style.green("[OK] API Key terverifikasi dan siap dipakai!"));
     } else if (check.status === 401) {
       io.log(style.yellow("[!] API Key ditolak gateway (HTTP 401). Cek ulang key Anda di dashboard."));
-      const cont = (await rl.question("Tetap simpan key ini? [y/N]: ")).trim().toLowerCase();
+      const cont = String((await step.ask("Tetap simpan key ini? [y/N]: ")) ?? "").trim().toLowerCase();
       if (cont !== "y" && cont !== "yes") return false;
     } else {
       io.log(style.yellow(`[!] Belum bisa verifikasi online (${check.error || `HTTP ${check.status}`}), key tetap bisa disimpan.`));
@@ -437,7 +615,7 @@ async function runOnboardingWizard(config, io) {
     io.log(`  ${style.bold("[3]")} Deep Thinking         — ${style.cyan("gemini-4-neon-thinking")}`);
     io.log(`  ${style.bold("[4]")} Coding Backend Cepat  — ${style.cyan("deepseek-v4.1-flash")}`);
 
-    const pick = (await rl.question("\nPilihan [1-4, default 1]: ")).trim();
+    const pick = String((await step.ask("\nPilihan [1-4, default 1]: ")) ?? "").trim();
     const presetMap = {
       "1": "gemini-4-hydrogen",
       "2": "gemini-4-neon",
@@ -446,17 +624,30 @@ async function runOnboardingWizard(config, io) {
     };
     const model = presetMap[pick] || (pick ? resolveModelAlias(pick) : DEFAULT_MODEL);
 
-    const { filePath } = saveConfig({ apiKey: key, model });
+    const patch = { apiKey: key, model };
+    if (saved.localProvider?.enabled) {
+      patch.localProvider = { ...saved.localProvider, enabled: false };
+    }
+    const { filePath } = saveConfigImpl(patch);
+    config.baseUrl = cloudBaseUrl;
     config.apiKey = key;
     config.model = model;
+    config.isLocal = false;
+    if (patch.localProvider) config.localProvider = patch.localProvider;
     io.log(style.green(`\n[OK] Tersimpan di ${filePath}. Membuka Agentik Code...\n`));
     return true;
   } finally {
-    rl.close();
+    step.close();
   }
 }
 
 async function runLogin(flags, io) {
+  if (flags.local) {
+    const config = resolveRuntimeConfig(flags);
+    const ok = await runLocalOnboardingWizard(config, io);
+    return ok ? 0 : 1;
+  }
+
   let key = typeof flags.key === "string" ? flags.key.trim() : "";
   let model = flags.model ? resolveModelAlias(flags.model) : undefined;
 
@@ -636,6 +827,12 @@ export async function runCli(
 
   if (command === "login") {
     return runLogin(flags, io);
+  }
+
+  if (command === "local") {
+    const localCfg = resolveRuntimeConfig(flags);
+    const ok = await runLocalOnboardingWizard(localCfg, io);
+    return ok ? 0 : 1;
   }
 
   const config = resolveRuntimeConfig(flags);

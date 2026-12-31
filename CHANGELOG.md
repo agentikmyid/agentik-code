@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.46] - 2026-12-31
+
+### Features
+- Added interactive onboarding for **AI Lokal / Custom Endpoint** (`runLocalOnboardingWizard` in `src/cli.js`), accessible directly via `acode local`, `acode login --local`, or by choosing option `[2]` during first-run onboarding / `acode login`.
+- Supports quick presets (Ollama, LM Studio, llama.cpp, vLLM), adding a custom OpenAI-compatible endpoint URL, **optional API Key** (press Enter to skip without sending an `Authorization` header), and automatic `/models` probing with manual fallback.
+- Added unit tests in `test/config-cli.test.js` covering custom local onboarding with and without API key, offline fallback, and switching back to Agentik Cloud.
+
 ## [2.2.45] - 2026-12-30
 
 ### UI & Branding
