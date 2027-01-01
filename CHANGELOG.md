@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.52] - 2027-01-02
+
+### Improvements (TUI / Sidebar)
+- Added a compact 1-line persistent memory status indicator (`Memory: N proj · M global`, `Memory: ON (0)`, or `Memory: OFF`) to the `WORKSPACE` section in `src/tui/ink/Sidebar.js`.
+- Cached `memoryCounts` in `src/tui/ink/App.js` state and wired it into `sidebarRenderKey` so the sidebar refreshes live on startup, workspace switches, session resume, `/remember`, `/memory`, and `memory_updated` events without reading disk on every render frame.
+- Added a unit test in `test/tui.test.js` covering empty, populated, and OFF sidebar memory indicator states.
+
 ## [2.2.51] - 2027-01-02
 
 ### Features (Persistent Auto-Memory)

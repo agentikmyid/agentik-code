@@ -21,6 +21,7 @@ import {
   addMemoryEntry,
   clearMemoryScope,
   formatMemorySummary,
+  loadMemoryEntries,
   removeMemoryEntry,
 } from "../../memory.js";
 import {
@@ -397,6 +398,9 @@ export function AgentikTuiView({ state, cols = 100, rows = 30, onLayout, onTraje
         state.config?.planMode ? 1 : 0,
         Array.isArray(state.pendingAttachments) ? state.pendingAttachments.length : 0,
         state.hasAgentsMd ? 1 : 0,
+        state.config?.autoMemory !== false ? 1 : 0,
+        state.memoryCounts?.project || 0,
+        state.memoryCounts?.global || 0,
         state.workspaceName || "",
         state.gitBranch || "",
         state.undoCount || 0,
@@ -544,6 +548,17 @@ export function AgentikTuiApp({
   const draggingScrollbarRef = useRef(false);
   const selectionDragRef = useRef(null);
 
+  const readMemoryCounts = (wsRoot, home) => {
+    try {
+      return {
+        project: loadMemoryEntries("project", wsRoot, home).length,
+        global: loadMemoryEntries("global", wsRoot, home).length,
+      };
+    } catch {
+      return { project: 0, global: 0 };
+    }
+  };
+
   // Mutable state ref + tick counter for fast batched Ink re-renders
   const stateRef = useRef(null);
   if (!stateRef.current) {
@@ -560,6 +575,7 @@ export function AgentikTuiApp({
       gitChangedFiles: readGitChangedFiles(initialWorkspaceRoot),
       workspaceFiles: collectWorkspaceFiles(initialWorkspaceRoot),
       hasAgentsMd: hasProjectInstructions(initialWorkspaceRoot),
+      memoryCounts: readMemoryCounts(initialWorkspaceRoot, config.memoryHome),
       undoCount: 0,
       sidebarOpen: true,
       mouseMode: true,
@@ -1013,7 +1029,7 @@ export function AgentikTuiApp({
       sessionIdRef.current = createSessionId();
       sessionTitleRef.current = "";
       messagesRef.current.length = 0;
-      messagesRef.current.push({ role: "system", content: buildSystemPrompt(nextRoot, { autoMemory: config.autoMemory !== false }) });
+      messagesRef.current.push({ role: "system", content: buildSystemPrompt(nextRoot, { autoMemory: config.autoMemory !== false, memoryHome: config.memoryHome }) });
 
       st.workspaceRoot = nextRoot;
       st.workspaceName = basename(nextRoot) || nextRoot;
@@ -1021,6 +1037,7 @@ export function AgentikTuiApp({
       st.gitChangedFiles = readGitChangedFiles(nextRoot);
       st.workspaceFiles = collectWorkspaceFiles(nextRoot);
       st.hasAgentsMd = hasProjectInstructions(nextRoot);
+      st.memoryCounts = readMemoryCounts(nextRoot, config.memoryHome);
       st.undoCount = 0;
       usageTotals.prompt = 0;
       usageTotals.completion = 0;
@@ -1063,6 +1080,7 @@ export function AgentikTuiApp({
         st.gitChangedFiles = readGitChangedFiles(nextRoot);
         st.workspaceFiles = collectWorkspaceFiles(nextRoot);
         st.hasAgentsMd = hasProjectInstructions(nextRoot);
+        st.memoryCounts = readMemoryCounts(nextRoot, config.memoryHome);
         st.undoCount = 0;
       }
       sessionIdRef.current = loaded.id;
@@ -1538,6 +1556,7 @@ export function AgentikTuiApp({
               memoryHome: config.memoryHome,
             });
           }
+          st.memoryCounts = readMemoryCounts(workspaceRootRef.current, config.memoryHome);
           const scopeLabel = scope === "global" ? "global" : "proyek";
           const verb = res.updated ? "diperbarui" : "disimpan";
           showToast(`🧠 Memori ${scopeLabel} ${verb}: ${res.entry.text.slice(0, 60)}`, 3200);
@@ -1547,6 +1566,7 @@ export function AgentikTuiApp({
         case "/memory": {
           const rawArg = String(arg || "").trim();
           const refreshSysPrompt = () => {
+            st.memoryCounts = readMemoryCounts(workspaceRootRef.current, config.memoryHome);
             if (messagesRef.current?.[0]?.role === "system") {
               messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
                 autoMemory: config.autoMemory !== false,
@@ -2278,6 +2298,7 @@ export function AgentikTuiApp({
                 const verb = ev.action === "delete" ? "dihapus" : ev.updated ? "diperbarui" : "disimpan";
                 const snippet = String(ev.text || "").slice(0, 64);
                 showToast(`🧠 Memori ${scopeLabel} ${verb}: ${snippet}`, 3600);
+                st.memoryCounts = readMemoryCounts(workspaceRootRef.current, config.memoryHome);
                 if (messagesRef.current?.[0]?.role === "system") {
                   messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
                     autoMemory: config.autoMemory !== false,

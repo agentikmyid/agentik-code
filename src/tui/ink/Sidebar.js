@@ -155,7 +155,7 @@ function SidebarBase({ state, palette, height = 24 }) {
   const safeHeight = Math.max(4, Number(height) || 24);
   const innerHeight = Math.max(2, safeHeight - 2);
   const sessionLines = 5 + (cachedTok > 0 ? 1 : 0) + (modeBadges.length > 0 ? 1 : 0);
-  const workspaceLines = 3;
+  const workspaceLines = 4;
   const dividerLines = 2;
   const modifiedHeaderLines = 1;
   const footerLines = 2;
@@ -236,6 +236,15 @@ function SidebarBase({ state, palette, height = 24 }) {
         { mode }
       )
   );
+  const autoMemoryEnabled = state.config?.autoMemory !== false;
+  const memProj = Math.max(0, Number(state.memoryCounts?.project) || 0);
+  const memGlob = Math.max(0, Number(state.memoryCounts?.global) || 0);
+  const memStatus = !autoMemoryEnabled
+    ? paint('OFF', palette.muted, { mode })
+    : memProj + memGlob > 0
+      ? paint(clip(memProj + ' proj · ' + memGlob + ' global', INNER_WIDTH - 8), palette.emerald, { mode })
+      : paint('ON (0)', palette.emerald, { mode });
+  rows.push(paint('Memory: ', palette.muted, { mode }) + memStatus);
   rows.push(paint(DIVIDER, palette.border, { dim: true, mode }));
   rows.push(
     paint(

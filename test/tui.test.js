@@ -3056,6 +3056,46 @@ test("Ink TUI handles /remember and /memory commands with toast notifications an
   }
 });
 
+test("Sidebar renders compact 1-line memory indicator for empty, populated, and OFF states", async () => {
+  const { AgentikTuiView } = await import("../src/tui/ink/App.js");
+  const makeState = (autoMemory, memoryCounts) => ({
+    workspaceName: "demo-app",
+    gitBranch: "main",
+    gitChangedFiles: [],
+    workspaceFiles: ["AGENTS.md", "src/index.js"],
+    hasAgentsMd: true,
+    memoryCounts,
+    sidebarOpen: true,
+    config: { model: "gemini-4-hydrogen", autoMemory },
+    usageTotals: { prompt: 100, completion: 50, total: 150 },
+    timeline: [],
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+  });
+
+  const emptyView = renderInk(React.createElement(AgentikTuiView, { state: makeState(true, { project: 0, global: 0 }), cols: 110, rows: 24 }));
+  try {
+    assert.match(stripAnsi(emptyView.lastFrame() || ""), /Memory: ON \(0\)/);
+  } finally {
+    emptyView.unmount();
+  }
+
+  const popView = renderInk(React.createElement(AgentikTuiView, { state: makeState(true, { project: 3, global: 2 }), cols: 110, rows: 24 }));
+  try {
+    assert.match(stripAnsi(popView.lastFrame() || ""), /Memory: 3 proj · 2 global/);
+  } finally {
+    popView.unmount();
+  }
+
+  const offView = renderInk(React.createElement(AgentikTuiView, { state: makeState(false, { project: 3, global: 2 }), cols: 110, rows: 24 }));
+  try {
+    assert.match(stripAnsi(offView.lastFrame() || ""), /Memory: OFF/);
+  } finally {
+    offView.unmount();
+  }
+});
+
 
 
 
