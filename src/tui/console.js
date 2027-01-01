@@ -28,13 +28,24 @@ export function copyToClipboard(text) {
     return { ok: false, error: "Gagal menjalankan pbcopy." };
   }
 
-  const linuxTools = [
-    ["wl-copy", []],
-    ["xclip", ["-selection", "clipboard"]],
-    ["xsel", ["--clipboard", "--input"]],
-  ];
+  const linuxTools = process.env.WAYLAND_DISPLAY
+    ? [
+        ["wl-copy", []],
+        ["xclip", ["-selection", "clipboard"]],
+        ["xsel", ["--clipboard", "--input"]],
+      ]
+    : [
+        ["xclip", ["-selection", "clipboard"]],
+        ["xsel", ["--clipboard", "--input"]],
+        ["wl-copy", []],
+      ];
   for (const [cmd, args] of linuxTools) {
-    const res = spawnSync(cmd, args, { input: content, encoding: "utf8", timeout: 3000 });
+    const res = spawnSync(cmd, args, {
+      input: content,
+      encoding: "utf8",
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 3000,
+    });
     if (!res.error && res.status === 0) return { ok: true };
   }
   return { ok: false, error: "Utility clipboard (wl-copy/xclip/xsel) tidak tersedia." };

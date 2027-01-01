@@ -261,6 +261,12 @@ function killProcessTree(child) {
         stdio: "ignore",
         windowsHide: true,
       });
+    } else if (child.pid) {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        child.kill("SIGTERM");
+      }
     } else {
       child.kill("SIGTERM");
     }
@@ -382,6 +388,7 @@ export function createMcpServerClient(serverConfig) {
     const proc = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: serverConfig.cwd,
       env,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments || undefined,

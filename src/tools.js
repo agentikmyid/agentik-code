@@ -782,6 +782,17 @@ export function runCommandTool(workspaceRoot, args = {}, options = {}) {
       killProcessTree(child);
       const forceTimer = setTimeout(() => {
         if (!settled) {
+          if (process.platform !== "win32" && child.pid) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
+          }
           settled = true;
           cleanup();
           const err = new Error("Perintah dibatalkan oleh user.");

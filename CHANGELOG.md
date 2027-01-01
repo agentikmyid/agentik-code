@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.47] - 2027-01-01
+
+### Bug Fixes (Linux / POSIX)
+- Fixed Linux clipboard copying (`copyToClipboard` in `src/tui/console.js`) potentially hanging until the 3-second timeout when `xclip` or `wl-copy` forks in the background by setting `stdio: ["pipe", "ignore", "ignore"]` and preferring `wl-copy` on Wayland (`WAYLAND_DISPLAY`) vs `xclip`/`xsel` on X11.
+- Escalated aborted commands in `runCommandTool` (`src/tools.js`) to `SIGKILL` on the POSIX process group (`-child.pid`) after the 1500 ms grace period, preventing orphan processes when a child ignores `SIGTERM`.
+- Spawned stdio MCP servers with `detached: true` on non-Windows platforms and updated `killProcessTree` (`src/mcp.js`) to terminate the entire POSIX process group (`-child.pid`) on shutdown.
+
 ## [2.2.46] - 2026-12-31
 
 ### Features
