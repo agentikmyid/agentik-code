@@ -10,6 +10,7 @@ import {
   runPostEditHooks,
   trustProjectHooks,
 } from "./hooks.js";
+import { formatMemoryForSystemPrompt } from "./memory.js";
 import {
   compactConversation,
   compactConversationWithLlm,
@@ -27,6 +28,7 @@ import {
   hasShellChaining,
   isDangerousCommand,
   listDirTool,
+  MEMORY_TOOLS,
   MUTATING_TOOLS,
   resolveInsideWorkspace,
   TOOL_SCHEMAS,
@@ -99,7 +101,8 @@ export function hasProjectInstructions(workspaceRoot) {
   });
 }
 
-export function buildSystemPrompt(workspaceRoot) {
+export function buildSystemPrompt(workspaceRoot, options = {}) {
+  const autoMemory = options.autoMemory !== false;
   let tree = "";
   try {
     tree = listDirTool(workspaceRoot, { path: ".", max_depth: 2 });
@@ -115,13 +118,18 @@ export function buildSystemPrompt(workspaceRoot) {
     }
   }
 
+  const memoryContext = formatMemoryForSystemPrompt(workspaceRoot, {
+    enabled: autoMemory,
+    home: options.memoryHome,
+  });
+
   const isWin = process.platform === "win32";
   const shellInfo = isWin
     ? `Windows (${process.env.ComSpec || "cmd.exe"}) — JANGAN pakai utilitas POSIX/bash seperti ls, cat, grep, rm -rf; gunakan tools bawaan (list_dir, search_files, read_file) atau perintah cross-platform/Windows (node, npm, git, dir).`
     : `POSIX (${process.env.SHELL || "/bin/sh"})`;
   const gitContext = readGitContext(workspaceRoot);
 
-  return [
+  const rules = [
     "Kamu adalah Agentik Code, autonomous AI coding agent berbasis terminal yang dijalankan melalui API Gateway Agentik.my.id.",
     "Aturan kerja:",
     "1. Selalu baca file atau cari codebase dengan tools sebelum membuat asumsi tentang kode.",
@@ -129,6 +137,15 @@ export function buildSystemPrompt(workspaceRoot) {
     "3. Gunakan SELALU edit_file atau write_file untuk membuat/mengubah file — JANGAN gunakan run_command (seperti node -e, python -c, sed, atau PowerShell) untuk mengedit file agar preview diff, /undo, dan post_edit hooks tetap bekerja.",
     "4. Lakukan perubahan minimal, bersih, dan terverifikasi (jalankan test/lint bila relevan).",
     "5. Jawab ringkas, jelas, dan langsung pada inti persoalan dalam bahasa yang sama dengan user.",
+  ];
+  if (autoMemory) {
+    rules.push(
+      "6. Memori Persisten: bila user menyampaikan preferensi/aturan kerja yang berlaku jangka panjang, atau setelah menyelesaikan bugfix/keputusan arsitektur penting yang berguna di sesi berikutnya, simpan ringkasannya dengan `save_memory` (JANGAN pernah menyimpan secret, API key, token, password, atau detail sepele sekali pakai). Hapus memori yang usang dengan `delete_memory`."
+    );
+  }
+
+  return [
+    ...rules,
     "",
     `Workspace Root: ${workspaceRoot}`,
     `Platform: ${process.platform}`,
@@ -138,6 +155,7 @@ export function buildSystemPrompt(workspaceRoot) {
     "Struktur file awal:",
     tree.slice(0, 3000),
     projectRules,
+    memoryContext,
   ]
     .filter((line) => line !== "")
     .join("\n");
@@ -169,6 +187,10 @@ export function summarizeToolCall(name, args = {}) {
       return `web_fetch(${clipText(args.url, 100)})`;
     case "run_command":
       return `run_command("${clipText(args.command, 110)}")`;
+    case "save_memory":
+      return `save_memory(${args.scope === "global" ? "global" : "project"}: ${clipText(args.content ?? args.text, 80)})`;
+    case "delete_memory":
+      return `delete_memory(${args.scope === "global" ? "global" : "project"}: ${clipText(args.query || args.index, 60)})`;
     default:
       return `${name}(${clipText(JSON.stringify(args), 110)})`;
   }
@@ -623,7 +645,11 @@ export async function runAgentTurn({
         model: config.model,
         messages,
         tools: (() => {
-          const combined = mcpManager ? [...TOOL_SCHEMAS, ...mcpManager.getToolSchemas()] : TOOL_SCHEMAS;
+          const baseSchemas =
+            config.autoMemory === false
+              ? TOOL_SCHEMAS.filter((t) => !MEMORY_TOOLS.has(t.function?.name))
+              : TOOL_SCHEMAS;
+          const combined = mcpManager ? [...baseSchemas, ...mcpManager.getToolSchemas()] : baseSchemas;
           return config.planMode ? combined.filter((t) => !isMutatingTool(t.function?.name, mcpManager)) : combined;
         })(),
         stream: config.stream,
@@ -877,7 +903,19 @@ export async function runAgentTurn({
 
           const toolT0 = performance.now();
           try {
-            const rawResult = await executeTool(workspaceRoot, toolName, parsedArgs, { signal, mcpManager });
+            const rawResult = await executeTool(workspaceRoot, toolName, parsedArgs, {
+              signal,
+              mcpManager,
+              memoryHome: config.memoryHome,
+              onMemoryUpdated: (info) => {
+                emit({ type: "memory_updated", ...info });
+                if (!quiet) {
+                  const scopeLabel = info.scope === "global" ? "global" : "proyek";
+                  const verb = info.action === "delete" ? "dihapus" : info.updated ? "diperbarui" : "disimpan";
+                  io.log(style.cyan(`  🧠 Memori ${scopeLabel} ${verb}: ${info.text}`));
+                }
+              },
+            });
             const result = loopCheck.action === "warn" ? `${loopCheck.warning}\n\n${rawResult}` : rawResult;
             const toolDurationMs = Math.round(performance.now() - toolT0);
             emit({ type: "tool_end", id: tc.id, name: toolName, ok: true, result, durationMs: toolDurationMs });
@@ -1071,6 +1109,15 @@ export async function runAgentTurn({
         let result = await executeTool(workspaceRoot, toolName, parsedArgs, {
           signal,
           mcpManager,
+          memoryHome: config.memoryHome,
+          onMemoryUpdated: (info) => {
+            emit({ type: "memory_updated", ...info });
+            if (!quiet) {
+              const scopeLabel = info.scope === "global" ? "global" : "proyek";
+              const verb = info.action === "delete" ? "dihapus" : info.updated ? "diperbarui" : "disimpan";
+              io.log(style.cyan(`  🧠 Memori ${scopeLabel} ${verb}: ${info.text}`));
+            }
+          },
           onOutput: (chunk) => {
             emit({ type: "tool_output_delta", id: tc.id, name: toolName, chunk });
           },

@@ -263,6 +263,16 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
 
   const autoCompact = saved.autoCompact !== false;
 
+  const envAutoMemory =
+    env.AGENTIK_AUTO_MEMORY !== undefined
+      ? !["0", "false", "off", "no"].includes(String(env.AGENTIK_AUTO_MEMORY).trim().toLowerCase())
+      : undefined;
+  const autoMemory = flags["no-memory"]
+    ? false
+    : envAutoMemory !== undefined
+      ? envAutoMemory
+      : saved.autoMemory !== false;
+
   return {
     apiKey,
     baseUrl,
@@ -280,6 +290,7 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
     autoCompact,
     autoCompactTokenLimit,
     autoCompactThreshold,
+    autoMemory,
     mcpServers,
   };
 }

@@ -4,6 +4,17 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.51] - 2027-01-02
+
+### Features (Persistent Auto-Memory)
+- Added local persistent memory storage (`src/memory.js`) under `~/.agentik-code/memory/` with isolated per-workspace project memory and cross-repo global user preferences, automatic deduplication, entry/prompt size caps, and a built-in secret guard blocking API keys, tokens, passwords, private keys, and credentialed database URLs.
+- Added `save_memory` and `delete_memory` AI tools (`src/tools.js`, `src/agent.js`) with automatic system prompt injection and TUI toast notifications (`memory_updated`), enabled by default and configurable via `--no-memory`, `AGENTIK_AUTO_MEMORY`, or `/memory on|off` (`src/config.js`).
+- Added `/memory` (`list|on|off|add|del|clear`) and `/remember [global] <note>` slash commands in both the Ink TUI (`src/tui/ink/App.js`, `src/tui/constants.js`) and classic REPL (`src/cli.js`).
+- Added unit and Ink TUI integration tests in `test/memory.test.js` and `test/tui.test.js`.
+
+### Bug Fixes (TUI)
+- Deduplicated inline markdown link rendering (`renderInlineMarkdown`) when the link label matches the target URL.
+
 ## [2.2.50] - 2027-01-01
 
 ### Improvements (Onboarding / Login Wizard)

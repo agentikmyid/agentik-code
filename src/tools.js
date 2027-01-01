@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { addMemoryEntry, removeMemoryEntry } from "./memory.js";
 
 export const IGNORED_DIRS = new Set([
   ".git",
@@ -31,6 +32,7 @@ export const IGNORED_DIRS = new Set([
 ]);
 
 export const MUTATING_TOOLS = new Set(["write_file", "edit_file", "delete_file", "move_file", "run_command"]);
+export const MEMORY_TOOLS = new Set(["save_memory", "delete_memory"]);
 
 const DANGEROUS_COMMAND_PATTERNS = [
   /(?:^|[;&|]\s*)rm\s+[^\n]*-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)/i,
@@ -350,6 +352,53 @@ export const TOOL_SCHEMAS = Object.freeze([
           timeout_ms: { type: "integer", description: "Timeout in milliseconds (default 30000)." },
         },
         required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "save_memory",
+      description:
+        "Save a concise, lasting preference, architectural decision, workflow rule, or non-trivial bugfix lesson to local persistent memory (~/.agentik-code/memory). Never store secrets, API keys, passwords, or trivial one-off facts.",
+      parameters: {
+        type: "object",
+        properties: {
+          content: {
+            type: "string",
+            description: "Single-line concise note to remember across sessions (max 280 chars).",
+          },
+          scope: {
+            type: "string",
+            enum: ["project", "global"],
+            description: "'project' for repo-specific facts/decisions (default), 'global' for cross-repo user preferences.",
+          },
+          category: {
+            type: "string",
+            enum: ["preference", "decision", "bugfix", "architecture", "workflow", "note"],
+            description: "Category of the memory entry (default 'note').",
+          },
+        },
+        required: ["content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_memory",
+      description: "Remove an outdated or incorrect entry from local persistent memory by keyword or 1-based index.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Keyword or substring of the memory entry to remove." },
+          index: { type: "integer", description: "Optional 1-based index of the memory entry to remove." },
+          scope: {
+            type: "string",
+            enum: ["project", "global"],
+            description: "Memory scope ('project' or 'global', default 'project').",
+          },
+        },
       },
     },
   },
@@ -1090,6 +1139,51 @@ export async function webFetchTool(args = {}, options = {}) {
   }
 }
 
+export function saveMemoryTool(workspaceRoot, args = {}, options = {}) {
+  const res = addMemoryEntry({
+    text: args.content ?? args.text ?? "",
+    scope: args.scope === "global" ? "global" : "project",
+    category: args.category || "note",
+    workspaceRoot,
+    home: options.memoryHome,
+  });
+  if (!res.ok) {
+    return `Gagal menyimpan memori: ${res.error}`;
+  }
+  options.onMemoryUpdated?.({
+    action: "save",
+    scope: res.scope,
+    category: res.entry.category,
+    text: res.entry.text,
+    updated: res.updated,
+    totalCount: res.totalCount,
+  });
+  const scopeLabel = res.scope === "global" ? "global" : "proyek";
+  return `Memori ${scopeLabel} ${res.updated ? "diperbarui" : "disimpan"} [${res.entry.category}]: ${res.entry.text} (total: ${res.totalCount})`;
+}
+
+export function deleteMemoryTool(workspaceRoot, args = {}, options = {}) {
+  const res = removeMemoryEntry({
+    scope: args.scope === "global" ? "global" : "project",
+    index: args.index,
+    query: args.query,
+    workspaceRoot,
+    home: options.memoryHome,
+  });
+  if (!res.ok) {
+    return `Gagal menghapus memori: ${res.error}`;
+  }
+  options.onMemoryUpdated?.({
+    action: "delete",
+    scope: res.scope,
+    category: res.removed.category,
+    text: res.removed.text,
+    remainingCount: res.remainingCount,
+  });
+  const scopeLabel = res.scope === "global" ? "global" : "proyek";
+  return `Memori ${scopeLabel} dihapus: ${res.removed.text} (sisa: ${res.remainingCount})`;
+}
+
 export async function executeTool(workspaceRoot, name, args, options = {}) {
   switch (name) {
     case "list_dir":
@@ -1110,6 +1204,10 @@ export async function executeTool(workspaceRoot, name, args, options = {}) {
       return webFetchTool(args, options);
     case "run_command":
       return runCommandTool(workspaceRoot, args, options);
+    case "save_memory":
+      return saveMemoryTool(workspaceRoot, args, options);
+    case "delete_memory":
+      return deleteMemoryTool(workspaceRoot, args, options);
     default:
       if (options?.mcpManager?.hasTool?.(name)) {
         return options.mcpManager.callTool(name, args, { signal: options.signal });

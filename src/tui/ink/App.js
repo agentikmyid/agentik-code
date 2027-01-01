@@ -18,6 +18,12 @@ import {
 import { buildInitPrompt, parseInitArgs } from "../../init.js";
 import { createMcpManager, formatMcpStatusSummary, trustProjectMcp } from "../../mcp.js";
 import {
+  addMemoryEntry,
+  clearMemoryScope,
+  formatMemorySummary,
+  removeMemoryEntry,
+} from "../../memory.js";
+import {
   appendPromptHistory,
   clearAllSessions,
   collectWorkspaceFiles,
@@ -511,7 +517,7 @@ export function AgentikTuiApp({
   if (!messagesRef.current) {
     messagesRef.current = initialSession?.messages?.length
       ? initialSession.messages
-      : [{ role: "system", content: buildSystemPrompt(initialWorkspaceRoot) }];
+      : [{ role: "system", content: buildSystemPrompt(initialWorkspaceRoot, { autoMemory: config.autoMemory !== false, memoryHome: config.memoryHome }) }];
   }
 
   const activeControllerRef = useRef(null);
@@ -1007,7 +1013,7 @@ export function AgentikTuiApp({
       sessionIdRef.current = createSessionId();
       sessionTitleRef.current = "";
       messagesRef.current.length = 0;
-      messagesRef.current.push({ role: "system", content: buildSystemPrompt(nextRoot) });
+      messagesRef.current.push({ role: "system", content: buildSystemPrompt(nextRoot, { autoMemory: config.autoMemory !== false }) });
 
       st.workspaceRoot = nextRoot;
       st.workspaceName = basename(nextRoot) || nextRoot;
@@ -1501,6 +1507,150 @@ export function AgentikTuiApp({
               bump();
             }
           })();
+          return;
+        }
+        case "/remember": {
+          const rawNote = String(arg || "").trim();
+          if (!rawNote) {
+            pushSystem("Format: /remember [global] <catatan yang ingin diingat>", "warn");
+            return;
+          }
+          let scope = "project";
+          let note = rawNote;
+          if (/^global\s+/i.test(rawNote)) {
+            scope = "global";
+            note = rawNote.replace(/^global\s+/i, "").trim();
+          }
+          const res = addMemoryEntry({
+            text: note,
+            scope,
+            category: scope === "global" ? "preference" : "note",
+            workspaceRoot: workspaceRootRef.current,
+            home: config.memoryHome,
+          });
+          if (!res.ok) {
+            pushSystem(res.error, "warn");
+            return;
+          }
+          if (messagesRef.current?.[0]?.role === "system") {
+            messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
+              autoMemory: config.autoMemory !== false,
+              memoryHome: config.memoryHome,
+            });
+          }
+          const scopeLabel = scope === "global" ? "global" : "proyek";
+          const verb = res.updated ? "diperbarui" : "disimpan";
+          showToast(`🧠 Memori ${scopeLabel} ${verb}: ${res.entry.text.slice(0, 60)}`, 3200);
+          pushSystem(`🧠 Memori ${scopeLabel} ${verb}: ${res.entry.text}`, "success");
+          return;
+        }
+        case "/memory": {
+          const rawArg = String(arg || "").trim();
+          const refreshSysPrompt = () => {
+            if (messagesRef.current?.[0]?.role === "system") {
+              messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
+                autoMemory: config.autoMemory !== false,
+                memoryHome: config.memoryHome,
+              });
+            }
+          };
+          if (!rawArg || rawArg.toLowerCase() === "status" || rawArg.toLowerCase() === "list") {
+            pushSystem(
+              formatMemorySummary(workspaceRootRef.current, { enabled: config.autoMemory !== false, home: config.memoryHome }),
+              "info"
+            );
+            return;
+          }
+          const parts = rawArg.split(/\s+/);
+          const sub = parts[0].toLowerCase();
+          const rest = rawArg.slice(parts[0].length).trim();
+          if (sub === "on" || sub === "enable") {
+            config.autoMemory = true;
+            saveConfig({ autoMemory: true }, config.memoryHome);
+            refreshSysPrompt();
+            showToast("🧠 Memori persisten otomatis DIAKTIFKAN", 2800);
+            pushSystem("Memori persisten otomatis DIAKTIFKAN (otomatis + notif).", "success");
+            return;
+          }
+          if (sub === "off" || sub === "disable") {
+            config.autoMemory = false;
+            saveConfig({ autoMemory: false }, config.memoryHome);
+            refreshSysPrompt();
+            showToast("Memori persisten otomatis DIMATIKAN", 2800);
+            pushSystem("Memori persisten otomatis DIMATIKAN. Catatan lama tetap aman di disk.", "warn");
+            return;
+          }
+          if (sub === "add" || sub === "save") {
+            if (!rest) {
+              pushSystem("Format: /memory add [global] <catatan>", "warn");
+              return;
+            }
+            let scope = "project";
+            let note = rest;
+            if (/^global\s+/i.test(rest)) {
+              scope = "global";
+              note = rest.replace(/^global\s+/i, "").trim();
+            }
+            const res = addMemoryEntry({
+              text: note,
+              scope,
+              category: scope === "global" ? "preference" : "note",
+              workspaceRoot: workspaceRootRef.current,
+              home: config.memoryHome,
+            });
+            if (!res.ok) {
+              pushSystem(res.error, "warn");
+              return;
+            }
+            refreshSysPrompt();
+            const scopeLabel = scope === "global" ? "global" : "proyek";
+            showToast(`🧠 Memori ${scopeLabel} disimpan: ${res.entry.text.slice(0, 60)}`, 3200);
+            pushSystem(`🧠 Memori ${scopeLabel} disimpan: ${res.entry.text}`, "success");
+            return;
+          }
+          if (sub === "del" || sub === "rm" || sub === "delete" || sub === "remove") {
+            if (!rest) {
+              pushSystem("Format: /memory del [global] <nomor|kata kunci>", "warn");
+              return;
+            }
+            let scope = "project";
+            let target = rest;
+            if (/^global\s+/i.test(rest)) {
+              scope = "global";
+              target = rest.replace(/^global\s+/i, "").trim();
+            } else if (/^project\s+/i.test(rest)) {
+              target = rest.replace(/^project\s+/i, "").trim();
+            }
+            const isNum = /^\d+$/.test(target);
+            const res = removeMemoryEntry({
+              scope,
+              index: isNum ? Number(target) : 0,
+              query: isNum ? "" : target,
+              workspaceRoot: workspaceRootRef.current,
+              home: config.memoryHome,
+            });
+            if (!res.ok) {
+              pushSystem(res.error, "warn");
+              return;
+            }
+            refreshSysPrompt();
+            const scopeLabel = scope === "global" ? "global" : "proyek";
+            showToast(`🧠 Memori ${scopeLabel} dihapus`, 2600);
+            pushSystem(`Memori ${scopeLabel} dihapus: ${res.removed.text}`, "success");
+            return;
+          }
+          if (sub === "clear" || sub === "reset") {
+            const targetScope = ["project", "global", "all"].includes(rest.toLowerCase()) ? rest.toLowerCase() : "project";
+            const res = clearMemoryScope({ scope: targetScope, workspaceRoot: workspaceRootRef.current, home: config.memoryHome });
+            refreshSysPrompt();
+            showToast(`🧠 Memori (${targetScope}) dikosongkan (${res.clearedCount} catatan)`, 2800);
+            pushSystem(`Memori (${targetScope}) dikosongkan (${res.clearedCount} catatan dihapus).`, "success");
+            return;
+          }
+          pushSystem(
+            "Subperintah /memory tidak dikenal. Gunakan: /memory, /memory on|off, /memory add [global] <teks>, /memory del [global] <no|kata>, /memory clear [project|global|all].",
+            "warn"
+          );
           return;
         }
         case "/context": {
@@ -2123,6 +2273,19 @@ export function AgentikTuiApp({
                 if (st.scrollOffset > 0) st.hasUnreadBelow = true;
                 break;
               }
+              case "memory_updated": {
+                const scopeLabel = ev.scope === "global" ? "global" : "proyek";
+                const verb = ev.action === "delete" ? "dihapus" : ev.updated ? "diperbarui" : "disimpan";
+                const snippet = String(ev.text || "").slice(0, 64);
+                showToast(`🧠 Memori ${scopeLabel} ${verb}: ${snippet}`, 3600);
+                if (messagesRef.current?.[0]?.role === "system") {
+                  messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
+                    autoMemory: config.autoMemory !== false,
+                    memoryHome: config.memoryHome,
+                  });
+                }
+                break;
+              }
               case "context_pruned":
                 st.lastPromptTokens = estimateMessagesTokens(messagesRef.current);
                 break;
@@ -2199,7 +2362,9 @@ export function AgentikTuiApp({
         st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
         st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
         if (isInitCmd && messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
-          messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current);
+          messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
+            autoMemory: config.autoMemory !== false,
+          });
         }
         st.undoCount = undoManagerRef.current.count();
         try {

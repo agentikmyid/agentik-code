@@ -6,6 +6,12 @@ import { fetchAvailableModels, mergeLiveModelsWithCatalog } from "./client.js";
 import { buildInitPrompt, parseInitArgs } from "./init.js";
 import { createMcpManager, formatMcpStatusSummary, loadMcpServerConfigs, trustProjectMcp } from "./mcp.js";
 import {
+  addMemoryEntry,
+  clearMemoryScope,
+  formatMemorySummary,
+  removeMemoryEntry,
+} from "./memory.js";
+import {
   DEFAULT_MODEL,
   ENDPOINTS,
   loadSavedConfig,
@@ -997,7 +1003,7 @@ export async function runCli(
 
   // One-shot headless mode (-p "...") with stdin pipe & @file mention support
   if (flags.prompt) {
-    const messages = [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
+    const messages = [{ role: "system", content: buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false }) }];
     const piped = await readPipedStdin();
     const expanded = expandFileMentions(flags.prompt, workspaceRoot);
     const fullPrompt = piped
@@ -1047,7 +1053,7 @@ export async function runCli(
   // Fallback classic interactive REPL (--plain or non-TTY)
   const messages = initialSession?.messages?.length
     ? initialSession.messages
-    : [{ role: "system", content: buildSystemPrompt(workspaceRoot) }];
+    : [{ role: "system", content: buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false }) }];
   let undoManager = createUndoManager(workspaceRoot);
   let mcpManager = createMcpManager({ workspaceRoot, extraServers: config.mcpServers });
   await mcpManager.connectAll().catch(() => {});
@@ -1232,7 +1238,7 @@ export async function runCli(
                 recordRecentWorkspace(workspaceRoot);
                 undoManager = createUndoManager(workspaceRoot);
                 messages.length = 0;
-                messages.push({ role: "system", content: buildSystemPrompt(workspaceRoot) });
+                messages.push({ role: "system", content: buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false }) });
                 io.log(style.green(`Workspace dipindah ke: ${workspaceRoot}`));
               } catch (err) {
                 io.log(style.red(err.message));
@@ -1360,6 +1366,102 @@ export async function runCli(
                   )
                 : style.dim("Riwayat percakapan masih singkat, belum perlu di-compact.")
             );
+            continue;
+          }
+          case "/remember": {
+            const rawNote = String(arg || "").trim();
+            if (!rawNote) {
+              io.log(style.yellow("Format: /remember [global] <catatan>"));
+              continue;
+            }
+            let scope = "project";
+            let note = rawNote;
+            if (/^global\s+/i.test(rawNote)) {
+              scope = "global";
+              note = rawNote.replace(/^global\s+/i, "").trim();
+            }
+            const res = addMemoryEntry({
+              text: note,
+              scope,
+              category: scope === "global" ? "preference" : "note",
+              workspaceRoot,
+            });
+            if (!res.ok) {
+              io.log(style.yellow(res.error));
+              continue;
+            }
+            if (messages[0]?.role === "system") {
+              messages[0].content = buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false });
+            }
+            io.log(style.green(`🧠 Memori ${scope === "global" ? "global" : "proyek"} disimpan: ${res.entry.text}`));
+            continue;
+          }
+          case "/memory": {
+            const rawArg = String(arg || "").trim();
+            const refreshSys = () => {
+              if (messages[0]?.role === "system") {
+                messages[0].content = buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false });
+              }
+            };
+            if (!rawArg || rawArg.toLowerCase() === "status" || rawArg.toLowerCase() === "list") {
+              io.log(formatMemorySummary(workspaceRoot, { enabled: config.autoMemory !== false }));
+              continue;
+            }
+            const parts = rawArg.split(/\s+/);
+            const sub = parts[0].toLowerCase();
+            const rest = rawArg.slice(parts[0].length).trim();
+            if (sub === "on" || sub === "enable") {
+              config.autoMemory = true;
+              saveConfig({ autoMemory: true });
+              refreshSys();
+              io.log(style.green("🧠 Memori persisten otomatis diaktifkan."));
+            } else if (sub === "off" || sub === "disable") {
+              config.autoMemory = false;
+              saveConfig({ autoMemory: false });
+              refreshSys();
+              io.log(style.yellow("Memori persisten otomatis dimatikan."));
+            } else if (sub === "add" || sub === "save") {
+              let scope = "project";
+              let note = rest;
+              if (/^global\s+/i.test(rest)) {
+                scope = "global";
+                note = rest.replace(/^global\s+/i, "").trim();
+              }
+              const res = addMemoryEntry({ text: note, scope, workspaceRoot });
+              if (!res.ok) io.log(style.yellow(res.error));
+              else {
+                refreshSys();
+                io.log(style.green(`🧠 Memori ${scope === "global" ? "global" : "proyek"} disimpan: ${res.entry.text}`));
+              }
+            } else if (sub === "del" || sub === "rm" || sub === "delete" || sub === "remove") {
+              let scope = "project";
+              let target = rest;
+              if (/^global\s+/i.test(rest)) {
+                scope = "global";
+                target = rest.replace(/^global\s+/i, "").trim();
+              } else if (/^project\s+/i.test(rest)) {
+                target = rest.replace(/^project\s+/i, "").trim();
+              }
+              const isNum = /^\d+$/.test(target);
+              const res = removeMemoryEntry({
+                scope,
+                index: isNum ? Number(target) : 0,
+                query: isNum ? "" : target,
+                workspaceRoot,
+              });
+              if (!res.ok) io.log(style.yellow(res.error));
+              else {
+                refreshSys();
+                io.log(style.green(`Memori dihapus: ${res.removed.text}`));
+              }
+            } else if (sub === "clear" || sub === "reset") {
+              const targetScope = ["project", "global", "all"].includes(rest.toLowerCase()) ? rest.toLowerCase() : "project";
+              const res = clearMemoryScope({ scope: targetScope, workspaceRoot });
+              refreshSys();
+              io.log(style.green(`Memori (${targetScope}) dikosongkan (${res.clearedCount} catatan).`));
+            } else {
+              io.log(style.yellow("Gunakan: /memory [on|off|add|del|clear]"));
+            }
             continue;
           }
           case "/context": {
@@ -1553,7 +1655,7 @@ export async function runCli(
       } finally {
         activeController = null;
         if (isInitTurn && messages.length > 0 && messages[0].role === "system") {
-          messages[0].content = buildSystemPrompt(workspaceRoot);
+          messages[0].content = buildSystemPrompt(workspaceRoot, { autoMemory: config.autoMemory !== false });
         }
       }
     }

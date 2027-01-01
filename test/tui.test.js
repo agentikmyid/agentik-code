@@ -2989,6 +2989,74 @@ test("renderInlineMarkdown avoids doubling links when label and URL point to the
   assert.equal(plain("[Docs](https://agentik.my.id)"), "Docs (https://agentik.my.id)");
 });
 
+test("Ink TUI handles /remember and /memory commands with toast notifications and isolated persistence", async () => {
+  const { loadMemoryEntries } = await import("../src/memory.js");
+  const prevNoUpdate = process.env.AGENTIK_NO_UPDATE_NOTIFIER;
+  process.env.AGENTIK_NO_UPDATE_NOTIFIER = "1";
+  const tempHome = mkdtempSync(join(tmpdir(), "agentik-tui-mem-home-"));
+  const tempWs = mkdtempSync(join(tmpdir(), "agentik-tui-mem-ws-"));
+  const config = {
+    model: "gemini-4-hydrogen",
+    autoApprove: false,
+    showThinking: true,
+    verbose: false,
+    autoMemory: true,
+    memoryHome: tempHome,
+  };
+  const usageTotals = { prompt: 0, completion: 0, total: 0 };
+  const instance = renderInk(
+    React.createElement(AgentikTuiApp, {
+      workspaceRoot: tempWs,
+      config,
+      usageTotals,
+    })
+  );
+  const waitTick = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+  const submitCommand = async (cmd) => {
+    instance.stdin.write(cmd);
+    await waitTick(35);
+    instance.stdin.write("\r");
+    await waitTick(60);
+  };
+  try {
+    assert.equal(resolveSlashEnter("/mem", 0), "/memory");
+    assert.equal(resolveSlashEnter("/rem", 0), "/remember");
+
+    await waitTick(60);
+    await submitCommand("/remember Selalu pakai ESM murni");
+    let plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /Memori proyek disimpan: Selalu pakai ESM murni/);
+    assert.equal(loadMemoryEntries("project", tempWs, tempHome).length, 1);
+
+    await submitCommand("/memory");
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /Memori Proyek \(1\/60\):/);
+    assert.match(plain, /Selalu pakai ESM murni/);
+
+    await submitCommand("/memory off");
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.equal(config.autoMemory, false);
+    assert.match(plain, /DIMATIKAN/);
+
+    await submitCommand("/memory on");
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.equal(config.autoMemory, true);
+    assert.match(plain, /DIAKTIFKAN/);
+
+    await submitCommand("/memory del ESM");
+    plain = stripAnsi(instance.lastFrame() || "");
+    assert.match(plain, /Memori proyek dihapus: Selalu pakai ESM murni/);
+    assert.equal(loadMemoryEntries("project", tempWs, tempHome).length, 0);
+  } finally {
+    instance.unmount();
+    if (prevNoUpdate === undefined) delete process.env.AGENTIK_NO_UPDATE_NOTIFIER;
+    else process.env.AGENTIK_NO_UPDATE_NOTIFIER = prevNoUpdate;
+    rmSync(tempHome, { recursive: true, force: true });
+    rmSync(tempWs, { recursive: true, force: true });
+  }
+});
+
+
 
 
 
