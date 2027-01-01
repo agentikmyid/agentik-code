@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.50] - 2027-01-01
+
+### Improvements (Onboarding / Login Wizard)
+- Updated `verifyApiKey` (`src/cli.js`) to parse live `/v1/models` responses and merge them with catalog metadata via `mergeLiveModelsWithCatalog` in the same verification request.
+- Updated `runOnboardingWizard` (`src/cli.js`) to populate initial model choices `[1]..[N]` directly from the API key's live `/v1/models` list (falling back to static presets only when offline/unavailable), so users only see models included in their active package.
+- Added unit tests in `test/config-cli.test.js` covering live `/v1/models` model selection during onboarding.
+
 ## [2.2.49] - 2027-01-01
 
 ### Bug Fixes (TUI / Workspace Picker)

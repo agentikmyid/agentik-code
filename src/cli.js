@@ -2,7 +2,7 @@ import { execSync, spawn, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline/promises";
 import { buildSystemPrompt, runAgentTurn } from "./agent.js";
-import { fetchAvailableModels } from "./client.js";
+import { fetchAvailableModels, mergeLiveModelsWithCatalog } from "./client.js";
 import { buildInitPrompt, parseInitArgs } from "./init.js";
 import { createMcpManager, formatMcpStatusSummary, loadMcpServerConfigs, trustProjectMcp } from "./mcp.js";
 import {
@@ -308,14 +308,34 @@ export async function runDoctor(config, io, deps = {}) {
   return exitCode;
 }
 
-async function verifyApiKey(baseUrl, apiKey) {
+export async function verifyApiKey(baseUrl, apiKey, fetchImpl = fetch) {
   try {
-    const res = await fetch(`${baseUrl}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const res = await fetchImpl(`${baseUrl}/models`, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
     });
-    return { ok: res.ok, status: res.status };
+    if (!res.ok) {
+      return { ok: false, status: res.status, models: [] };
+    }
+    let models = [];
+    try {
+      const json = await res.json();
+      const list = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.models)
+          ? json.models.map((m) => (typeof m === "string" ? m : { ...m, id: m?.id || m?.name || m?.model }))
+          : [];
+      models = mergeLiveModelsWithCatalog(list, VERIFIED_MODELS, {
+        defaultRole: "Model live sesuai paket aktif",
+      });
+    } catch {
+      models = [];
+    }
+    return { ok: true, status: res.status, models };
   } catch (err) {
-    return { ok: false, status: 0, error: err.message };
+    return { ok: false, status: 0, models: [], error: err.message };
   }
 }
 
@@ -609,20 +629,49 @@ export async function runOnboardingWizard(config, io, deps = {}) {
       io.log(style.yellow(`[!] Belum bisa verifikasi online (${check.error || `HTTP ${check.status}`}), key tetap bisa disimpan.`));
     }
 
-    io.log("\nPilih profil model awal (bisa diganti kapan saja lewat Ctrl+P):");
-    io.log(`  ${style.bold("[1]")} Hemat & Cepat Harian  — ${style.cyan("gemini-4-hydrogen")} (Rekomendasi pemula & harian)`);
-    io.log(`  ${style.bold("[2]")} Pro & Multi-File      — ${style.cyan("gemini-4-neon")}`);
-    io.log(`  ${style.bold("[3]")} Deep Thinking         — ${style.cyan("gemini-4-neon-thinking")}`);
-    io.log(`  ${style.bold("[4]")} Coding Backend Cepat  — ${style.cyan("deepseek-v4.1-flash")}`);
+    let liveModels = Array.isArray(check?.models) ? check.models.filter((m) => m && m.id) : [];
+    if (liveModels.length === 0 && check?.ok && typeof deps.fetchModelsImpl === "function") {
+      const fetched = await deps.fetchModelsImpl({ baseUrl: cloudBaseUrl, apiKey: key, isLocal: false });
+      if (fetched?.ok && Array.isArray(fetched.models) && fetched.models.length > 0) {
+        liveModels = fetched.models.filter((m) => m && m.id);
+      }
+    }
 
-    const pick = String((await step.ask("\nPilihan [1-4, default 1]: ")) ?? "").trim();
-    const presetMap = {
-      "1": "gemini-4-hydrogen",
-      "2": "gemini-4-neon",
-      "3": "gemini-4-neon-thinking",
-      "4": "deepseek-v4.1-flash",
-    };
-    const model = presetMap[pick] || (pick ? resolveModelAlias(pick) : DEFAULT_MODEL);
+    let model;
+    if (liveModels.length > 0) {
+      io.log(`\nPilih model awal sesuai paket API Key Anda (${liveModels.length} model aktif, bisa diganti kapan saja lewat Ctrl+P):`);
+      liveModels.forEach((m, idx) => {
+        const num = style.bold(`[${idx + 1}]`);
+        const ctx = m.context ? ` · ${m.context}` : "";
+        const role = m.role ? ` — ${m.role}` : "";
+        const def = idx === 0 ? " (Default)" : "";
+        io.log(`  ${num} ${style.cyan(m.id)}${ctx}${role}${def}`);
+      });
+      const pick = String((await step.ask(`\nPilihan [1-${liveModels.length}, default 1]: `)) ?? "").trim();
+      const numIdx = /^\d+$/.test(pick) ? Number(pick) - 1 : -1;
+      if (!pick) {
+        model = liveModels[0].id;
+      } else if (numIdx >= 0 && numIdx < liveModels.length) {
+        model = liveModels[numIdx].id;
+      } else {
+        model = resolveModelAlias(pick);
+      }
+    } else {
+      io.log("\nPilih profil model awal (bisa diganti kapan saja lewat Ctrl+P):");
+      io.log(`  ${style.bold("[1]")} Hemat & Cepat Harian  — ${style.cyan("gemini-4-hydrogen")} (Rekomendasi pemula & harian)`);
+      io.log(`  ${style.bold("[2]")} Pro & Multi-File      — ${style.cyan("gemini-4-neon")}`);
+      io.log(`  ${style.bold("[3]")} Deep Thinking         — ${style.cyan("gemini-4-neon-thinking")}`);
+      io.log(`  ${style.bold("[4]")} Coding Backend Cepat  — ${style.cyan("deepseek-v4.1-flash")}`);
+
+      const pick = String((await step.ask("\nPilihan [1-4, default 1]: ")) ?? "").trim();
+      const presetMap = {
+        "1": "gemini-4-hydrogen",
+        "2": "gemini-4-neon",
+        "3": "gemini-4-neon-thinking",
+        "4": "deepseek-v4.1-flash",
+      };
+      model = presetMap[pick] || (pick ? resolveModelAlias(pick) : DEFAULT_MODEL);
+    }
 
     const patch = { apiKey: key, model };
     if (saved.localProvider?.enabled) {

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli, runDoctor, runLocalOnboardingWizard, runOnboardingWizard } from "../src/cli.js";
+import { maskApiKey, parseCliArgs, promptMaskedSecret, runCli, runDoctor, runLocalOnboardingWizard, runOnboardingWizard, verifyApiKey } from "../src/cli.js";
 import { fetchAvailableModels } from "../src/client.js";
 import { isLocalBaseUrl, loadSavedConfig, parseLocalCommandArgs, resolveModelAlias, resolveRuntimeConfig, saveConfig, VERSION } from "../src/config.js";
 
@@ -377,6 +377,47 @@ test("runOnboardingWizard supports AI Lokal / Custom Endpoint with optional API 
     assert.equal(config2.apiKey, "agtk_live_testkey12345");
     assert.equal(config2.model, "gemini-4-neon");
     assert.equal(loadSavedConfig(home).localProvider.enabled, false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("verifyApiKey & runOnboardingWizard build initial model choices from live /v1/models of API key", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentik-live-wizard-"));
+  try {
+    const check = await verifyApiKey("https://api.agentik.my.id/v1", "agtk_live_gemini_only", async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [
+          { id: "gemini-4-hydrogen", context_length: 1000000 },
+          { id: "gemini-4-hydrogen-thinking", context_length: 1000000 },
+        ],
+      }),
+    }));
+    assert.equal(check.ok, true);
+    assert.deepEqual(
+      check.models.map((m) => m.id),
+      ["gemini-4-hydrogen", "gemini-4-hydrogen-thinking"]
+    );
+
+    const logs = [];
+    const io = { log: (m) => logs.push(String(m)), error: (m) => logs.push(String(m)) };
+    const config = { baseUrl: "https://api.agentik.my.id/v1", apiKey: "", model: "gemini-4-hydrogen", isLocal: false };
+    const answers = ["1", "2"];
+    const ok = await runOnboardingWizard(config, io, {
+      ask: async () => answers.shift() ?? "",
+      askSecret: async () => "agtk_live_gemini_only",
+      verifyApiKeyImpl: async () => check,
+      saveConfigImpl: (patch) => saveConfig(patch, home),
+      loadSavedConfigImpl: () => loadSavedConfig(home),
+    });
+
+    assert.equal(ok, true);
+    assert.equal(config.model, "gemini-4-hydrogen-thinking");
+    const joined = logs.join("\n");
+    assert.match(joined, /gemini-4-hydrogen-thinking/);
+    assert.doesNotMatch(joined, /deepseek-v4\.1-flash/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
