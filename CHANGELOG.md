@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.48] - 2027-01-01
+
+### Bug Fixes (Linux / POSIX)
+- Enabled 24-bit TrueColor (`FORCE_COLOR=3`) in `bin/agentik-code.js` before loading `ink`/`chalk` on modern Linux/POSIX TTYs when `COLORTERM` is unset (e.g. SSH, tmux, `xterm-256color`), preventing pastel themes like Kanagawa from being downgraded to muddy 256/16-color palettes.
+- Added OSC 52 terminal clipboard fallback (including `tmux` DCS passthrough) and WSL `clip.exe` support to `copyToClipboard` (`src/tui/console.js`) so `/copy` and `[salin]` work on Linux even when `wl-copy`/`xclip`/`xsel` are not installed.
+- Added unit tests in `test/tui.test.js` covering Linux OSC 52 fallback, tmux passthrough, and WSL `clip.exe`.
+
 ## [2.2.47] - 2027-01-01
 
 ### Bug Fixes (Linux / POSIX)

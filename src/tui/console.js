@@ -4,16 +4,30 @@ import { spawn, spawnSync } from "node:child_process";
  * Copy plain UTF-8 text to the OS clipboard using built-in platform tools (zero dependencies).
  * On Windows, sends UTF-16LE with BOM to clip.exe so Unicode characters stay intact.
  */
-export function copyToClipboard(text) {
+export function buildOsc52Sequence(text, env = process.env) {
+  const encoded = Buffer.from(String(text ?? ""), "utf8").toString("base64");
+  const osc = `\x1b]52;c;${encoded}\x07`;
+  if (env?.TMUX) {
+    return `\x1bPtmux;\x1b${osc}\x1b\\`;
+  }
+  return osc;
+}
+
+export function copyToClipboard(text, options = {}) {
   const content = String(text ?? "");
   if (!content) return { ok: false, error: "Teks kosong." };
 
-  if (process.platform === "win32") {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const stdout = options.stdout || process.stdout;
+  const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
+
+  if (platform === "win32") {
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, "utf16le")]);
-    const res = spawnSync("clip", [], { input: utf16, windowsHide: true, timeout: 3000 });
+    const res = spawnSyncImpl("clip", [], { input: utf16, windowsHide: true, timeout: 3000 });
     if (!res.error && res.status === 0) return { ok: true };
 
-    const ps = spawnSync(
+    const ps = spawnSyncImpl(
       "powershell",
       ["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
       { input: content, encoding: "utf8", windowsHide: true, timeout: 4000 }
@@ -22,13 +36,23 @@ export function copyToClipboard(text) {
     return { ok: false, error: "Gagal mengakses clipboard Windows." };
   }
 
-  if (process.platform === "darwin") {
-    const res = spawnSync("pbcopy", [], { input: content, encoding: "utf8", timeout: 3000 });
+  if (platform === "darwin") {
+    const res = spawnSyncImpl("pbcopy", [], { input: content, encoding: "utf8", timeout: 3000 });
     if (!res.error && res.status === 0) return { ok: true };
     return { ok: false, error: "Gagal menjalankan pbcopy." };
   }
 
-  const linuxTools = process.env.WAYLAND_DISPLAY
+  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) {
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, "utf16le")]);
+    const wslRes = spawnSyncImpl("clip.exe", [], {
+      input: utf16,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 3000,
+    });
+    if (!wslRes.error && wslRes.status === 0) return { ok: true, method: "clip.exe" };
+  }
+
+  const linuxTools = env.WAYLAND_DISPLAY
     ? [
         ["wl-copy", []],
         ["xclip", ["-selection", "clipboard"]],
@@ -40,15 +64,29 @@ export function copyToClipboard(text) {
         ["wl-copy", []],
       ];
   for (const [cmd, args] of linuxTools) {
-    const res = spawnSync(cmd, args, {
+    const res = spawnSyncImpl(cmd, args, {
       input: content,
       encoding: "utf8",
       stdio: ["pipe", "ignore", "ignore"],
       timeout: 3000,
     });
-    if (!res.error && res.status === 0) return { ok: true };
+    if (!res.error && res.status === 0) return { ok: true, method: cmd };
   }
-  return { ok: false, error: "Utility clipboard (wl-copy/xclip/xsel) tidak tersedia." };
+
+  // Fallback: OSC 52 terminal clipboard escape sequence (works over SSH, containers, and minimal Linux without xclip/wl-copy)
+  if (stdout && stdout.isTTY && typeof stdout.write === "function" && Buffer.byteLength(content, "utf8") <= 100_000) {
+    try {
+      stdout.write(buildOsc52Sequence(content, env));
+      return { ok: true, method: "osc52" };
+    } catch {
+      // fall through to error
+    }
+  }
+
+  return {
+    ok: false,
+    error: "Utility clipboard (wl-copy/xclip/xsel) tidak tersedia. Install xclip atau wl-clipboard.",
+  };
 }
 
 /**

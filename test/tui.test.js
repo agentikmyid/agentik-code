@@ -2869,6 +2869,60 @@ test("WelcomeScreen renders 6-line 3D Shadow crest on wide terminals and compact
   assert.doesNotMatch(narrowFrame, /█████╗/);
 });
 
+test("copyToClipboard on Linux falls back to OSC 52 (including tmux passthrough) and supports WSL clip.exe", async () => {
+  const { copyToClipboard, buildOsc52Sequence } = await import("../src/tui/console.js");
+  const failSpawn = () => ({ error: new Error("ENOENT"), status: null });
+
+  // 1. Linux without wl-copy/xclip/xsel -> OSC 52 fallback on TTY
+  let written = "";
+  const ttyStdout = { isTTY: true, write: (chunk) => { written += chunk; return true; } };
+  const res = copyToClipboard("halo linux", {
+    platform: "linux",
+    env: {},
+    stdout: ttyStdout,
+    spawnSyncImpl: failSpawn,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.method, "osc52");
+  assert.equal(written, buildOsc52Sequence("halo linux", {}));
+  assert.ok(written.startsWith("\x1b]52;c;") && written.endsWith("\x07"));
+
+  // 2. Inside tmux -> wraps OSC 52 in DCS passthrough
+  let tmuxOut = "";
+  const tmuxStdout = { isTTY: true, write: (chunk) => { tmuxOut += chunk; return true; } };
+  const resTmux = copyToClipboard("halo tmux", {
+    platform: "linux",
+    env: { TMUX: "/tmp/tmux-1000/default,123,0" },
+    stdout: tmuxStdout,
+    spawnSyncImpl: failSpawn,
+  });
+  assert.equal(resTmux.ok, true);
+  assert.equal(resTmux.method, "osc52");
+  assert.ok(tmuxOut.startsWith("\x1bPtmux;\x1b\x1b]52;c;") && tmuxOut.endsWith("\x1b\\"));
+
+  // 3. WSL -> uses clip.exe before Linux tools
+  let calledCmd = "";
+  const resWsl = copyToClipboard("halo wsl", {
+    platform: "linux",
+    env: { WSL_DISTRO_NAME: "Ubuntu" },
+    stdout: { isTTY: false, write: () => {} },
+    spawnSyncImpl: (cmd) => { calledCmd = cmd; return { error: null, status: 0 }; },
+  });
+  assert.equal(resWsl.ok, true);
+  assert.equal(resWsl.method, "clip.exe");
+  assert.equal(calledCmd, "clip.exe");
+
+  // 4. Non-TTY Linux without utilities -> returns actionable error
+  const resFail = copyToClipboard("halo", {
+    platform: "linux",
+    env: {},
+    stdout: { isTTY: false, write: () => {} },
+    spawnSyncImpl: failSpawn,
+  });
+  assert.equal(resFail.ok, false);
+  assert.match(resFail.error, /xclip|wl-clipboard/i);
+});
+
 
 
 
