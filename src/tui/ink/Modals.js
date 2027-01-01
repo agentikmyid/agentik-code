@@ -531,7 +531,13 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
 
   if (state.modal === "workspace") {
     const entries = state.workspaceBrowser || [];
-    const shown = entries.slice(0, 14);
+    const total = entries.length;
+    const selectedIdx = total > 0 ? ((state.modalIdx % total) + total) % total : 0;
+    const windowSize = Math.max(5, Math.min(20, (Number(modalHeight) || 20) - 7));
+    const maxStart = Math.max(0, total - windowSize);
+    const start = Math.max(0, Math.min(selectedIdx - Math.floor(windowSize / 2), maxStart));
+    const shown = entries.slice(start, start + windowSize);
+    const scrollHint = total > windowSize ? ` · ${selectedIdx + 1}/${total}` : "";
     return h(
       Box,
       {
@@ -544,21 +550,37 @@ export function ModalOverlay({ state, palette, modalHeight = 22, modalWidth = 92
         paddingY: 1,
         flexGrow: 1,
       },
-      h(Text, { color: palette.cyan, bold: true }, `■ PINDAH WORKSPACE · ${state.browseDir || state.workspaceRoot}`),
-      h(Text, { color: palette.subtle || palette.muted }, "↑/↓ pilih · → buka folder · ←/Backspace naik · Enter pakai · Esc tutup"),
+      h(
+        Text,
+        { color: palette.cyan, bold: true },
+        `■ PINDAH WORKSPACE · ${state.browseDir || state.workspaceRoot}${scrollHint}`
+      ),
+      h(
+        Text,
+        { color: palette.subtle || palette.muted },
+        "↑/↓/Scroll pilih · → buka folder/drive · ←/Backspace naik · Enter pakai · Esc tutup"
+      ),
       h(
         Box,
         { flexDirection: "column", marginTop: 1 },
         shown.length === 0
           ? h(Text, { color: palette.subtle || palette.muted }, "(tidak ada subfolder)")
-          : shown.map((entry, idx) => {
-              const isSel = idx === state.modalIdx % entries.length;
-              const badge = entry.kind === "recent" ? "[TERAKHIR] " : entry.kind === "parent" ? "[..] " : "";
+          : shown.map((entry, offset) => {
+              const actualIdx = start + offset;
+              const isSel = actualIdx === selectedIdx;
+              const badge =
+                entry.kind === "drive"
+                  ? "[DRIVE] "
+                  : entry.kind === "recent"
+                    ? "[TERAKHIR] "
+                    : entry.kind === "parent"
+                      ? "[..] "
+                      : "";
               return h(
                 Text,
                 {
-                  key: `${entry.path}-${idx}`,
-                  color: isSel ? palette.goldBright : palette.text,
+                  key: `${entry.path}-${actualIdx}`,
+                  color: isSel ? palette.goldBright : entry.kind === "drive" ? palette.cyan : palette.text,
                   bold: isSel,
                   inverse: isSel,
                 },

@@ -1172,9 +1172,25 @@ export function resolveResumedWorkspaceRoot(currentRoot, session, opts = {}) {
   }
 }
 
-export function listWorkspaceBrowserEntries(browseDir, currentWorkspaceRoot, recentWorkspaces = []) {
+export function listWindowsDrives(platform = process.platform, existsImpl = existsSync) {
+  if (platform !== "win32") return [];
+  const drives = [];
+  for (let code = 65; code <= 90; code++) {
+    const letter = String.fromCharCode(code);
+    const root = `${letter}:\\`;
+    try {
+      if (existsImpl(root)) drives.push(root);
+    } catch {
+      // ignore inaccessible/unmounted drive
+    }
+  }
+  return drives;
+}
+
+export function listWorkspaceBrowserEntries(browseDir, currentWorkspaceRoot, recentWorkspaces = [], options = {}) {
   const dir = resolve(browseDir);
   const curLower = resolve(currentWorkspaceRoot).toLowerCase();
+  const platform = options.platform || process.platform;
   const entries = [];
 
   // 1. Current browsed folder itself (if different from active workspace)
@@ -1203,7 +1219,7 @@ export function listWorkspaceBrowserEntries(browseDir, currentWorkspaceRoot, rec
     const subdirs = readdirSync(dir, { withFileTypes: true })
       .filter((d) => d.isDirectory() && !IGNORED_DIRS.has(d.name) && !d.name.startsWith("."))
       .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, 30);
+      .slice(0, 200);
     for (const d of subdirs) {
       const full = resolve(dir, d.name);
       entries.push({
@@ -1217,12 +1233,28 @@ export function listWorkspaceBrowserEntries(browseDir, currentWorkspaceRoot, rec
     // ignore unreadable directory
   }
 
-  // 4. Recent workspaces (not already listed above)
+  // 4. Windows drives (C:\, D:\, etc.) so users can switch drives directly from /workspace
   const listedPaths = new Set(entries.map((e) => e.path.toLowerCase()));
+  const drives = Array.isArray(options.drives) ? options.drives : listWindowsDrives(platform);
+  const activeDrive = dir.slice(0, 3).toLowerCase();
+  for (const driveRoot of drives) {
+    const normLower = driveRoot.toLowerCase();
+    if (listedPaths.has(normLower)) continue;
+    listedPaths.add(normLower);
+    entries.push({
+      kind: "drive",
+      label: `${driveRoot}${normLower === activeDrive ? " (Drive saat ini)" : ""}`,
+      path: driveRoot,
+      tag: "DRIVE",
+    });
+  }
+
+  // 5. Recent workspaces (not already listed above)
   for (const recent of recentWorkspaces) {
     const norm = resolve(recent);
     if (listedPaths.has(norm.toLowerCase())) continue;
     if (!existsSync(norm)) continue;
+    listedPaths.add(norm.toLowerCase());
     entries.push({
       kind: "recent",
       label: norm,

@@ -2329,6 +2329,15 @@ export function AgentikTuiApp({
     };
     const onWheel = (direction) => {
       const st = stateRef.current;
+      if (st.modal === "workspace") {
+        const entries = st.workspaceBrowser || [];
+        if (entries.length > 0) {
+          const step = direction === "up" ? -1 : 1;
+          st.modalIdx = (st.modalIdx + step + entries.length) % entries.length;
+          bump();
+        }
+        return;
+      }
       if (st.modal && st.modal !== "trajectory" && st.modal !== "help") return;
       const now = Date.now();
       if (direction === lastWheelDir && now - lastWheelEventAt <= WHEEL_STREAK_WINDOW_MS) {
@@ -2717,6 +2726,10 @@ export function AgentikTuiApp({
         st.modalIdx = (st.modalIdx - 1 + entries.length) % entries.length;
       } else if (key.downArrow && entries.length > 0) {
         st.modalIdx = (st.modalIdx + 1) % entries.length;
+      } else if (key.pageUp && entries.length > 0) {
+        st.modalIdx = Math.max(0, (st.modalIdx % entries.length) - 8);
+      } else if (key.pageDown && entries.length > 0) {
+        st.modalIdx = Math.min(entries.length - 1, (st.modalIdx % entries.length) + 8);
       } else if (key.leftArrow || key.backspace) {
         const parent = dirname(st.browseDir || workspaceRootRef.current);
         if (parent && parent !== st.browseDir) {
@@ -2732,7 +2745,7 @@ export function AgentikTuiApp({
       } else if (key.return && entries.length > 0) {
         const picked = entries[st.modalIdx % entries.length];
         if (picked) {
-          if (picked.kind === "parent") {
+          if (picked.kind === "parent" || picked.kind === "drive") {
             openWorkspaceModal(picked.path);
             return;
           }

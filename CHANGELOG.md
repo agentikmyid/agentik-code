@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.49] - 2027-01-01
+
+### Bug Fixes (TUI / Workspace Picker)
+- Fixed `/workspace` modal scrolling by replacing the static 14-item slice with a dynamic sliding window, position counter (`idx/total`), mouse wheel support, and `PgUp`/`PgDn` navigation (`src/tui/ink/Modals.js`, `src/tui/ink/App.js`).
+- Added Windows drive listing (`listWindowsDrives`) to `listWorkspaceBrowserEntries` (`src/session.js`, raising the subfolder limit from 30 to 200) so drives like `C:\` and `D:\` appear as `[DRIVE]` entries and open directly on `Enter` or `→`.
+- Added regression tests in `test/tui.test.js` covering workspace modal scrolling past 14 entries and Windows drive entries.
+
 ## [2.2.48] - 2027-01-01
 
 ### Bug Fixes (Linux / POSIX)

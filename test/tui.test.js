@@ -2923,6 +2923,57 @@ test("copyToClipboard on Linux falls back to OSC 52 (including tmux passthrough)
   assert.match(resFail.error, /xclip|wl-clipboard/i);
 });
 
+test("Workspace modal scrolls past 14 entries and lists Windows drives (e.g. D:\\)", async () => {
+  const { listWorkspaceBrowserEntries, listWindowsDrives } = await import("../src/session.js");
+  const fakeDrives = listWindowsDrives("win32", (p) => p === "C:\\" || p === "D:\\");
+  assert.deepEqual(fakeDrives, ["C:\\", "D:\\"]);
+
+  const browser = listWorkspaceBrowserEntries(process.cwd(), process.cwd(), [], {
+    platform: "win32",
+    drives: ["C:\\", "D:\\"],
+  });
+  assert.ok(
+    browser.some((e) => e.kind === "drive" && e.path === "D:\\"),
+    "listWorkspaceBrowserEntries should include D:\\ drive entry on Windows"
+  );
+
+  const manyEntries = Array.from({ length: 25 }, (_, i) => ({
+    kind: i === 24 ? "drive" : "dir",
+    label: i === 24 ? "D:\\" : `folder-${String(i + 1).padStart(2, "0")}/`,
+    path: i === 24 ? "D:\\" : `C:\\work\\folder-${i + 1}`,
+  }));
+  const state = {
+    workspaceRoot: "C:\\work",
+    workspaceName: "work",
+    browseDir: "C:\\work",
+    workspaceBrowser: manyEntries,
+    gitBranch: "main",
+    workspaceFiles: [],
+    gitChangedFiles: [],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen", theme: "kanagawa", showThinking: true, verbose: false },
+    usageTotals: { prompt: 0, completion: 0, total: 0 },
+    input: "",
+    cursor: 0,
+    scrollOffset: 0,
+    hasUnreadBelow: false,
+    busy: false,
+    busyStartedAt: 0,
+    statusText: "",
+    spinnerFrame: 0,
+    timeline: [],
+    modal: "workspace",
+    modalIdx: 24,
+    slashIdx: 0,
+    pendingConfirm: null,
+    toast: "",
+  };
+  const frame = stripAnsi(renderTuiFrame(state, 100, 26).frame);
+  assert.match(frame, /25\/25/);
+  assert.match(frame, /▸ \[DRIVE\] D:\\/);
+  assert.doesNotMatch(frame, /folder-01\//);
+});
+
 
 
 
