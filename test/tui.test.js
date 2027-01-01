@@ -2974,6 +2974,21 @@ test("Workspace modal scrolls past 14 entries and lists Windows drives (e.g. D:\
   assert.doesNotMatch(frame, /folder-01\//);
 });
 
+test("renderInlineMarkdown avoids doubling links when label and URL point to the same target", async () => {
+  const { renderInlineMarkdown } = await import("../src/tui/text.js");
+  const plain = (s) => stripAnsi(renderInlineMarkdown(s));
+
+  assert.equal(plain("[agentik.my.id](https://agentik.my.id)"), "https://agentik.my.id");
+  assert.equal(plain("[https://agentik.my.id/](https://agentik.my.id)"), "https://agentik.my.id");
+  assert.equal(plain("[www.example.com/docs](https://example.com/docs/)"), "https://example.com/docs/");
+  assert.equal(plain("[`https://agentik.my.id`](https://agentik.my.id)"), "https://agentik.my.id");
+  assert.equal(plain("[**agentik.my.id**](https://agentik.my.id)"), "https://agentik.my.id");
+  assert.equal(plain("[hi@agentik.my.id](mailto:hi@agentik.my.id)"), "hi@agentik.my.id");
+  assert.equal(plain("[Buka https://agentik.my.id](https://agentik.my.id)"), "Buka https://agentik.my.id");
+  assert.equal(plain("[INFO] cek [agentik.my.id](https://agentik.my.id)"), "[INFO] cek https://agentik.my.id");
+  assert.equal(plain("[Docs](https://agentik.my.id)"), "Docs (https://agentik.my.id)");
+});
+
 
 
 

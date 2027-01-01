@@ -453,6 +453,18 @@ function repairStreamingLine(line) {
   return s;
 }
 
+function normalizeLinkTarget(value) {
+  return String(value || "")
+    .trim()
+    .replace(/^[`*_~]+|[`*_~]+$/g, "")
+    .trim()
+    .replace(/^<(.+)>$/, "$1")
+    .replace(/^(?:https?:\/\/|mailto:)/i, "")
+    .replace(/^www\./i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
 /**
  * Render inline markdown (**bold**, __bold__, *italic*, _italic_, ~~strike~~, `code`, [label](url))
  * into styled ANSI text.
@@ -484,10 +496,18 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
         const closeParen = s.indexOf(")", closeBracket + 2);
         if (closeParen !== -1) {
           const label = s.slice(i + 1, closeBracket);
-          const url = s.slice(closeBracket + 2, closeParen);
-          if (label && url && !label.includes("\n") && !url.includes("\n")) {
-            if (label === url) {
-              out += `${theme.underline}${theme.cyan}${url}${theme.reset}${baseColor}`;
+          const url = s.slice(closeBracket + 2, closeParen).trim();
+          if (label && url && !label.includes("\n") && !label.includes("]") && !url.includes("\n")) {
+            const normLabel = normalizeLinkTarget(label);
+            const normUrl = normalizeLinkTarget(url);
+            const cleanLabel = label.trim().replace(/^[`*_~]+|[`*_~]+$/g, "").trim();
+            const isSameTarget = normLabel && normUrl && normLabel === normUrl;
+            const labelAlreadyHasUrl = normUrl && cleanLabel.toLowerCase().includes(url.toLowerCase());
+            if (isSameTarget) {
+              const display = /^mailto:/i.test(url) ? cleanLabel : url;
+              out += `${theme.underline}${theme.cyan}${display}${theme.reset}${baseColor}`;
+            } else if (labelAlreadyHasUrl) {
+              out += `${theme.underline}${theme.cyan}${cleanLabel}${theme.reset}${baseColor}`;
             } else {
               out += `${theme.underline}${theme.cyan}${label}${theme.reset}${theme.muted} (${url})${theme.reset}${baseColor}`;
             }
