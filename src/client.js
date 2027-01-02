@@ -4,7 +4,13 @@
  * and tool-call delta accumulation.
  */
 
-import { isLocalBaseUrl, VERIFIED_MODELS } from "./config.js";
+import { isLocalBaseUrl, VERIFIED_MODELS, VERSION } from "./config.js";
+
+export const CLIENT_IDENTITY_HEADERS = Object.freeze({
+  "User-Agent": `agentik-code/${VERSION}`,
+  "X-Title": "AgentikCode",
+  "HTTP-Referer": "https://agentik.my.id",
+});
 
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
@@ -138,6 +144,7 @@ export async function createChatCompletion({
     try {
       armIdleTimer();
       const headers = {
+        ...CLIENT_IDENTITY_HEADERS,
         "Content-Type": "application/json",
       };
       if (apiKey) {
@@ -569,6 +576,7 @@ export async function fetchAvailableModels({ baseUrl, apiKey, isLocal, timeoutMs
 
   try {
     const headers = {
+      ...CLIENT_IDENTITY_HEADERS,
       Accept: "application/json",
     };
     if (cleanKey) {

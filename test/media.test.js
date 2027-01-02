@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CLIENT_IDENTITY_HEADERS } from "../src/client.js";
+import { VERSION } from "../src/config.js";
 import {
   createStreamImageFilter,
   ensureGitExcludeEntry,
@@ -115,4 +117,10 @@ test("ensureGitExcludeEntry adds generated-images/ once to .git/info/exclude and
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
+});
+
+test("CLIENT_IDENTITY_HEADERS exposes standard User-Agent, X-Title, and HTTP-Referer", () => {
+  assert.equal(CLIENT_IDENTITY_HEADERS["User-Agent"], `agentik-code/${VERSION}`);
+  assert.equal(CLIENT_IDENTITY_HEADERS["X-Title"], "AgentikCode");
+  assert.equal(CLIENT_IDENTITY_HEADERS["HTTP-Referer"], "https://agentik.my.id");
 });

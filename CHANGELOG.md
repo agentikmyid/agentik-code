@@ -4,6 +4,11 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.57] - 2027-01-02
+
+### Improvements (HTTP Client)
+- Added standard client identity headers (`User-Agent: agentik-code/<version>`, `X-Title: AgentikCode`, and `HTTP-Referer: https://agentik.my.id`) to `/chat/completions` and `/models` requests in `src/client.js` so gateways, analytics, and OpenRouter-compatible proxies identify `acode` cleanly instead of generic `node`.
+
 ## [2.2.56] - 2027-01-02
 
 ### Features & Fixes (Media / TUI / Session)
