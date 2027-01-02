@@ -4,6 +4,15 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.56] - 2027-01-02
+
+### Features & Fixes (Media / TUI / Session)
+- Added `src/media.js` (`createStreamImageFilter`, `extractAndSaveInlineImages`, `stripInlineBase64Images`, `ensureGitExcludeEntry`, `findLatestGeneratedImage`, `openFileInOsViewer`) to prevent raw base64 image payloads from flooding the terminal or bloating chat context when a model generates inline images.
+- Automatically decodes and saves generated inline images into `<workspace>/generated-images/img-YYYYMMDD-HHMMSS.<ext>`, adds `generated-images/` to local `.git/info/exclude` (without touching `.gitignore`), and replaces raw base64 blobs in both the TUI timeline and `messages[]` history with concise file path references.
+- Added `/open [path]` slash command in the Ink TUI (`src/tui/constants.js`, `src/tui/ink/App.js`) to open the latest generated image (or any local file) in the OS default viewer.
+- Hardened `sanitizeMessagesForPersistence` in `src/session.js` to strip any stray inline base64 image blobs inside string messages before saving session JSON files.
+- Added unit tests in `test/media.test.js` covering streaming base64 suppression across chunk boundaries, PNG decoding/saving, `.git/info/exclude` updates, `/open` OS viewer launch, and session sanitization.
+
 ## [2.2.55] - 2027-01-02
 
 ### Features & Fixes (TUI / Agent Loop)

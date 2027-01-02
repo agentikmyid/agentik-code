@@ -10,6 +10,7 @@ import {
   runPostEditHooks,
   trustProjectHooks,
 } from "./hooks.js";
+import { createStreamImageFilter, extractAndSaveInlineImages } from "./media.js";
 import { formatMemoryForSystemPrompt } from "./memory.js";
 import {
   compactConversation,
@@ -698,6 +699,7 @@ export async function runAgentTurn({
 
     let streamedAny = false;
     let streamedReasoning = false;
+    const streamImgFilter = createStreamImageFilter();
     const spinner = quiet ? null : createSpinner(`Menunggu ${config.model}...`);
     spinner?.start();
     const stepT0 = performance.now();
@@ -740,14 +742,16 @@ export async function runAgentTurn({
           }
         },
         onTextDelta: (chunk) => {
-          emit({ type: "text_delta", chunk });
+          const safeChunk = streamImgFilter.push(chunk);
+          if (!safeChunk) return;
+          emit({ type: "text_delta", chunk: safeChunk });
           if (quiet) return;
           spinner?.stop();
           if (!streamedAny) {
             streamedAny = true;
             io.write(streamedReasoning ? "\n\n" : "\n");
           }
-          io.write(chunk);
+          io.write(safeChunk);
         },
         onToolCallDelta: (info) => {
           emit({ type: "tool_call_delta", ...info });
@@ -806,6 +810,17 @@ export async function runAgentTurn({
     }
 
     const stepDurationMs = Math.round(performance.now() - stepT0);
+    const tailChunk = streamImgFilter.flush();
+    if (tailChunk) {
+      emit({ type: "text_delta", chunk: tailChunk });
+      if (!quiet) {
+        if (!streamedAny) {
+          streamedAny = true;
+          io.write(streamedReasoning ? "\n\n" : "\n");
+        }
+        io.write(tailChunk);
+      }
+    }
     const { message, usage, reasoning = "", finishReason = null } = completion;
     if (!quiet && (streamedAny || streamedReasoning)) io.write("\n");
 
@@ -893,9 +908,19 @@ export async function runAgentTurn({
       continue;
     }
 
+    const mediaExtracted = extractAndSaveInlineImages(message.content || "", workspaceRoot);
+    const finalAssistantContent = mediaExtracted.text;
+    const savedImages = mediaExtracted.savedImages;
+
+    if (!quiet && savedImages.length > 0) {
+      for (const img of savedImages) {
+        io.log(style.green(`  🖼️ Gambar disimpan: ${img.relativePath} (${Math.max(1, Math.round(img.bytes / 1024))} KB)`));
+      }
+    }
+
     const assistantMsg = {
       role: "assistant",
-      content: message.content || null,
+      content: finalAssistantContent || null,
     };
     if (message.tool_calls && message.tool_calls.length > 0) {
       assistantMsg.tool_calls = message.tool_calls;
@@ -907,13 +932,14 @@ export async function runAgentTurn({
       step,
       model: config.model,
       durationMs: stepDurationMs,
-      content: message.content || "",
+      content: finalAssistantContent || "",
+      savedImages,
       toolCalls: message.tool_calls || [],
       usage,
     });
 
     if (!message.tool_calls || message.tool_calls.length === 0) {
-      return { finished: true, aborted: false, steps: step, finalText: message.content || "" };
+      return { finished: true, aborted: false, steps: step, finalText: finalAssistantContent || "" };
     }
 
     const allReadOnly =

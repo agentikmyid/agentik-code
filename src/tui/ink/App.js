@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from "node:child_process";
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useStdout, useWindowSize } from "ink";
 import {
@@ -23,6 +23,7 @@ import {
   VERIFIED_MODELS,
   VERSION,
 } from "../../config.js";
+import { findLatestGeneratedImage, openFileInOsViewer } from "../../media.js";
 import { buildInitPrompt, parseInitArgs } from "../../init.js";
 import { createMcpManager, formatMcpStatusSummary, trustProjectMcp } from "../../mcp.js";
 import {
@@ -1435,6 +1436,32 @@ export function AgentikTuiApp({
           pushSystem(undone.message, undone.ok ? "success" : "warn");
           return;
         }
+        case "/open": {
+          const rawTarget = String(arg || "").trim().replace(/^["']|["']$/g, "");
+          let targetPath = "";
+          let displayLabel = "";
+          if (rawTarget) {
+            targetPath = isAbsolute(rawTarget)
+              ? rawTarget
+              : resolve(workspaceRootRef.current, rawTarget);
+            displayLabel = rawTarget;
+          } else {
+            const latest = findLatestGeneratedImage(workspaceRootRef.current);
+            if (!latest) {
+              pushSystem("Belum ada gambar di folder generated-images/. Gunakan `/open <path>` untuk membuka file tertentu.", "warn");
+              return;
+            }
+            targetPath = latest.full;
+            displayLabel = latest.relativePath;
+          }
+          const opened = openFileInOsViewer(targetPath);
+          if (opened.ok) {
+            pushSystem(`🖼️ Membuka ${displayLabel} di viewer bawaan OS...`, "success");
+          } else {
+            pushSystem(`Gagal membuka file: ${opened.error}`, "warn");
+          }
+          return;
+        }
         case "/rewind": {
           const rewound = undoManagerRef.current.rewindLastTurn();
           st.undoCount = undoManagerRef.current.count();
@@ -2278,6 +2305,12 @@ export function AgentikTuiApp({
                   st.lastPromptTokens = ev.usage.prompt_tokens;
                 }
                 if (currentAssistant) {
+                  if (Array.isArray(ev.savedImages) && ev.savedImages.length > 0 && typeof ev.content === "string") {
+                    currentAssistant.text = ev.content;
+                    if (!st.timeline.includes(currentAssistant)) {
+                      st.timeline.push(currentAssistant);
+                    }
+                  }
                   currentAssistant.streaming = false;
                   currentAssistant.telemetry = {
                     step: ev.step,

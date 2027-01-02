@@ -293,6 +293,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/rewind", desc: "Batalkan seluruh perubahan file pada giliran terakhir", args: "" },
   { cmd: "/auto", desc: "Toggle mode SAFE vs AUTO-APPROVE", args: "" },
   { cmd: "/attach", desc: "Lampirkan foto/gambar (bisa dari folder luar workspace)", args: "<path|clear>" },
+  { cmd: "/open", desc: "Buka gambar terakhir di generated-images/ (atau path file) di viewer OS", args: "[path]" },
   { cmd: "/copy", desc: "Salin jawaban/kode terakhir ke clipboard (Ctrl+Y)", args: "[code]" },
   { cmd: "/find", desc: "Cari teks di timeline & lompat ke hasil (Ctrl+F)", args: "<teks>" },
   { cmd: "/tokens", desc: "Lihat detail pemakaian token & estimasi biaya IDR sesi", args: "" },

@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { createChatCompletion } from "./client.js";
 import { VERIFIED_MODELS } from "./config.js";
+import { stripInlineBase64Images } from "./media.js";
 import { IGNORED_DIRS, loadGitignoreMatcher, resolveInsideWorkspace } from "./tools.js";
 
 function getBaseDir(home = homedir()) {
@@ -74,7 +75,12 @@ export function createSessionId() {
 export function sanitizeMessagesForPersistence(messages) {
   if (!Array.isArray(messages)) return [];
   return messages.map((msg) => {
-    if (!msg || !Array.isArray(msg.content)) return msg;
+    if (!msg) return msg;
+    if (typeof msg.content === "string") {
+      const cleaned = stripInlineBase64Images(msg.content);
+      return cleaned === msg.content ? msg : { ...msg, content: cleaned };
+    }
+    if (!Array.isArray(msg.content)) return msg;
     const textParts = [];
     let imgCount = 0;
     for (const part of msg.content) {
