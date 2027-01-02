@@ -2262,6 +2262,12 @@ test("Prompt queue restores queued prompt on abort or turn failure and renders c
   });
   assert.equal(q3.length, 0);
 
+  // 3b. Forced steer abort (Alt+Enter) immediately runs first queued prompt instead of restoring
+  const q4 = ["fokus ke file B", "tes ulang"];
+  const forceRes = resolveQueuedPromptsAfterTurn(q4, { aborted: true, failed: false, forcedSteer: true, currentInput: "" });
+  assert.deepEqual(forceRes, { action: "run", nextPrompt: "fokus ke file B" });
+  assert.deepEqual(q4, ["tes ulang"]);
+
   // 4. Compact 24-row frame shows queued prompt preview strip cleanly
   const frame = stripAnsi(
     renderTuiFrame(

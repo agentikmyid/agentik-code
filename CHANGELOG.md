@@ -4,6 +4,14 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.55] - 2027-01-02
+
+### Features & Fixes (TUI / Agent Loop)
+- Eliminated post-turn render delay for assistant token/duration telemetry by flushing the final Ink frame immediately on turn completion and deferring session persistence, workspace scans, and async `git` status/branch refreshes (`readGitBranchAsync`, `readGitChangedFilesAsync`) off the critical render path (with synchronous flush on `quit()`).
+- Added mid-turn soft steering (`consumeSteerPrompts` / `user_steer`) in `src/agent.js` and `src/tui/ink/App.js` so queued prompts are automatically injected right after the active step's tool calls finish.
+- Added `Alt+Enter` hard-interrupt force-send shortcut when the agent is busy with queued prompts (aborting the current step safely and immediately running the first queued prompt) and updated the queue preview strip in `src/tui/ink/InputBar.js`.
+- Added unit tests in `test/agent.test.js` and `test/tui.test.js` covering async git helpers, mid-turn prompt steering, and forced-steer queue resolution.
+
 ## [2.2.54] - 2027-01-02
 
 ### Fixes (Agent Loop / TUI)

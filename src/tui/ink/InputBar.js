@@ -354,8 +354,8 @@ function InputBarBase({ state, palette, slashItems: precomputedSlash, filePopup:
             Text,
             { color: palette.cyan, wrap: "truncate-end" },
             h(Text, { color: palette.cyan, bold: true }, `⏳ Antrian (${queuedCount}): `),
-            `"${String(state.queuedPrompts[0] || "").replace(/\s+/g, " ").trim().slice(0, 72)}"`,
-            h(Text, { color: palette.muted }, " · Esc tarik kembali")
+            `"${String(state.queuedPrompts[0] || "").replace(/\s+/g, " ").trim().slice(0, 52)}"`,
+            h(Text, { color: palette.muted }, " · Alt+Enter paksa sekarang · Esc tarik kembali")
           )
         )
       : null,

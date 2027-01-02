@@ -1688,5 +1688,114 @@ test("runAgentTurn emergency mid-turn compaction respects custom autoCompactToke
   }
 });
 
+test("readGitBranchAsync and readGitChangedFilesAsync match sync git helpers and handle non-git dirs", async () => {
+  const { readGitBranch, readGitBranchAsync, readGitChangedFiles, readGitChangedFilesAsync } = await import("../src/agent.js");
+  const [branchAsync, changedAsync] = await Promise.all([
+    readGitBranchAsync(process.cwd()),
+    readGitChangedFilesAsync(process.cwd()),
+  ]);
+  assert.equal(branchAsync, readGitBranch(process.cwd()));
+  assert.deepEqual(changedAsync, readGitChangedFiles(process.cwd()));
+
+  const nonGitDir = mkdtempSync(join(tmpdir(), "acode-nongit-"));
+  try {
+    assert.equal(await readGitBranchAsync(nonGitDir), "");
+    assert.deepEqual(await readGitChangedFilesAsync(nonGitDir), []);
+  } finally {
+    rmSync(nonGitDir, { recursive: true, force: true });
+  }
+});
+
+test("runAgentTurn injects consumeSteerPrompts mid-turn after tool execution and emits user_steer", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "acode-steer-"));
+  writeFileTool(ws, { path: "note.txt", content: "hello steer\n" });
+
+  const seenRequests = [];
+  let reqCount = 0;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      seenRequests.push(body.messages);
+      reqCount++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (reqCount === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc_steer_1",
+                      type: "function",
+                      function: { name: "read_file", arguments: JSON.stringify({ path: "note.txt" }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: { role: "assistant", content: "Siap, fokus ke revisi baru." },
+            },
+          ],
+        })
+      );
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const queued = ["Fokus ke file B saja"];
+    const events = [];
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "cek note.txt" },
+    ];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages,
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 4,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+      consumeSteerPrompts: () => queued.splice(0, queued.length),
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.equal(queued.length, 0);
+    assert.equal(seenRequests.length, 2);
+    const secondReqMsgs = seenRequests[1];
+    assert.equal(secondReqMsgs[secondReqMsgs.length - 1].role, "user");
+    assert.equal(secondReqMsgs[secondReqMsgs.length - 1].content, "Fokus ke file B saja");
+    assert.equal(secondReqMsgs[secondReqMsgs.length - 2].role, "tool");
+    const steerEv = events.find((e) => e.type === "user_steer");
+    assert.ok(steerEv);
+    assert.equal(steerEv.text, "Fokus ke file B saja");
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 

@@ -2,7 +2,15 @@ import { execFileSync, execSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, usePaste, useStdout, useWindowSize } from "ink";
-import { buildSystemPrompt, hasProjectInstructions, readGitBranch, readGitChangedFiles, runAgentTurn } from "../../agent.js";
+import {
+  buildSystemPrompt,
+  hasProjectInstructions,
+  readGitBranch,
+  readGitBranchAsync,
+  readGitChangedFiles,
+  readGitChangedFilesAsync,
+  runAgentTurn,
+} from "../../agent.js";
 import { fetchAvailableModels } from "../../client.js";
 import {
   DEFAULT_MODEL,
@@ -251,11 +259,14 @@ export function tryAutoAttachPastedImages(pastedText, workspaceRoot, pendingAtta
   return { handled: true, attached, skippedLimit, warnings };
 }
 
-export function resolveQueuedPromptsAfterTurn(queuedPrompts, { aborted = false, failed = false, currentInput = "" } = {}) {
+export function resolveQueuedPromptsAfterTurn(
+  queuedPrompts,
+  { aborted = false, failed = false, forcedSteer = false, currentInput = "" } = {}
+) {
   if (!Array.isArray(queuedPrompts) || queuedPrompts.length === 0) {
     return { action: "none" };
   }
-  if (aborted || failed) {
+  if ((aborted && !forcedSteer) || failed) {
     let restoredInput = null;
     if (!currentInput) {
       restoredInput = queuedPrompts.shift() || null;
@@ -525,9 +536,13 @@ export function AgentikTuiApp({
   }
 
   const activeControllerRef = useRef(null);
+  const forcedSteerRef = useRef(false);
   const toastTimerRef = useRef(null);
   const streamBumpTimerRef = useRef(null);
   const spinnerTimerRef = useRef(null);
+  const postTurnTimerRef = useRef(null);
+  const postTurnRefreshGenRef = useRef(0);
+  const pendingSessionSaveRef = useRef(false);
   const lastBumpAtRef = useRef(0);
   const lastTimelineElapsedSecRef = useRef(-1);
   const lastIdleSigintRef = useRef(0);
@@ -751,6 +766,24 @@ export function AgentikTuiApp({
       streamBumpTimerRef.current = null;
       clearTimeout(spinnerTimerRef.current);
       spinnerTimerRef.current = null;
+      clearTimeout(postTurnTimerRef.current);
+      postTurnTimerRef.current = null;
+      if (pendingSessionSaveRef.current) {
+        pendingSessionSaveRef.current = false;
+        try {
+          saveSession({
+            id: sessionIdRef.current,
+            workspaceRoot: workspaceRootRef.current,
+            model: config.model,
+            title: sessionTitleRef.current,
+            usageTotals,
+            messages: messagesRef.current,
+            timeline: stateRef.current?.timeline || [],
+          });
+        } catch {
+          // ignore
+        }
+      }
       const activeMcp = mcpManagerRef.current;
       if (activeMcp) {
         mcpManagerRef.current = null;
@@ -762,7 +795,7 @@ export function AgentikTuiApp({
       onExitCode?.(code);
       exit();
     },
-    [exit, onExitCode]
+    [config, exit, onExitCode, usageTotals]
   );
 
   // On-demand zero-Yoga spinner ticker:
@@ -903,6 +936,8 @@ export function AgentikTuiApp({
       streamBumpTimerRef.current = null;
       clearTimeout(spinnerTimerRef.current);
       spinnerTimerRef.current = null;
+      clearTimeout(postTurnTimerRef.current);
+      postTurnTimerRef.current = null;
     };
   }, [showToast]);
 
@@ -2063,7 +2098,7 @@ export function AgentikTuiApp({
       if (st.busy) {
         st.queuedPrompts.push(effectivePrompt);
         showToast(
-          `Masuk antrian (#${st.queuedPrompts.length}) — otomatis dikirim setelah giliran selesai · Esc tarik kembali`,
+          `Masuk antrian (#${st.queuedPrompts.length}) — masuk di langkah berikutnya · Alt+Enter paksa sekarang · Esc tarik`,
           3200
         );
         return;
@@ -2107,6 +2142,23 @@ export function AgentikTuiApp({
           undoManager: undoManagerRef.current,
           mcpManager: mcpManagerRef.current,
           signal: activeControllerRef.current.signal,
+          consumeSteerPrompts: () => {
+            if (!Array.isArray(st.queuedPrompts) || st.queuedPrompts.length === 0) return [];
+            const pending = st.queuedPrompts.splice(0, st.queuedPrompts.length);
+            const items = [];
+            for (const promptText of pending) {
+              const expandedSteer = expandFileMentions(promptText, workspaceRootRef.current, []);
+              if (expandedSteer.warnings?.length > 0) {
+                showToast(expandedSteer.warnings[0], 3500);
+              }
+              items.push({
+                text: promptText,
+                content: expandedSteer.content,
+                attached: expandedSteer.attached,
+              });
+            }
+            return items;
+          },
           io: { log: () => {}, error: () => {}, write: () => {} },
           onEvent: (ev) => {
             let isHighFreqDelta = false;
@@ -2236,6 +2288,7 @@ export function AgentikTuiApp({
                   if (!st.timeline.includes(currentAssistant) && config.verbose) {
                     st.timeline.push(currentAssistant);
                   }
+                  st.timelineVersion = (st.timelineVersion || 0) + 1;
                 }
                 currentAssistant = null;
                 break;
@@ -2349,11 +2402,22 @@ export function AgentikTuiApp({
                 }
                 break;
               }
+              case "user_steer":
+                st.timeline.push({ kind: "user", text: ev.text, attached: ev.attached, steered: true });
+                st.timelineVersion = (st.timelineVersion || 0) + 1;
+                st.statusText = "Mengarahkan ulang agent...";
+                if (st.scrollOffset > 0) st.hasUnreadBelow = true;
+                break;
               case "turn_aborted":
                 wasAborted = true;
                 st.streamingTools = [];
                 if (currentAssistant) currentAssistant.streaming = false;
-                pushSystem("■ Giliran dibatalkan (Ctrl+C).", "warn");
+                pushSystem(
+                  forcedSteerRef.current
+                    ? "↪ Giliran dihentikan — langsung memproses pesan antrian."
+                    : "■ Giliran dibatalkan (Ctrl+C).",
+                  forcedSteerRef.current ? "info" : "warn"
+                );
                 break;
               case "max_steps":
                 pushSystem(`Mencapai batas maksimum ${ev.maxSteps} langkah pada giliran ini.`, "warn");
@@ -2377,41 +2441,72 @@ export function AgentikTuiApp({
         pushSystem(`Error: ${err.message}`, "error");
       } finally {
         const aborted = wasAborted || Boolean(activeControllerRef.current?.signal?.aborted);
+        const forcedSteer = forcedSteerRef.current;
+        forcedSteerRef.current = false;
         activeControllerRef.current = null;
         if (currentAssistant) currentAssistant.streaming = false;
         st.streamingTools = [];
         st.busy = false;
         st.statusText = "";
-        st.gitBranch = readGitBranch(workspaceRootRef.current);
-        st.gitChangedFiles = readGitChangedFiles(workspaceRootRef.current);
-        st.workspaceFiles = collectWorkspaceFiles(workspaceRootRef.current);
-        st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
+        st.undoCount = undoManagerRef.current.count();
         if (isInitCmd && messagesRef.current.length > 0 && messagesRef.current[0].role === "system") {
+          st.hasAgentsMd = hasProjectInstructions(workspaceRootRef.current);
           messagesRef.current[0].content = buildSystemPrompt(workspaceRootRef.current, {
             autoMemory: config.autoMemory !== false,
           });
         }
-        st.undoCount = undoManagerRef.current.count();
-        try {
-          saveSession({
-            id: sessionIdRef.current,
-            workspaceRoot: workspaceRootRef.current,
-            model: config.model,
-            title: sessionTitleRef.current,
-            usageTotals,
-            messages: messagesRef.current,
-            timeline: st.timeline,
-          });
-        } catch {
-          // ignore
-        }
         pruneOldTimelinePayloads(st.timeline);
+        // Render final assistant reply + token telemetry immediately before git/disk post-turn work
         bump();
+
+        const refreshGen = ++postTurnRefreshGenRef.current;
+        const refreshWs = workspaceRootRef.current;
+        pendingSessionSaveRef.current = true;
+        clearTimeout(postTurnTimerRef.current);
+        postTurnTimerRef.current = setTimeout(() => {
+          postTurnTimerRef.current = null;
+          if (cleanedUpRef.current) return;
+          pendingSessionSaveRef.current = false;
+          try {
+            saveSession({
+              id: sessionIdRef.current,
+              workspaceRoot: workspaceRootRef.current,
+              model: config.model,
+              title: sessionTitleRef.current,
+              usageTotals,
+              messages: messagesRef.current,
+              timeline: st.timeline,
+            });
+          } catch {
+            // ignore
+          }
+          if (refreshGen !== postTurnRefreshGenRef.current || workspaceRootRef.current !== refreshWs) return;
+          st.workspaceFiles = collectWorkspaceFiles(refreshWs);
+          const nextHasAgents = hasProjectInstructions(refreshWs);
+          const agentsChanged = st.hasAgentsMd !== nextHasAgents;
+          st.hasAgentsMd = nextHasAgents;
+          if (agentsChanged) bump();
+          Promise.all([readGitBranchAsync(refreshWs), readGitChangedFilesAsync(refreshWs)])
+            .then(([branch, changedFiles]) => {
+              if (cleanedUpRef.current || refreshGen !== postTurnRefreshGenRef.current || workspaceRootRef.current !== refreshWs) {
+                return;
+              }
+              const prevFilesSig = (st.gitChangedFiles || []).map((f) => `${f.code}:${f.file}`).join("|");
+              const nextFilesSig = changedFiles.map((f) => `${f.code}:${f.file}`).join("|");
+              const gitChanged = st.gitBranch !== branch || prevFilesSig !== nextFilesSig;
+              st.gitBranch = branch;
+              st.gitChangedFiles = changedFiles;
+              if (gitChanged) bump();
+            })
+            .catch(() => {});
+        }, 16);
+        postTurnTimerRef.current.unref?.();
 
         if (!cleanedUpRef.current && st.queuedPrompts.length > 0) {
           const queueDecision = resolveQueuedPromptsAfterTurn(st.queuedPrompts, {
             aborted,
             failed: turnFailed,
+            forcedSteer,
             currentInput: st.input,
           });
           if (queueDecision.action === "restore") {
@@ -3294,6 +3389,17 @@ export function AgentikTuiApp({
         bump();
         return;
       }
+    }
+
+    // Force-send queued prompt immediately (hard interrupt active turn)
+    if (key.return && key.meta && st.busy && !st.input.trim() && st.queuedPrompts.length > 0) {
+      if (activeControllerRef.current && !activeControllerRef.current.signal.aborted) {
+        forcedSteerRef.current = true;
+        st.statusText = "Menginterupsi giliran untuk pesan antrian...";
+        bump();
+        activeControllerRef.current.abort();
+      }
+      return;
     }
 
     // Multiline & input editing

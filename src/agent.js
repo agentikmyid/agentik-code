@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFile, execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -36,6 +36,18 @@ import {
 } from "./tools.js";
 import { createSpinner, renderSimpleDiff, style } from "./ui.js";
 
+function parseGitChangedFilesOutput(raw, maxItems = 10) {
+  if (!raw || !raw.trim()) return [];
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => line.length >= 4)
+    .slice(0, maxItems)
+    .map((line) => ({
+      code: line.slice(0, 2).trim() || "M",
+      file: line.slice(3).trim(),
+    }));
+}
+
 export function readGitBranch(workspaceRoot) {
   try {
     return execSync("git rev-parse --abbrev-ref HEAD", {
@@ -49,6 +61,23 @@ export function readGitBranch(workspaceRoot) {
   }
 }
 
+export function readGitBranchAsync(workspaceRoot) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["rev-parse", "--abbrev-ref", "HEAD"],
+      { cwd: workspaceRoot, encoding: "utf8", timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve("");
+          return;
+        }
+        resolve(String(stdout || "").trim());
+      }
+    );
+  });
+}
+
 export function readGitChangedFiles(workspaceRoot, maxItems = 10) {
   try {
     const raw = execSync("git status --short", {
@@ -57,18 +86,27 @@ export function readGitChangedFiles(workspaceRoot, maxItems = 10) {
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    if (!raw.trim()) return [];
-    return raw
-      .split(/\r?\n/)
-      .filter((line) => line.length >= 4)
-      .slice(0, maxItems)
-      .map((line) => ({
-        code: line.slice(0, 2).trim() || "M",
-        file: line.slice(3).trim(),
-      }));
+    return parseGitChangedFilesOutput(raw, maxItems);
   } catch {
     return [];
   }
+}
+
+export function readGitChangedFilesAsync(workspaceRoot, maxItems = 10) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["status", "--short"],
+      { cwd: workspaceRoot, encoding: "utf8", timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve([]);
+          return;
+        }
+        resolve(parseGitChangedFilesOutput(String(stdout || ""), maxItems));
+      }
+    );
+  });
 }
 
 function readGitContext(workspaceRoot) {
@@ -384,6 +422,7 @@ export async function runAgentTurn({
   onEvent = null,
   undoManager = null,
   mcpManager = null,
+  consumeSteerPrompts = null,
 }) {
   const showThinking = config.showThinking !== false;
   const emit = (ev) => {
@@ -391,6 +430,24 @@ export async function runAgentTurn({
   };
   const quiet = Boolean(onEvent);
   undoManager?.beginTurn?.();
+
+  const injectSteerPrompts = (step) => {
+    if (typeof consumeSteerPrompts !== "function" || signal?.aborted) return;
+    const rawItems = consumeSteerPrompts();
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return;
+    for (const raw of rawItems) {
+      const text = typeof raw === "string" ? raw.trim() : String(raw?.text || "").trim();
+      const content = typeof raw === "string" ? text : raw?.content ?? text;
+      if (!content || (typeof content === "string" && !content.trim())) continue;
+      messages.push({ role: "user", content });
+      emit({
+        type: "user_steer",
+        step,
+        text: text || (typeof content === "string" ? content : ""),
+        attached: Array.isArray(raw?.attached) ? raw.attached : undefined,
+      });
+    }
+  };
 
   const addCompactionUsage = (usage) => {
     if (!usage || !usageTotals) return;
@@ -971,6 +1028,7 @@ export async function runAgentTurn({
         if (!quiet) io.log(style.yellow(`\n[!] Loop terdeteksi (${detectedLoop.reason}). Giliran dihentikan otomatis.`));
         return { finished: false, aborted: false, loopDetected: true, steps: step, finalText: "" };
       }
+      injectSteerPrompts(step);
       continue;
     }
 
@@ -1250,6 +1308,7 @@ export async function runAgentTurn({
       if (!quiet) io.log(style.yellow(`\n[!] Loop terdeteksi (${sequentialLoopBreak.reason}). Giliran dihentikan otomatis.`));
       return { finished: false, aborted: false, loopDetected: true, steps: step, finalText: "" };
     }
+    injectSteerPrompts(step);
   }
 
   emit({ type: "max_steps", maxSteps: maxStepsLimit });
