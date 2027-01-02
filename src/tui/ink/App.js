@@ -910,8 +910,12 @@ export function AgentikTuiApp({
     (text, level = "info") => {
       const st = stateRef.current;
       st.timeline.push({ kind: "system", text, level });
-      st.scrollOffset = 0;
-      st.hasUnreadBelow = false;
+      if (st.busy && st.scrollOffset > 0) {
+        st.hasUnreadBelow = true;
+      } else {
+        st.scrollOffset = 0;
+        st.hasUnreadBelow = false;
+      }
       bump();
     },
     [bump]
@@ -3401,6 +3405,9 @@ export function AgentikTuiApp({
   const handleLayout = useCallback((layout) => {
     layoutRef.current = layout;
     stateRef.current.maxScroll = layout.maxScroll;
+    if (stateRef.current.scrollOffset > 0 && typeof layout.adjustedScrollOffset === "number") {
+      stateRef.current.scrollOffset = layout.adjustedScrollOffset;
+    }
   }, []);
 
   const handleTrajectoryView = useCallback((view) => {

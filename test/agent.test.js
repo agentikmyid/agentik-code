@@ -1615,5 +1615,78 @@ test("runAgentTurn treats maxSteps: 0 as unlimited until the model finishes", as
   }
 });
 
+test("runAgentTurn emergency mid-turn compaction respects custom autoCompactTokenLimit", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const ws = mkdtempSync(join(tmpdir(), "agentik-emergency-cap-"));
+  writeFileSync(join(ws, "note.txt"), "hello\n", "utf8");
+
+  const runCase = async (autoCompactTokenLimit, step1PromptTokens) => {
+    let turn = 0;
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        turn++;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (turn === 1) {
+          res.end(JSON.stringify({
+            choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "note.txt" }) } }] }, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: step1PromptTokens, completion_tokens: 10, total_tokens: step1PromptTokens + 10 },
+          }));
+          return;
+        }
+        res.end(JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "Selesai." }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 500, completion_tokens: 10, total_tokens: 510 },
+        }));
+      });
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address();
+    try {
+      const events = [];
+      const messages = [{ role: "system", content: "test" }];
+      for (let i = 1; i <= 7; i++) {
+        messages.push({ role: "user", content: `turn ${i}` });
+        messages.push({ role: "assistant", content: `reply ${i}` });
+      }
+      messages.push({ role: "user", content: "baca note.txt" });
+
+      await runAgentTurn({
+        workspaceRoot: ws,
+        messages,
+        config: {
+          baseUrl: `http://127.0.0.1:${port}`,
+          apiKey: "agtk_live_mock",
+          model: "gemini-4-hydrogen",
+          autoApprove: true,
+          autoCompactUseLlm: false,
+          autoCompactTokenLimit,
+          maxSteps: 4,
+          stream: false,
+        },
+        usageTotals: { prompt: 0, completion: 0, total: 0 },
+        confirmAction: async () => true,
+        io: { log: () => {}, error: () => {}, write: () => {} },
+        onEvent: (ev) => events.push(ev),
+      });
+      return events;
+    } finally {
+      server.close();
+    }
+  };
+
+  try {
+    const raisedCapEvents = await runCase(500_000, 210_000);
+    assert.equal(raisedCapEvents.some((e) => e.type === "auto_compact" && e.emergency === true), false);
+
+    const lowerCapEvents = await runCase(100_000, 110_000);
+    assert.equal(lowerCapEvents.some((e) => e.type === "auto_compact" && e.emergency === true), true);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 

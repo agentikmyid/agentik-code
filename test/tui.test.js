@@ -2985,6 +2985,13 @@ test("renderInlineMarkdown avoids doubling links when label and URL point to the
   assert.equal(plain("[**agentik.my.id**](https://agentik.my.id)"), "https://agentik.my.id");
   assert.equal(plain("[hi@agentik.my.id](mailto:hi@agentik.my.id)"), "hi@agentik.my.id");
   assert.equal(plain("[Buka https://agentik.my.id](https://agentik.my.id)"), "Buka https://agentik.my.id");
+  assert.equal(plain("[Buka agentik.my.id](https://agentik.my.id)"), "Buka agentik.my.id");
+  assert.equal(plain("[Buka **agentik.my.id**](https://agentik.my.id)"), "Buka agentik.my.id");
+  assert.equal(plain("[https://github.com/org/my\\_repo](https://github.com/org/my_repo)"), "https://github.com/org/my_repo");
+  assert.equal(plain("[https://agentik.my.id](https://agentik.my.id \"Agentik\")"), "https://agentik.my.id");
+  assert.equal(plain("[agentik.my.id](https://agentik.my.id) (https://agentik.my.id)"), "https://agentik.my.id");
+  assert.equal(plain("Kunjungi https://agentik.my.id (https://agentik.my.id) sekarang"), "Kunjungi https://agentik.my.id sekarang");
+  assert.equal(plain("[Buka agentik.my.id](https://agentik.my.id/pricing)"), "Buka agentik.my.id (https://agentik.my.id/pricing)");
   assert.equal(plain("[INFO] cek [agentik.my.id](https://agentik.my.id)"), "[INFO] cek https://agentik.my.id");
   assert.equal(plain("[Docs](https://agentik.my.id)"), "Docs (https://agentik.my.id)");
 });
@@ -3093,6 +3100,67 @@ test("Sidebar renders compact 1-line memory indicator for empty, populated, and 
     assert.match(stripAnsi(offView.lastFrame() || ""), /Memory: OFF/);
   } finally {
     offView.unmount();
+  }
+});
+
+test("Timeline keeps viewport anchored when scrolled up during live streaming output", async () => {
+  const { AgentikTuiView } = await import("../src/tui/ink/App.js");
+  const makeLines = (n) => Array.from({ length: n }, (_, i) => `Baris log ke-${i + 1}`).join("\n");
+  const state = {
+    workspaceName: "demo-app",
+    gitBranch: "main",
+    gitChangedFiles: [],
+    workspaceFiles: ["src/index.js"],
+    sidebarOpen: false,
+    config: { model: "gemini-4-hydrogen" },
+    usageTotals: { prompt: 10, completion: 10, total: 20 },
+    timeline: [
+      { kind: "user", text: "cek log" },
+      { kind: "assistant", text: makeLines(40), streaming: true },
+    ],
+    timelineVersion: 1,
+    busy: true,
+    input: "",
+    cursor: 0,
+    scrollOffset: 12,
+    hasUnreadBelow: false,
+  };
+
+  let latestLayout = null;
+  const onLayout = (layout) => {
+    latestLayout = layout;
+    if (state.scrollOffset > 0 && typeof layout.adjustedScrollOffset === "number") {
+      state.scrollOffset = layout.adjustedScrollOffset;
+    }
+  };
+
+  const view = renderInk(React.createElement(AgentikTuiView, { state, cols: 90, rows: 20, onLayout }));
+  try {
+    const initialStartIdx = latestLayout.startIdx;
+    const initialTotal = latestLayout.totalContentLines;
+    assert.ok(initialStartIdx > 0, "scrolled-up viewport should have positive startIdx");
+
+    // Simulate agent streaming 10 new lines at the bottom
+    state.timeline[1] = { kind: "assistant", text: makeLines(50), streaming: true };
+    state.timelineVersion = 2;
+    state.hasUnreadBelow = true;
+    view.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 90, rows: 20, onLayout }));
+
+    assert.equal(latestLayout.totalContentLines, initialTotal + 10);
+    assert.equal(latestLayout.startIdx, initialStartIdx, "startIdx must stay pinned while scrolled up");
+    assert.equal(state.scrollOffset, 22, "scrollOffset should compensate by +10 streamed lines");
+
+    // Returning to bottom (scrollOffset = 0) resumes live auto-follow
+    state.scrollOffset = 0;
+    state.hasUnreadBelow = false;
+    state.timeline[1] = { kind: "assistant", text: makeLines(55), streaming: true };
+    state.timelineVersion = 3;
+    view.rerender(React.createElement(AgentikTuiView, { state: { ...state }, cols: 90, rows: 20, onLayout }));
+
+    assert.equal(latestLayout.adjustedScrollOffset, 0);
+    assert.equal(latestLayout.startIdx, latestLayout.totalContentLines - latestLayout.displayHeight);
+  } finally {
+    view.unmount();
   }
 });
 

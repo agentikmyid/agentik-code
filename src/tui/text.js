@@ -453,16 +453,43 @@ function repairStreamingLine(line) {
   return s;
 }
 
+function stripMarkdownLinkUrl(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  u = u.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "").trim();
+  u = u.replace(/^<(.+)>$/, "$1").trim();
+  return u;
+}
+
+function unescapeMarkdown(value) {
+  return String(value || "").replace(/\\([\\`*_{}[\]()#+\-.!~])/g, "$1");
+}
+
 function normalizeLinkTarget(value) {
-  return String(value || "")
-    .trim()
-    .replace(/^[`*_~]+|[`*_~]+$/g, "")
+  let v = unescapeMarkdown(stripMarkdownLinkUrl(value))
+    .replace(/[`*_~]+/g, "")
     .trim()
     .replace(/^<(.+)>$/, "$1")
     .replace(/^(?:https?:\/\/|mailto:)/i, "")
     .replace(/^www\./i, "")
+    .replace(/[.,;:!?]+$/, "")
     .replace(/\/+$/, "")
     .toLowerCase();
+  try {
+    v = decodeURI(v);
+  } catch {
+    // ignore malformed percent-encoding
+  }
+  return v;
+}
+
+function skipDuplicateParenUrl(str, startIdx, normTarget) {
+  if (!normTarget) return startIdx;
+  const rest = str.slice(startIdx);
+  const m = /^(\s*\(([^)\n]+)\))/.exec(rest);
+  if (m && normalizeLinkTarget(m[2]) === normTarget) {
+    return startIdx + m[1].length;
+  }
+  return startIdx;
 }
 
 /**
@@ -496,24 +523,44 @@ export function renderInlineMarkdown(line, baseColor = theme.silver) {
         const closeParen = s.indexOf(")", closeBracket + 2);
         if (closeParen !== -1) {
           const label = s.slice(i + 1, closeBracket);
-          const url = s.slice(closeBracket + 2, closeParen).trim();
+          const rawUrl = s.slice(closeBracket + 2, closeParen).trim();
+          const url = stripMarkdownLinkUrl(rawUrl);
           if (label && url && !label.includes("\n") && !label.includes("]") && !url.includes("\n")) {
             const normLabel = normalizeLinkTarget(label);
             const normUrl = normalizeLinkTarget(url);
-            const cleanLabel = label.trim().replace(/^[`*_~]+|[`*_~]+$/g, "").trim();
-            const isSameTarget = normLabel && normUrl && normLabel === normUrl;
-            const labelAlreadyHasUrl = normUrl && cleanLabel.toLowerCase().includes(url.toLowerCase());
+            const cleanLabel = unescapeMarkdown(label).replace(/[`*_~]+/g, "").trim();
+            const isSameTarget = Boolean(normLabel && normUrl && normLabel === normUrl);
+            const labelAlreadyHasUrl = Boolean(
+              normUrl &&
+                (cleanLabel.toLowerCase().includes(url.toLowerCase()) ||
+                  (normUrl.length >= 4 && normLabel.includes(normUrl)))
+            );
             if (isSameTarget) {
               const display = /^mailto:/i.test(url) ? cleanLabel : url;
               out += `${theme.underline}${theme.cyan}${display}${theme.reset}${baseColor}`;
             } else if (labelAlreadyHasUrl) {
               out += `${theme.underline}${theme.cyan}${cleanLabel}${theme.reset}${baseColor}`;
             } else {
-              out += `${theme.underline}${theme.cyan}${label}${theme.reset}${theme.muted} (${url})${theme.reset}${baseColor}`;
+              out += `${theme.underline}${theme.cyan}${unescapeMarkdown(label)}${theme.reset}${theme.muted} (${url})${theme.reset}${baseColor}`;
             }
-            i = closeParen + 1;
+            i = skipDuplicateParenUrl(s, closeParen + 1, normUrl);
             continue;
           }
+        }
+      }
+    }
+    // Deduplicate bare URL immediately followed by identical parenthetical URL, e.g. https://a.id (https://a.id)
+    if ((s[i] === "h" || s[i] === "H") && /^https?:\/\//i.test(s.slice(i, i + 8))) {
+      const urlMatch = /^(https?:\/\/[^\s<>()"']+)/.exec(s.slice(i));
+      if (urlMatch) {
+        const rawBare = urlMatch[1];
+        const bareUrl = rawBare.replace(/[.,;:!?]+$/, "");
+        const trailing = rawBare.slice(bareUrl.length);
+        const nextIdx = skipDuplicateParenUrl(s, i + rawBare.length, normalizeLinkTarget(bareUrl));
+        if (nextIdx > i + rawBare.length) {
+          out += `${bareUrl}${trailing}`;
+          i = nextIdx;
+          continue;
         }
       }
     }

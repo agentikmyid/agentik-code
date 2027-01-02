@@ -16,6 +16,7 @@ import {
   compactConversationWithLlm,
   DEFAULT_AUTO_PRUNE_MIN_TOKENS,
   DEFAULT_PRUNE_BATCH_MIN_SAVED_CHARS,
+  getEffectiveAutoCompactCap,
   getEffectiveContextTokens,
   pruneOldImages,
   pruneOldToolOutputs,
@@ -611,12 +612,12 @@ export async function runAgentTurn({
       return { finished: false, aborted: true, steps: step - 1, finalText: "" };
     }
 
-    // Emergency mid-turn compaction ONLY if an active turn grows past critical ceiling (>= 200K est. tokens),
+    // Emergency mid-turn compaction ONLY if an active turn grows past the effective context cap,
     // preserving the active user prompt and recent tool results so the model never loses its task or re-reads files.
     const emergencyMidTurnTokens =
       Number.isFinite(config.autoCompactEmergencyTokens) && config.autoCompactEmergencyTokens > 0
         ? config.autoCompactEmergencyTokens
-        : 200_000;
+        : getEffectiveAutoCompactCap(config.model, config.autoCompactTokenLimit);
     if (
       step > 1 &&
       config.autoCompact !== false &&

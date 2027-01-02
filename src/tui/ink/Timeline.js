@@ -1796,6 +1796,7 @@ export function computeScrollOffsetForRow(row, totalLines, displayHeight) {
 }
 
 function TimelineBase({ state, palette, contentWidth, viewportHeight, welcomeHeight, onLayout }) {
+  const prevScrollAnchorRef = React.useRef({ totalLines: 0, textWidth: 0, scrollOffset: 0 });
   const isEmpty = !Array.isArray(state.timeline) || state.timeline.length === 0;
   // Reserve 2 cols for paddingX=1 and 2 cols for the optional scrollbar gutter (width=1 + marginLeft=1)
   const textWidth = Math.max(20, contentWidth - 4);
@@ -1808,7 +1809,24 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, welcomeHei
   const reserveBannerRow = searchActive || lines.length > effectiveHeight;
   const displayHeight = reserveBannerRow ? Math.max(3, effectiveHeight - 1) : effectiveHeight;
   const maxScroll = Math.max(0, lines.length - displayHeight);
-  const clampedOffset = Math.min(Math.max(0, state.scrollOffset || 0), maxScroll);
+  const prevAnchor = prevScrollAnchorRef.current;
+  const rawOffset = Math.max(0, state.scrollOffset || 0);
+  let adjustedOffset = rawOffset;
+  if (
+    !isEmpty &&
+    rawOffset > 0 &&
+    prevAnchor.scrollOffset > 0 &&
+    prevAnchor.totalLines > 0 &&
+    prevAnchor.textWidth === textWidth &&
+    lines.length !== prevAnchor.totalLines
+  ) {
+    const deltaLines = lines.length - prevAnchor.totalLines;
+    adjustedOffset = Math.max(maxScroll > 0 ? 1 : 0, Math.min(maxScroll, rawOffset + deltaLines));
+  }
+  const clampedOffset = Math.min(adjustedOffset, maxScroll);
+  prevScrollAnchorRef.current = isEmpty
+    ? { totalLines: 0, textWidth, scrollOffset: 0 }
+    : { totalLines: lines.length, textWidth, scrollOffset: clampedOffset };
 
   if (isEmpty) {
     if (typeof onLayout === "function") {
@@ -1859,6 +1877,7 @@ function TimelineBase({ state, palette, contentWidth, viewportHeight, welcomeHei
       viewportHeight: effectiveHeight,
       displayHeight,
       maxScroll,
+      adjustedScrollOffset: clampedOffset,
       startIdx,
       visibleClickTargets: visible.map((l) => l?.clickTarget || null),
       liveSpinners,

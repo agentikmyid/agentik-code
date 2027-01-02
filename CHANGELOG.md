@@ -4,6 +4,14 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.54] - 2027-01-02
+
+### Fixes (Agent Loop / TUI)
+- Aligned emergency mid-turn auto-compaction threshold in `src/agent.js` with `getEffectiveAutoCompactCap(config.model, config.autoCompactTokenLimit)` instead of a hardcoded `200_000` cap so custom `/context` limits and model context caps are respected.
+- Anchored Timeline scroll viewport in `src/tui/ink/Timeline.js` and `src/tui/ink/App.js` when scrolled up during live streaming output (and stopped `pushSystem` from resetting `scrollOffset` while busy), preventing the viewport from being pulled back down while reading.
+- Improved inline markdown link deduplication in `src/tui/text.js` to handle protocol-less domains inside labels, escaped markdown characters, optional link titles, and duplicate parenthetical `(url)` suffixes.
+- Added unit tests in `test/agent.test.js` and `test/tui.test.js` covering custom emergency caps, streaming scroll anchoring, and extended link deduplication cases.
+
 ## [2.2.53] - 2027-01-02
 
 ### Improvements (Agent Loop / CLI)
