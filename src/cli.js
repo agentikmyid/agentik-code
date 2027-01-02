@@ -145,7 +145,7 @@ Opsi:
   -y, --auto                Auto-approve edit file & eksekusi perintah shell tanpa konfirmasi
   --key <agtk_live_...>     API Key Agentik (default: env AGENTIK_API_KEY atau config tersimpan)
   --base-url <url>          Custom OpenAI-compatible Base URL (default: ${ENDPOINTS.openaiBaseUrl})
-  --max-steps <n>           Batas langkah tool-calling per giliran (default: 50)
+  --max-steps <n>           Batas langkah tool-calling per giliran (default: 100; 0 = tanpa batas)
   --context-limit <n>       Batas cap konteks auto-compact (default: 200k, cth: 250k, 1m)
   --no-stream               Matikan streaming SSE
   --no-thinking             Sembunyikan output reasoning/thinking model

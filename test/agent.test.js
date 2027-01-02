@@ -1547,5 +1547,73 @@ test("runAgentTurn supports LLM auto-compact and reactive auto-compact retry on 
   }
 });
 
+test("runAgentTurn treats maxSteps: 0 as unlimited until the model finishes", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const ws = mkdtempSync(join(tmpdir(), "agentik-unlimited-steps-"));
+  writeFileSync(join(ws, "a.txt"), "alpha\n", "utf8");
+  writeFileSync(join(ws, "b.txt"), "beta\n", "utf8");
+
+  let turn = 0;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      turn++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (turn === 1) {
+        res.end(JSON.stringify({
+          choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "a.txt" }) } }] }, finish_reason: "tool_calls" }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }));
+        return;
+      }
+      if (turn === 2) {
+        res.end(JSON.stringify({
+          choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "b.txt" }) } }] }, finish_reason: "tool_calls" }],
+          usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+        }));
+        return;
+      }
+      res.end(JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "Selesai tanpa batas langkah." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 },
+      }));
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const res = await runAgentTurn({
+      workspaceRoot: ws,
+      messages: [
+        { role: "system", content: "test" },
+        { role: "user", content: "baca a.txt dan b.txt" },
+      ],
+      config: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: "agtk_live_mock",
+        model: "gemini-4-hydrogen",
+        autoApprove: true,
+        maxSteps: 0,
+        stream: false,
+      },
+      usageTotals: { prompt: 0, completion: 0, total: 0 },
+      confirmAction: async () => true,
+      io: { log: () => {}, error: () => {}, write: () => {} },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.finished, true);
+    assert.equal(res.steps, 3);
+    assert.equal(res.finalText, "Selesai tanpa batas langkah.");
+    assert.equal(events.some((e) => e.type === "max_steps"), false);
+  } finally {
+    server.close();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 
 

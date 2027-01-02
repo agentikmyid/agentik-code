@@ -28,7 +28,7 @@ export const VERIFIED_MODELS = Object.freeze([
 ]);
 
 export const DEFAULT_MODEL = "gemini-4-hydrogen";
-export const DEFAULT_MAX_STEPS = 50;
+export const DEFAULT_MAX_STEPS = 100;
 
 export const LOCAL_PROVIDER_PRESETS = Object.freeze({
   ollama: {
@@ -212,12 +212,20 @@ export function resolveRuntimeConfig(flags = {}, env = process.env, home = homed
   const rawModel = flags.model || env.AGENTIK_MODEL || (useSavedLocal ? savedLocal.model : "") || saved.model || DEFAULT_MODEL;
   const model = isLocal && !VERIFIED_MODELS.some((m) => m.id === rawModel || m.alias === rawModel) ? String(rawModel).trim() : resolveModelAlias(rawModel);
   const autoApprove = Boolean(flags.auto || flags.yes);
+  const parseMaxSteps = (val) => {
+    if (val === undefined || val === null || val === "") return undefined;
+    const raw = String(val).trim().toLowerCase();
+    if (raw === "0" || raw === "unlimited" || raw === "none" || raw === "off" || raw === "inf" || raw === "infinity") {
+      return 0;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+  };
   const maxSteps =
-    Number(flags["max-steps"]) > 0
-      ? Number(flags["max-steps"])
-      : Number(saved.maxSteps) > 0
-        ? Number(saved.maxSteps)
-        : DEFAULT_MAX_STEPS;
+    parseMaxSteps(flags["max-steps"]) ??
+    parseMaxSteps(env.AGENTIK_MAX_STEPS) ??
+    parseMaxSteps(saved.maxSteps) ??
+    DEFAULT_MAX_STEPS;
   const stream = flags["no-stream"] ? false : true;
   const showThinking = flags["no-thinking"] ? false : saved.showThinking !== false;
   const verbose = Boolean(flags.verbose || saved.verbose);

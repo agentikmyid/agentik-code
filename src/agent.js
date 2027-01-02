@@ -597,7 +597,14 @@ export async function runAgentTurn({
     return { action: "allow" };
   };
 
-  for (let step = 1; step <= config.maxSteps; step++) {
+  const maxStepsLimit =
+    Number(config.maxSteps) === 0
+      ? Infinity
+      : Number(config.maxSteps) > 0
+        ? Number(config.maxSteps)
+        : 100;
+
+  for (let step = 1; step <= maxStepsLimit; step++) {
     if (signal?.aborted) {
       emit({ type: "turn_aborted", steps: step - 1 });
       if (!quiet) io.log(style.yellow("\n  ⏹ Giliran dibatalkan (Ctrl+C)."));
@@ -779,7 +786,7 @@ export async function runAgentTurn({
     if (
       prematureCheck.premature &&
       prematureRetries < maxPrematureRetries &&
-      step < config.maxSteps &&
+      step < maxStepsLimit &&
       !signal?.aborted
     ) {
       prematureRetries++;
@@ -1244,7 +1251,7 @@ export async function runAgentTurn({
     }
   }
 
-  emit({ type: "max_steps", maxSteps: config.maxSteps });
-  if (!quiet) io.log(style.yellow(`\n[!] Mencapai batas maksimum ${config.maxSteps} langkah pada giliran ini.`));
-  return { finished: false, aborted: false, steps: config.maxSteps, finalText: "" };
+  emit({ type: "max_steps", maxSteps: maxStepsLimit });
+  if (!quiet) io.log(style.yellow(`\n[!] Mencapai batas maksimum ${maxStepsLimit} langkah pada giliran ini.`));
+  return { finished: false, aborted: false, steps: maxStepsLimit, finalText: "" };
 }

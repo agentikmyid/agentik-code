@@ -4,6 +4,13 @@ All notable changes to **agentikcode** (`acode`) will be documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.53] - 2027-01-02
+
+### Improvements (Agent Loop / CLI)
+- Raised `DEFAULT_MAX_STEPS` from `50` to `100` (`src/config.js`, `src/agent.js`, `src/cli.js`) so multi-file refactors and debugging runs have more headroom per turn.
+- Added unlimited step support (`0` / `unlimited` / `off` / `none`) via `--max-steps 0`, `AGENTIK_MAX_STEPS=0`, or `maxSteps: 0` in saved config, treated as `Infinity` in `runAgentTurn`.
+- Added unit tests in `test/config-cli.test.js` and `test/agent.test.js` covering the new default and unlimited `maxSteps: 0` execution.
+
 ## [2.2.52] - 2027-01-02
 
 ### Improvements (TUI / Sidebar)

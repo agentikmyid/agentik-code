@@ -423,3 +423,22 @@ test("verifyApiKey & runOnboardingWizard build initial model choices from live /
   }
 });
 
+test("resolveRuntimeConfig defaults maxSteps to 100 and supports 0 / unlimited via flag, env, and saved config", async () => {
+  const { DEFAULT_MAX_STEPS } = await import("../src/config.js");
+  assert.equal(DEFAULT_MAX_STEPS, 100);
+
+  const home = mkdtempSync(join(tmpdir(), "acode-maxsteps-"));
+  try {
+    assert.equal(resolveRuntimeConfig({}, {}, home).maxSteps, 100);
+    assert.equal(resolveRuntimeConfig({ "max-steps": "0" }, {}, home).maxSteps, 0);
+    assert.equal(resolveRuntimeConfig({ "max-steps": "unlimited" }, {}, home).maxSteps, 0);
+    assert.equal(resolveRuntimeConfig({}, { AGENTIK_MAX_STEPS: "0" }, home).maxSteps, 0);
+    assert.equal(resolveRuntimeConfig({ "max-steps": "25" }, { AGENTIK_MAX_STEPS: "0" }, home).maxSteps, 25);
+
+    saveConfig({ maxSteps: 0 }, home);
+    assert.equal(resolveRuntimeConfig({}, {}, home).maxSteps, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
